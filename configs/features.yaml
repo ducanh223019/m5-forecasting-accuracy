@@ -1,0 +1,40 @@
+polars_min_version: "1.0.0"
+forbid_float16: true
+forbid_polars_categorical_to_lgb: true
+cat_encoding_dtype: "int16_int8"
+forbid_lag_365: true
+
+cat_cols:
+  - "item_id_code"
+  - "dept_id_code"
+  - "cat_id_code"
+  - "wday"
+  - "month"
+  - "event_name_1_code"
+  - "event_type_1_code"
+  - "snap_active"
+
+direct28_lags:
+  - 28
+  - 29
+  - 30
+  - 35
+  - 42
+  - 56
+  - 364
+
+rolling_windows:
+  - 7
+  - 14
+  - 28
+  - 56
+
+direct4w_horizon_shifts:
+  - 7
+  - 14
+  - 21
+  - 28
+
+causal_price_windows_weeks:
+  - 4
+  - 52

@@ -1,0 +1,1 @@
+run_id,timestamp_utc,exp_id,model_family,scope,fold,git_sha,seed,wrmsse_12lv,rmse,wape,bias_pct,peak_rss_gb,runtime_sec,config_path,notes

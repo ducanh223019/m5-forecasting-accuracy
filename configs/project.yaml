@@ -1,0 +1,53 @@
+project_name: "m5-forecasting-accuracy"
+seed: 42
+history_cutoff_d: 1
+
+stores:
+  - "CA_1"
+  - "CA_2"
+  - "CA_3"
+  - "CA_4"
+  - "TX_1"
+  - "TX_2"
+  - "TX_3"
+  - "WI_1"
+  - "WI_2"
+  - "WI_3"
+
+paths:
+  drive_root: "/content/drive/MyDrive/m5-forecasting-accuracy"
+  work_cache_dir: "/content/work_cache"
+  data_raw_dir: "data_raw"
+  data_processed_dir: "data_processed"
+  base_by_store_dir: "data_processed/base_by_store"
+  outputs_dir: "outputs"
+
+splits:
+  fold_1:
+    label: "Recent-1"
+    train_end_d: 1857
+    weight_start_d: 1830
+    weight_end_d: 1857
+    val_start_d: 1858
+    val_end_d: 1885
+  fold_2:
+    label: "Recent-2"
+    train_end_d: 1885
+    weight_start_d: 1858
+    weight_end_d: 1885
+    val_start_d: 1886
+    val_end_d: 1913
+  fold_3_yoy:
+    label: "Year-Ago-52w"
+    train_end_d: 1549
+    weight_start_d: 1522
+    weight_end_d: 1549
+    val_start_d: 1550
+    val_end_d: 1577
+  locked_test:
+    label: "Locked-Test-Public-Val"
+    train_end_d: 1913
+    weight_start_d: 1886
+    weight_end_d: 1913
+    test_start_d: 1914
+    test_end_d: 1941

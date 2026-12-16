@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=64.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "m5-forecasting"
+version = "0.1.0-dev"
+description = "Kaggle M5 Hierarchical Forecasting Pipeline (Google Colab-ready, Store-Partitioned PA 3)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "TV1 — Data, Polars ETL, FE & EDA Lead" },
+    { name = "TV2 — CV, Baselines, LightGBM PA 3 & M4 Lead" },
+    { name = "TV3 — WRMSSE, QA/Pytest, SHAP, Inventory & Integration Lead" },
+]
+dependencies = [
+    "numpy>=1.26",
+    "polars>=1.0",
+    "pyarrow>=15.0",
+    "lightgbm>=4.3",
+    "pyyaml>=6.0",
+    "psutil>=5.9",
+]
+
+[project.optional-dependencies]
+ci = [
+    "pytest>=8.0",
+    "ruff>=0.9.0",
+    "pyyaml>=6.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9.0",
+    "pre-commit>=3.7",
+    "nbstripout>=0.9.0",
+    "ipykernel>=6.29",
+]
+analysis = [
+    "pandas>=2.1",
+    "scipy>=1.11",
+    "scikit-learn>=1.4",
+    "statsmodels>=0.14",
+    "shap>=0.45",
+    "xgboost>=2.0",
+    "matplotlib>=3.8",
+    "seaborn>=0.13",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["m5_forecasting*"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra -q --strict-markers"
+markers = [
+    "slow: long-running training/benchmark tests",
+    "requires_data: requires Kaggle M5 raw files (skipped in CI)",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-include = ["*.ipynb"]
+exclude = [".git", ".venv", "__pycache__", "data_raw", "data_processed", "outputs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "NPY"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401", "E402"]
+"tests/**" = ["S101"]
+"notebooks/**" = ["E402", "B018"]

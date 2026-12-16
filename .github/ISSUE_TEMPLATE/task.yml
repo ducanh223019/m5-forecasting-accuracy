@@ -1,0 +1,33 @@
+name: Capstone Task
+description: Assign and track a 14-day M5 sprint deliverable (TV1 / TV2 / TV3)
+title: "[Task] "
+labels: ["task"]
+body:
+  - type: dropdown
+    id: owner
+    attributes:
+      label: Primary Owner
+      options:
+        - TV1 (Data, Polars ETL, FE & EDA)
+        - TV2 (CV, Baselines, LightGBM PA 3 & M4)
+        - TV3 (WRMSSE, QA/Pytest, SHAP, Inventory & Integration)
+    validations:
+      required: true
+  - type: dropdown
+    id: gate
+    attributes:
+      label: Target Quality Gate
+      options:
+        - Gate 0 (Day 2)
+        - Gate 1 (Day 5)
+        - Gate 2 (Day 9)
+        - Gate 3 (Day 13-14)
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Deliverable & Acceptance Criteria
+      placeholder: Link to Step Card / UNV item / Data Contract requirement
+    validations:
+      required: true

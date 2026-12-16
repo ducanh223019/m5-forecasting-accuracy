@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "dev"]
+  pull_request:
+    branches: ["main", "dev"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Lint, Hygiene & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "pyproject.toml"
+
+      - name: Install package stub & lightweight CI deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-deps --no-build-isolation -e .
+          pip install "pytest>=8.0" "ruff>=0.9.0" "pyyaml>=6.0"
+
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Repo hygiene, large-file & config/notebook checks
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+          import tomllib
+          import yaml
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          errors = []
+
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if not p.exists():
+                  continue
+              if p.name in {"kaggle.json", ".env"} or rel.startswith("data_raw/") and p.name not in {".gitkeep", "README.md"}:
+                  errors.append(f"Forbidden file tracked: {rel}")
+              limit = 1_048_576 if p.suffix.lower() in {".png", ".svg"} else 512_000
+              if p.stat().st_size > limit:
+                  errors.append(f"File exceeds size cap ({p.stat().st_size}B > {limit}B): {rel}")
+              try:
+                  if p.suffix == ".json":
+                      json.loads(p.read_text(encoding="utf-8"))
+                  elif p.suffix in {".yml", ".yaml"}:
+                      yaml.safe_load(p.read_text(encoding="utf-8"))
+                  elif p.suffix == ".toml":
+                      tomllib.loads(p.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  errors.append(f"Invalid config syntax in {rel}: {exc}")
+              if p.suffix == ".ipynb":
+                  nb = json.loads(p.read_text(encoding="utf-8"))
+                  if any(c.get("outputs") for c in nb.get("cells", [])):
+                      errors.append(f"Unstripped notebook outputs in {rel} (run nbstripout)")
+              if p.suffix in {".md", ".py", ".yaml", ".yml", ".toml"}:
+                  txt = p.read_text(encoding="utf-8")
+                  bad_uri = "file:///" + "C:/Users"
+                  bad_win = "C:\\" + "Users\\"
+                  if bad_uri in txt or bad_win in txt:
+                      errors.append(f"Personal local path leak detected in {rel}")
+
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f"Hygiene OK across {len(tracked)} tracked files.")
+          PY
+
+      - name: Run zero-data unit & smoke tests
+        run: pytest -q -m "not slow and not requires_data"
