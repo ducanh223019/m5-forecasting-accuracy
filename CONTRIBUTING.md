@@ -1,14 +1,22 @@
 # Contributing & 3-Member Git Workflow
 
-Kế hoạch và mã nguồn trong repository này tuân theo quy trình phối hợp 3 thành viên (**TV1 / TV2 / TV3**, tỷ trọng `32.8% / 34.1% / 33.2%`) trong sprint 14 ngày trên **Google Colab**.
+Kế hoạch và mã nguồn trong repository này tuân theo quy trình phối hợp 3 thành viên (**TV1 / TV2 / TV3**, chia đều chính xác **`33.3% / 33.3% / 33.3%`** — `39.0h` / thành viên) trong sprint 14 ngày trên **Google Colab**.
 
-## 1. Cấu trúc nhánh Git (Branching Model)
+## 1. Cấu trúc nhánh Git (Branching Model — 3 Nhánh Thành Viên → `main`)
 
-| Nhánh | Vai trò | Quy tắc merge |
-| :--- | :--- | :--- |
-| **`main`** | Nhánh ổn định, bảo vệ — chỉ chứa các mốc đã qua kiểm định. | Chỉ merge từ `dev` tại **4 mốc Quality Gate** (`tag: gate-0`, `gate-1`, `gate-2`, `gate-3-final`). Cấm push trực tiếp. |
-| **`dev`** | Nhánh tích hợp hằng ngày của cả 3 thành viên. | Merge qua PR (yêu cầu CI xanh + `>= 1` peer review). Dùng **Squash & Merge** từ nhánh `feat/*`. |
-| **`feat/tv1-*`, `feat/tv2-*`, `feat/tv3-*`** | Nhánh tính năng cá nhân (vòng đời `1–2` ngày). | Mỗi người chỉ sửa các tệp thuộc quyền sở hữu của mình (xem Bảng Sở hữu File trong tài liệu Plan). |
+| Nhánh | Chủ sở hữu | Vai trò & Quy tắc merge |
+| :--- | :---: | :--- |
+| **`main`** | Cả nhóm (Protected) | Nhánh chính bảo vệ — chỉ kéo/merge qua **Pull Request** từ 3 nhánh thành viên khi CI xanh + `>= 1` peer review (tag `gate-0`, `gate-1`, `gate-2`, `gate-3-final`). Cấm push trực tiếp. |
+| **`feat/tv1-data-fe`** | **TV1** | Nhánh làm việc riêng cho Data, Polars ETL, Causal FE, Colab Bootstrap & EDA (`CA_1..CA_3`). Push hằng ngày lên `origin/feat/tv1-data-fe`, mở PR kéo về `main`. |
+| **`feat/tv2-modeling`** | **TV2** | Nhánh làm việc riêng cho Temporal CV, Baselines, PA 3 LightGBM & M4 (`CA_4, TX_1..TX_3`). Push hằng ngày lên `origin/feat/tv2-modeling`, mở PR kéo về `main`. |
+| **`feat/tv3-eval-qa`** | **TV3** | Nhánh làm việc riêng cho WRMSSE Engine, Pytest/QA, SHAP, Inventory & Integration (`WI_1..WI_3`). Push hằng ngày lên `origin/feat/tv3-eval-qa`, mở PR kéo về `main`. |
+
+> **Quy tắc đồng bộ hằng ngày:** Trước khi bắt đầu việc mới hoặc mở PR kéo lên `main`, mỗi thành viên đồng bộ nhánh của mình với `main`:
+> ```bash
+> git fetch origin
+> git checkout feat/tv<X>-...
+> git merge origin/main
+> ```
 
 ## 2. Quy ước Commit (Conventional Commits)
 

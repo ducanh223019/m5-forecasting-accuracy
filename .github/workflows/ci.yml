@@ -2,9 +2,13 @@ name: CI
 
 on:
   push:
-    branches: ["main", "dev"]
+    branches:
+      - "main"
+      - "feat/tv1-data-fe"
+      - "feat/tv2-modeling"
+      - "feat/tv3-eval-qa"
   pull_request:
-    branches: ["main", "dev"]
+    branches: ["main"]
 
 permissions:
   contents: read

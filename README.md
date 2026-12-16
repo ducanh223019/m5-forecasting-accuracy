@@ -30,8 +30,9 @@ flowchart LR
 Cell 1 trong các notebook Colab dùng cờ `--no-deps --no-build-isolation` để cài gói `m5_forecasting` mà không ghi đè wheel hệ thống của Colab:
 
 ```python
-!git clone -b dev https://github.com/ducanh223019/m5-forecasting-accuracy.git
+!git clone https://github.com/ducanh223019/m5-forecasting-accuracy.git
 %cd m5-forecasting-accuracy
+!git checkout feat/tv1-data-fe  # Doi sang feat/tv2-modeling hoac feat/tv3-eval-qa tuy thanh vien
 !pip install -q -r requirements_colab.txt
 !pip install -q --no-deps --no-build-isolation -e .
 ```
@@ -59,23 +60,23 @@ pytest -q
 | **`src/m5_forecasting/`** | Gói Python cài đặt chuẩn PEP 621 (hiện ở mức Day 0 stub trước khi triển khai Ngày 1–14) | [src/m5_forecasting/__init__.py](src/m5_forecasting/__init__.py) |
 | **`tests/`** | Kiểm thử `pytest` không cần dữ liệu thật (`test_smoke.py` Day 0 xanh CI ngay từ Commit #1) | [tests/test_smoke.py](tests/test_smoke.py) |
 | **`data_raw/`** | Hướng dẫn tải 3 tệp CSV M5 từ Kaggle (gitignored hoàn toàn) | [data_raw/README.md](data_raw/README.md) |
-| **`CONTRIBUTING.md`** | Quy trình Git 3 thành viên (`main`/`dev`/`feat/tv*`), Conventional Commits & checklist PR | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| **`CONTRIBUTING.md`** | Quy trình Git 3 nhánh (`feat/tv1-data-fe`, `feat/tv2-modeling`, `feat/tv3-eval-qa` → `main`), Conventional Commits & checklist PR | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ---
 
-## 4. Lộ trình 14 Ngày & Phân công 3 Thành viên (`32.8% / 34.1% / 33.2%`)
+## 4. Lộ trình 14 Ngày & Phân công Đều 3 Thành viên (`33.3% / 33.3% / 33.3%`)
 
 | Mốc | Thời điểm | Trạng thái | Mục tiêu & Cổng Nghiệm thu |
 | :--- | :---: | :---: | :--- |
-| **Day 0** | Ngày 0 | ✅ Hoàn tất | Khởi tạo repo chuẩn ML, tài liệu Plan Colab, Audit 19 XREF, 3 ADRs, 4 YAML khóa & Green Smoke CI |
+| **Day 0** | Ngày 0 | ✅ Hoàn tất | Khởi tạo repo chuẩn ML, tài liệu Plan Colab, Audit 20 XREF, 3 ADRs, 4 YAML khóa, 3 nhánh thành viên & Green Smoke CI |
 | **Gate 0** | Tối Ngày 2 | ⬜ Chờ triển khai | Tải 3 CSV chuẩn, đóng `UNV-01,04,05,07,08` (`colab_env_snapshot.json`), 10 `base_by_store/`, `wrmsse_assets.npz`, `feval` (`<2 ms`) |
 | **Gate 1** | Tối Ngày 5 | ⬜ Chờ triển khai | Hoàn thiện `features.py` + `test_future_sentinel` 100% PASS, 4 biểu đồ EDA, chấm đủ `M0` & `M1` trên 3 Fold CV |
 | **Gate 2** | Tối Ngày 9 | ⬜ Chờ triển khai | Hoàn tất `M2` (L2) vs `M3` (Tweedie) + Ablation `A0..A4, A6` + `M4c` ETS + khóa `frozen_test_iterations.json` + GO/NO-GO `M4a` |
 | **Gate 3** | Tối Ngày 13–14 | ⬜ Chờ triển khai | Locked Test `d_1914..1941` chạy **1 lần** (`valid_sets=None`), `20k` SHAP, Sliced Error 4D, Inventory 6 kịch bản, `summary.json`, Mock Viva |
 
-- **TV1 (`32.8%` / `38.0h`):** Data, Polars `.unpivot()` ETL, On-the-Fly Causal FE, 4 biểu đồ EDA & Top-10 SKU stockout forensics.
-- **TV2 (`34.1%` / `39.5h`):** Temporal CV (`splits.py`), Baselines (`sNaive`, `MA-28`, `Croston/SBA`, `Ridge`), PA 3 LightGBM Tweedie & M4 Direct-4-Week.
-- **TV3 (`33.2%` / `38.5h`):** 12-Level WRMSSE + 4-Level Store `feval`, bộ `pytest` chống rò rỉ, `statsmodels` L1–L5 ETS, SHAP, Inventory Sim & tích hợp báo cáo.
+- **TV1 — `feat/tv1-data-fe` (`33.3%` / `39.0h` = `19.5h` W1 + `19.5h` W2):** Data, Colab Drive↔`/content/work_cache/` bootstrap helper (`config.py`), Polars `.unpivot()` ETL, On-the-Fly Causal FE, chuẩn bị slice `A6 HOBBIES`, 4 biểu đồ EDA, shard Colab `CA_1..CA_3` & Top-10 SKU stockout forensics.
+- **TV2 — `feat/tv2-modeling` (`33.3%` / `39.0h` = `19.5h` W1 + `19.5h` W2):** Temporal CV (`splits.py`), Baselines (`sNaive`, `MA-28`, `Croston/SBA`, `Ridge`), PA 3 LightGBM Tweedie (`train_lgbm.py`), Day 9 calibration (`frozen_test_iterations.json`), M4 Direct-4-Week, shard Colab `CA_4, TX_1..TX_3` & Locked Test 1-time refit.
+- **TV3 — `feat/tv3-eval-qa` (`33.3%` / `39.0h` = `19.5h` W1 + `19.5h` W2):** 12-Level WRMSSE + 4-Level Store `feval`, toàn bộ `pytest` chống rò rỉ, `run_pipeline.py`, `M4c` `statsmodels` L1–L5 ETS, shard Colab `WI_1..WI_3`, `20k` SHAP, Inventory Sim 6 kịch bản & tích hợp báo cáo/Mock Viva.
 
 ---
 
