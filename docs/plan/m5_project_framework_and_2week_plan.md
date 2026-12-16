@@ -2,10 +2,7 @@
 
 > **Tóm tắt điều hành (2 câu cốt lõi):** Trên môi trường **Google Colab (`~12.7 GB` RAM gói Free / `25–53 GB` Pro, Linux, `2 vCPU` Free + `GPU T4 15 GB`)**, phương án tối ưu nhất là **PA 3 (huấn luyện phân mảnh 10 cửa hàng theo vòng lặp với Polars `>=1.0` + LightGBM `4.x` `num_threads=-1` + Google Drive Per-Store Checkpoint)** kết hợp **Hybrid Ablation Cross-Store Pooling trên ngành `HOBBIES`**, giúp giữ đỉnh RAM ở mức **`1.5–2.3 GB`/vòng** (rủi ro OOM `0%` ngay cả trên Colab Free `12.7 GB`), bảo toàn **100% 30,490 chuỗi đáy / 42,840 chuỗi 12 tầng WRMSSE** và **100% lịch sử 5.4 năm (`d_1..d_1941`)** cho Fold 3 cùng mùa 52 tuần. Toàn bộ kế hoạch 14 ngày chia đều chính xác cho 3 thành viên (**TV1 `33.3%` / TV2 `33.3%` / TV3 `33.3%`** — `39.0h` mỗi người trên 3 nhánh riêng `feat/tv1-data-fe`, `feat/tv2-modeling`, `feat/tv3-eval-qa` kéo về `main`) chạy qua **3 phiên Colab song song** (mỗi người `3–4` cửa hàng, wall-clock ước lượng **`~11–14h` tổng 14 ngày**, đối chiếu tham chiếu `12C` `12.16h` / `5.22h`) và đã được kiểm định chéo qua 2 vòng (`Wave 1` + `Wave 2` + `XREF-C01..C04`).
 
-> [!IMPORTANT]
-> **Trạng thái hiện tại — CHỈ LÊN KẾ HOẠCH (Planning-Only):** Tuyệt đối chưa tạo thư mục mã nguồn (`m5-forecasting-accuracy/`), chưa tải CSV và chưa viết mã nguồn ML thực thi (chỉ khóa kiến trúc, cấu hình, ADRs, plan và Smoke CI ở Day 0). Biên bản phân bổ subagent & đối chiếu 18 điểm kiểm định chéo xem chi tiết tại [m5_subagent_cross_verification_audit.md](../audit/m5_subagent_cross_verification_audit.md).
 
----
 
 ## Phần 1: Cấu Hình Google Colab, 6 Quy Tắc API/Hiệu Năng Đã Chuẩn Hóa & Phán Quyết PA 2 vs PA 3
 
