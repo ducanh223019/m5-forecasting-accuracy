@@ -1,9 +1,13 @@
+# Hợp đồng tạo đặc trưng nhân quả (Causal FE) & ràng buộc kiểu dữ liệu Polars -> LightGBM (TV1)
+# KHÔNG thay đổi tên khóa hoặc giá trị bất biến đã khóa bởi tests/test_smoke.py
+
 polars_min_version: "1.0.0"
 forbid_float16: true
 forbid_polars_categorical_to_lgb: true
 cat_encoding_dtype: "int16_int8"
 forbid_lag_365: true
 
+# Danh sách cột phân loại đã ánh xạ sang Int16/Int8 qua category_maps.json
 cat_cols:
   - "item_id_code"
   - "dept_id_code"
@@ -14,6 +18,7 @@ cat_cols:
   - "event_type_1_code"
   - "snap_active"
 
+# Độ trễ mục tiêu cho chiến lược Direct-28 (dùng lag_364, cấm lag_365)
 direct28_lags:
   - 28
   - 29
@@ -23,18 +28,21 @@ direct28_lags:
   - 56
   - 364
 
+# Cửa sổ thống kê trượt (rolling) tính nhân quả
 rolling_windows:
   - 7
   - 14
   - 28
   - 56
 
+# Các bước dịch chân trời dự báo cho chiến lược Direct-4W
 direct4w_horizon_shifts:
   - 7
   - 14
   - 21
   - 28
 
+# Cửa sổ quá khứ (tính theo tuần) cho đặc trưng động lượng giá nhân quả
 causal_price_windows_weeks:
   - 4
   - 52

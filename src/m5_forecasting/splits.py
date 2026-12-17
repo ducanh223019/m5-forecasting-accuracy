@@ -1,4 +1,4 @@
-"""Temporal expanding CV splits and boundary assertions for M5 forecasting."""
+"""Chia tập CV mở rộng theo thời gian và kiểm định ranh giới cho bài toán dự báo M5."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ _CV_FOLD_ORDER = ("fold_1", "fold_2", "fold_3_yoy")
 
 @dataclass(frozen=True)
 class SplitSpec:
-    """Immutable specification for a single temporal CV fold or locked test split."""
+    """Đặc tả bất biến cho một fold CV theo thời gian hoặc tập kiểm tra khóa (locked test)."""
 
     name: str
     label: str
@@ -69,7 +69,9 @@ class SplitSpec:
 
     def __post_init__(self) -> None:
         if self.train_start_d < 1:
-            raise ValueError(f"{self.name}: train_start_d must be >= 1, got {self.train_start_d}")
+            raise ValueError(
+                f"{self.name}: train_start_d phải >= 1, nhận được {self.train_start_d}"
+            )
         if self.train_start_d > self.train_end_d:
             raise ValueError(
                 f"{self.name}: train_start_d ({self.train_start_d}) > "
@@ -88,7 +90,7 @@ class SplitSpec:
         weight_len = self.weight_end_d - self.weight_start_d + 1
         if weight_len != HORIZON_DAYS:
             raise ValueError(
-                f"{self.name}: weight window length must be {HORIZON_DAYS}, got {weight_len}"
+                f"{self.name}: độ dài cửa sổ trọng số phải bằng {HORIZON_DAYS}, nhận được {weight_len}"
             )
         if self.eval_start_d != self.train_end_d + 1:
             raise ValueError(
@@ -98,12 +100,12 @@ class SplitSpec:
         eval_len = self.eval_end_d - self.eval_start_d + 1
         if eval_len != HORIZON_DAYS:
             raise ValueError(
-                f"{self.name}: eval window length must be {HORIZON_DAYS}, got {eval_len}"
+                f"{self.name}: độ dài cửa sổ đánh giá phải bằng {HORIZON_DAYS}, nhận được {eval_len}"
             )
 
 
 def _find_project_yaml() -> Path | None:
-    """Locate configs/project.yaml by walking up from this module or cwd."""
+    """Tìm tệp configs/project.yaml bằng cách duyệt ngược từ module này hoặc cwd."""
     candidates: list[Path] = []
     module_path = Path(__file__).resolve()
     candidates.extend(module_path.parents)
@@ -119,7 +121,7 @@ def _find_project_yaml() -> Path | None:
 
 
 def _load_default_project_cfg() -> dict[str, Any]:
-    """Load configs/project.yaml cleanly without requiring heavy dependencies."""
+    """Nạp configs/project.yaml gọn gàng mà không cần các thư viện phụ thuộc nặng."""
     try:
         from m5_forecasting.config import load_configs
 
@@ -145,7 +147,7 @@ def _load_default_project_cfg() -> dict[str, Any]:
 
 
 def _extract_eval_bounds(entry: dict[str, Any], name: str) -> tuple[int, int]:
-    """Extract (eval_start_d, eval_end_d) from val_*, test_*, or eval_* keys."""
+    """Trích xuất (eval_start_d, eval_end_d) từ các khóa val_*, test_* hoặc eval_*."""
     for start_key, end_key in (
         ("eval_start_d", "eval_end_d"),
         ("val_start_d", "val_end_d"),
@@ -154,26 +156,26 @@ def _extract_eval_bounds(entry: dict[str, Any], name: str) -> tuple[int, int]:
         if start_key in entry and end_key in entry:
             return int(entry[start_key]), int(entry[end_key])
     raise KeyError(
-        f"Split {name!r} is missing evaluation boundary keys "
-        "(expected val_start_d/val_end_d, test_start_d/test_end_d, or eval_start_d/eval_end_d)."
+        f"Split {name!r} thiếu các khóa ranh giới đánh giá "
+        "(kỳ vọng val_start_d/val_end_d, test_start_d/test_end_d hoặc eval_start_d/eval_end_d)."
     )
 
 
 def load_splits(project_cfg: dict[str, Any] | None = None) -> dict[str, SplitSpec]:
-    """Load all named SplitSpec definitions from project config or defaults."""
+    """Nạp tất cả định nghĩa SplitSpec theo tên từ cấu hình dự án hoặc giá trị mặc định."""
     cfg = _load_default_project_cfg() if project_cfg is None else project_cfg
     if "project" in cfg and "splits" not in cfg and isinstance(cfg["project"], dict):
         cfg = cfg["project"]
 
     raw_splits = cfg.get("splits")
     if not isinstance(raw_splits, dict) or not raw_splits:
-        raise ValueError("Project config must define a non-empty 'splits' mapping.")
+        raise ValueError("Cấu hình dự án phải định nghĩa ánh xạ 'splits' khác rỗng.")
 
     default_train_start = int(cfg.get("history_cutoff_d", 1))
     specs: dict[str, SplitSpec] = {}
     for name, entry in raw_splits.items():
         if not isinstance(entry, dict):
-            raise ValueError(f"Split {name!r} configuration must be a mapping.")
+            raise ValueError(f"Cấu hình của split {name!r} phải là một ánh xạ (dict).")
         eval_start_d, eval_end_d = _extract_eval_bounds(entry, name)
         specs[name] = SplitSpec(
             name=str(name),
@@ -190,20 +192,20 @@ def load_splits(project_cfg: dict[str, Any] | None = None) -> dict[str, SplitSpe
 
 
 def get_split(name: str, project_cfg: dict[str, Any] | None = None) -> SplitSpec:
-    """Return a single SplitSpec by name."""
+    """Trả về một SplitSpec duy nhất theo tên."""
     splits = load_splits(project_cfg=project_cfg)
     if name not in splits:
         available = ", ".join(splits.keys())
-        raise KeyError(f"Unknown split {name!r}; available splits: {available}")
+        raise KeyError(f"Không tồn tại split {name!r}; các split khả dụng: {available}")
     return splits[name]
 
 
 def get_cv_splits(project_cfg: dict[str, Any] | None = None) -> list[SplitSpec]:
-    """Return the 3 expanding CV splits [fold_1, fold_2, fold_3_yoy]."""
+    """Trả về 3 tập CV mở rộng theo thời gian [fold_1, fold_2, fold_3_yoy]."""
     splits = load_splits(project_cfg=project_cfg)
     missing = [name for name in _CV_FOLD_ORDER if name not in splits]
     if missing:
-        raise KeyError(f"Missing CV splits in configuration: {missing}")
+        raise KeyError(f"Thiếu các split CV trong cấu hình: {missing}")
     return [splits[name] for name in _CV_FOLD_ORDER]
 
 
@@ -215,9 +217,9 @@ def make_custom_split(
     is_locked_test: bool = False,
     label: str = "Custom",
 ) -> SplitSpec:
-    """Construct a custom SplitSpec for synthetic or smoke mini-datasets."""
+    """Khởi tạo một SplitSpec tùy chỉnh cho bộ dữ liệu tổng hợp hoặc kiểm thử smoke cỡ nhỏ."""
     if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
+        raise ValueError(f"horizon phải >= 1, nhận được {horizon}")
     return SplitSpec(
         name=name,
         label=label,
@@ -232,15 +234,15 @@ def make_custom_split(
 
 
 def _min_max_int(values: Sequence[int] | np.ndarray, label: str) -> tuple[int, int]:
-    """Return (min, max) as ints for a sequence or array without assuming numpy."""
+    """Trả về (min, max) dạng số nguyên cho dãy hoặc mảng mà không giả định sẵn numpy."""
     if hasattr(values, "size") and hasattr(values, "min") and hasattr(values, "max"):
         if int(values.size) == 0:
-            raise ValueError(f"{label} must not be empty.")
+            raise ValueError(f"{label} không được rỗng.")
         return int(values.min()), int(values.max())
 
     seq = list(values)
     if not seq:
-        raise ValueError(f"{label} must not be empty.")
+        raise ValueError(f"{label} không được rỗng.")
     return int(min(seq)), int(max(seq))
 
 
@@ -249,26 +251,26 @@ def assert_temporal_boundaries(
     train_d: Sequence[int] | np.ndarray,
     eval_d: Sequence[int] | np.ndarray,
 ) -> None:
-    """Assert zero temporal overlap or out-of-window rows between train and eval days."""
+    """Khẳng định không có chồng lấp thời gian hoặc dòng vượt ngoài cửa sổ giữa tập huấn luyện và đánh giá."""
     min_train, max_train = _min_max_int(train_d, "train_d")
     min_eval, max_eval = _min_max_int(eval_d, "eval_d")
 
     if min_train < split.train_start_d:
         raise ValueError(
-            f"{split.name}: train_d contains d={min_train} < train_start_d={split.train_start_d}"
+            f"{split.name}: train_d chứa d={min_train} < train_start_d={split.train_start_d}"
         )
     if max_train > split.train_end_d:
         raise ValueError(
-            f"{split.name}: temporal leakage detected — max(train_d)={max_train} > "
+            f"{split.name}: phát hiện rò rỉ thời gian (temporal leakage) — max(train_d)={max_train} > "
             f"train_end_d={split.train_end_d}"
         )
     if min_eval < split.eval_start_d:
         raise ValueError(
-            f"{split.name}: temporal overlap detected — min(eval_d)={min_eval} < "
+            f"{split.name}: phát hiện chồng lấp thời gian (temporal overlap) — min(eval_d)={min_eval} < "
             f"eval_start_d={split.eval_start_d}"
         )
     if max_eval > split.eval_end_d:
         raise ValueError(
-            f"{split.name}: eval window exceeded — max(eval_d)={max_eval} > "
+            f"{split.name}: vượt quá cửa sổ đánh giá — max(eval_d)={max_eval} > "
             f"eval_end_d={split.eval_end_d}"
         )

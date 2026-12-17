@@ -1,4 +1,4 @@
-"""Black-box analytical and integration tests for 12-level and 4-level WRMSSE."""
+"""Kiểm thử hộp đen giải tích và tích hợp cho WRMSSE 12 cấp và 4 cấp."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _multi_store_meta() -> pl.DataFrame:
 
 
 def test_wrmsse_perfect_forecast_is_zero() -> None:
-    """Test 1: Perfect forecast (y_pred == y_true) must yield WRMSSE == 0.0."""
+    """Kiểm thử 1: Dự báo hoàn hảo (y_pred == y_true) phải cho WRMSSE == 0.0."""
     meta = _multi_store_meta()
     rng = np.random.default_rng(42)
     y_train = rng.integers(0, 10, size=(meta.height, 120)).astype(np.float64)
@@ -72,13 +72,13 @@ def test_wrmsse_perfect_forecast_is_zero() -> None:
 
 
 def test_wrmsse_linear_ramp_analytical() -> None:
-    """Test 2: Linear ramp 1..100 matches exact analytical RMSSE/WRMSSE values."""
+    """Kiểm thử 2: Chuỗi tuyến tính 1..100 khớp chính xác giá trị giải tích RMSSE/WRMSSE."""
     meta = _single_item_meta()
     y_train = np.arange(1, 101, dtype=np.float64).reshape(1, -1)
     prices = np.ones((1, 28), dtype=np.float64)
     evaluator = WRMSSEEvaluator.from_raw(meta, y_train, prices)
 
-    # Error 1..28 yields MSE = mean((1..28)^2) = 275.5 and scale = 1.0 -> sqrt(275.5).
+    # Sai số 1..28 cho MSE = mean((1..28)^2) = 275.5 và scale = 1.0 -> sqrt(275.5).
     y_true_ramp = np.arange(101, 129, dtype=np.float64).reshape(1, -1)
     y_pred_const_last = np.full((1, 28), 100.0, dtype=np.float64)
     assert np.isclose(
@@ -95,7 +95,7 @@ def test_wrmsse_linear_ramp_analytical() -> None:
         atol=1e-10,
     )
 
-    # Forecast 0 against 101..128 gives MSE = mean((101..128)^2) = 13175.5 and scale = 1.0.
+    # Dự báo 0 so với 101..128 cho MSE = mean((101..128)^2) = 13175.5 và scale = 1.0.
     assert np.isclose(
         evaluator.evaluate(y_true_ramp, y_pred_zero),
         np.sqrt(13175.5),
@@ -104,7 +104,7 @@ def test_wrmsse_linear_ramp_analytical() -> None:
 
 
 def test_wrmsse_12_level_hierarchy_and_assets_roundtrip(tmp_path: Path) -> None:
-    """Test 3: 12-level hierarchy CSR matrix, 1/12 level weights, and .npz persistence."""
+    """Kiểm thử 3: Ma trận phân cấp 12 cấp CSR, trọng số mỗi cấp 1/12 và lưu/tải .npz."""
     meta = _multi_store_meta()
     s_csr, level_ids, series_ids = build_hierarchy_matrix(meta)
 
@@ -114,7 +114,7 @@ def test_wrmsse_12_level_hierarchy_and_assets_roundtrip(tmp_path: Path) -> None:
     assert level_ids.dtype == np.int8
     assert set(level_ids.tolist()) == set(range(1, 13))
 
-    # Every bottom-level series contributes exactly 1.0 to each of the 12 levels.
+    # Mỗi chuỗi cấp đáy đóng góp đúng 1.0 vào từng cấp trong 12 cấp.
     for lvl in range(1, 13):
         lvl_col_sums = np.asarray(s_csr[level_ids == lvl].sum(axis=0)).ravel()
         assert np.allclose(lvl_col_sums, 1.0, atol=1e-12)
@@ -150,7 +150,7 @@ def test_wrmsse_12_level_hierarchy_and_assets_roundtrip(tmp_path: Path) -> None:
 
 
 def test_wrmsse_post_aggregation_leading_zero_trim() -> None:
-    """Test 4: Scale leading-zero trim t0_i is computed AFTER S @ Y_train aggregation."""
+    """Kiểm thử 4: Cắt số 0 đầu chuỗi t0_i khi tính scale được thực hiện SAU phép gộp S @ Y_train."""
     meta = pl.DataFrame(
         [
             ("FOODS_1_001_CA_1_evaluation", "FOODS_1_001", "FOODS_1", "FOODS", "CA_1", "CA"),
@@ -161,10 +161,10 @@ def test_wrmsse_post_aggregation_leading_zero_trim() -> None:
     )
     t_len = 100
     y_train = np.zeros((2, t_len), dtype=np.float64)
-    # Item 0 starts at t=0 with a burst, then quiet until t=60.
+    # Mặt hàng 0 bắt đầu bán mạnh tại t=0 rồi im ắng đến t=60.
     y_train[0, 0] = 4.0
     y_train[0, 60:] = 2.0
-    # Item 1 starts late at t=60 (first 60 days are leading zeros).
+    # Mặt hàng 1 ra mắt muộn tại t=60 (60 ngày đầu toàn số 0).
     y_train[1, 60:] = np.tile([1.0, 3.0], 20)
 
     prices = np.ones((2, 28), dtype=np.float64)
@@ -175,9 +175,9 @@ def test_wrmsse_post_aggregation_leading_zero_trim() -> None:
     l1_idx = int(np.where(level_ids == 1)[0][0])
     l12_indices = np.where(level_ids == 12)[0]
 
-    # L1 becomes active at t=0 due to Item 0, so L1 scale includes zeros between t=1..59.
+    # Cấp L1 kích hoạt từ t=0 nhờ mặt hàng 0, nên scale của L1 bao gồm cả các số 0 trong t=1..59.
     expected_l1_scale = float(np.mean(np.diff(y_agg[l1_idx, 0:]) ** 2))
-    # Item 1 at L12 trims its leading zeros to t0=60, yielding diff^2 == 4.0 everywhere.
+    # Mặt hàng 1 ở L12 cắt số 0 đầu đến t0=60, cho diff^2 == 4.0 ở mọi bước.
     expected_item1_scale = float(np.mean(np.diff(y_train[1, 60:]) ** 2))
     naive_item1_untrimmed_scale = float(np.mean(np.diff(y_train[1, 0:]) ** 2))
 
@@ -189,7 +189,7 @@ def test_wrmsse_post_aggregation_leading_zero_trim() -> None:
 
 
 def test_wrmsse_zero_series_nan_guard_and_weight_renormalization() -> None:
-    """Test 5: Guard 0 * inf = NaN on zero-scale / all-zero series and renormalize valid weights."""
+    """Kiểm thử 5: Chặn 0 * inf = NaN trên chuỗi scale=0 / toàn 0 và tái chuẩn hóa trọng số hợp lệ."""
     meta = pl.DataFrame(
         [
             ("FOODS_1_001_CA_1_evaluation", "FOODS_1_001", "FOODS_1", "FOODS", "CA_1", "CA"),
@@ -199,7 +199,7 @@ def test_wrmsse_zero_series_nan_guard_and_weight_renormalization() -> None:
         orient="row",
     )
 
-    # Case A: All-zero train matrix must return finite 0.0 without NaN or Inf.
+    # Trường hợp A: Ma trận huấn luyện toàn 0 phải trả về 0.0 hữu hạn, không NaN hay Inf.
     y_zero = np.zeros((2, 60), dtype=np.float64)
     prices = np.ones((2, 28), dtype=np.float64)
     ev_zero = WRMSSEEvaluator.from_raw(meta, y_zero, prices)
@@ -207,7 +207,7 @@ def test_wrmsse_zero_series_nan_guard_and_weight_renormalization() -> None:
     assert np.isfinite(score_zero)
     assert score_zero == 0.0
 
-    # Case B: Item 0 has a single positive sale only at t=T-1 (scale == 0, weight > 0).
+    # Trường hợp B: Mặt hàng 0 chỉ có một phiên bán dương duy nhất tại t=T-1 (scale == 0, weight > 0).
     y_edge = np.zeros((2, 60), dtype=np.float64)
     y_edge[0, -1] = 10.0
     y_edge[1, :] = np.tile([1.0, 3.0], 30)
@@ -215,19 +215,19 @@ def test_wrmsse_zero_series_nan_guard_and_weight_renormalization() -> None:
 
     s_csr, level_ids, _ = build_hierarchy_matrix(meta)
     scales, weights, n_edge = compute_scales_and_weights(s_csr, level_ids, y_edge, prices_edge)
-    # Item 0 sits alone in L10, L11, L12 -> 3 edge series with scale==0 and weight>0.
+    # Mặt hàng 0 đứng riêng ở L10, L11, L12 -> 3 chuỗi biên có scale==0 và weight>0.
     assert n_edge == 3
 
     ev_edge = WRMSSEEvaluator.from_raw(meta, y_edge, prices_edge)
     y_true = np.zeros((2, 28), dtype=np.float64)
-    # Introduce large error on edge item 0 and known unit error on valid item 1.
+    # Đưa sai số lớn vào mặt hàng biên 0 và sai số đơn vị đã biết vào mặt hàng hợp lệ 1.
     y_pred = np.vstack([np.full(28, 50.0), np.ones(28)])
     score_edge = ev_edge.evaluate(y_true, y_pred)
     assert np.isfinite(score_edge)
 
-    # Analytical check: at L10, L11, L12, Item 1 is the only valid series so it receives full 1/12
-    # weight per level (3 * 1/12 = 0.25). Across L1..L9 both items are aggregated so scale > 0 and
-    # weight = 1/12 per level (9 * 1/12 = 0.75). Error on aggregated series is 50 + 1 = 51.
+    # Kiểm tra giải tích: ở L10, L11, L12, mặt hàng 1 là chuỗi hợp lệ duy nhất nên nhận trọn
+    # trọng số 1/12 mỗi cấp (3 * 1/12 = 0.25). Từ L1..L9 cả hai mặt hàng được gộp nên scale > 0 và
+    # trọng số = 1/12 mỗi cấp (9 * 1/12 = 0.75). Sai số trên chuỗi gộp là 50 + 1 = 51.
     agg_scale = float(np.mean(np.diff(y_edge[0] + y_edge[1]) ** 2))
     item1_scale = float(np.mean(np.diff(y_edge[1]) ** 2))
     expected_score = (9.0 / 12.0) * (51.0 / np.sqrt(agg_scale)) + (3.0 / 12.0) * (
@@ -238,10 +238,10 @@ def test_wrmsse_zero_series_nan_guard_and_weight_renormalization() -> None:
 
 
 def test_make_store_wrmsse_feval_lgbm_and_ragged_alignment() -> None:
-    """Test 6: 4-level (L3+L8+L9+L12) feval with LightGBM 4.x and ragged/unsorted validation."""
+    """Kiểm thử 6: Hàm feval 4 cấp (L3+L8+L9+L12) với LightGBM 4.x và tập validation không đều/chưa sắp xếp."""
     lgb = pytest.importorskip("lightgbm")
 
-    # Intentionally unsorted store metadata (HOBBIES before FOODS, matching raw CSV order).
+    # Cố tình để siêu dữ liệu cửa hàng chưa sắp xếp (HOBBIES trước FOODS, giống thứ tự CSV gốc).
     store_meta = pl.DataFrame(
         [
             (
@@ -267,7 +267,7 @@ def test_make_store_wrmsse_feval_lgbm_and_ragged_alignment() -> None:
     y_train_store = rng.integers(1, 10, size=(n_items, t_train)).astype(np.float64)
     prices = np.full((n_items, horizon), 2.0, dtype=np.float64)
 
-    # Part A: Ragged validation alignment (item code 2 has only 14 validation days; sorted by code).
+    # Phần A: Căn chỉnh tập validation không đều (mã mặt hàng 2 chỉ có 14 ngày validation; sắp theo mã).
     eval_start_d = 101
     val_rows: list[tuple[int, int, float, float]] = []
     for code in [0, 1, 2]:
@@ -298,7 +298,7 @@ def test_make_store_wrmsse_feval_lgbm_and_ragged_alignment() -> None:
     assert is_higher_better is False
     assert isinstance(feval_score, float) and np.isfinite(feval_score)
 
-    # Verify exact 4-level (L3, L8, L9, L12, weight 0.25 each) math with code-aligned scatter.
+    # Xác minh công thức 4 cấp (L3, L8, L9, L12, mỗi cấp trọng số 0.25) khi rải mảng khớp theo mã.
     s_full, level_ids_full, _ = build_hierarchy_matrix(store_meta)
     mask_4lv = np.isin(level_ids_full, [3, 8, 9, 12])
     s_4lv = s_full[mask_4lv]
@@ -319,7 +319,7 @@ def test_make_store_wrmsse_feval_lgbm_and_ragged_alignment() -> None:
     expected_4lv = float(np.sum(weights_4lv * np.sqrt(mse_4lv / scales_4lv)))
     assert np.isclose(feval_score, expected_4lv, atol=1e-10)
 
-    # Part B: LightGBM 4.x training integration with Tweedie objective and callbacks.
+    # Phần B: Tích hợp huấn luyện LightGBM 4.x với hàm mục tiêu Tweedie và các callback.
     x_train = rng.normal(size=(120, 4)).astype(np.float32)
     y_train_lgb = rng.poisson(3.0, size=120).astype(np.float32)
     x_val = rng.normal(size=(len(val_rows), 4)).astype(np.float32)

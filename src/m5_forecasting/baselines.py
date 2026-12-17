@@ -1,4 +1,4 @@
-"""Vectorized NumPy statistical baselines (sNaive, MA-28, Croston/SBA) and M1b Ridge Direct-28."""
+"""Các mô hình baseline thống kê vector hóa bằng NumPy (sNaive, MA-28, Croston/SBA) và M1b Ridge Direct-28."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ DEFAULT_RIDGE_ALPHAS: tuple[float, ...] = (1.0, 10.0, 100.0)
 
 
 def _current_peak_rss_gb(monitor_peak_gb: float = 0.0) -> float:
-    """Return best-effort process peak RSS in GB across Linux (VmHWM) and Windows (peak_wset)."""
+    """Trả về mức đỉnh RSS (GB) của tiến trình theo cơ chế best-effort trên Linux (VmHWM) và Windows (peak_wset)."""
     from m5_forecasting.config import get_memory_stats
 
     stats = get_memory_stats()
@@ -70,7 +70,7 @@ def _current_peak_rss_gb(monitor_peak_gb: float = 0.0) -> float:
 
 
 def _rel_posix(path: Path, root: Path) -> str:
-    """Format path relative to root as portable POSIX string when inside root."""
+    """Định dạng đường dẫn tương đối theo root dưới dạng chuỗi POSIX khả chuyển khi nằm trong root."""
     resolved_path = Path(path).resolve()
     resolved_root = Path(root).resolve()
     try:
@@ -80,16 +80,16 @@ def _rel_posix(path: Path, root: Path) -> str:
 
 
 def _validate_train_matrix(y_train: np.ndarray, horizon: int) -> np.ndarray:
-    """Validate 2D horizontal demand matrix and horizon."""
+    """Kiểm tra tính hợp lệ của ma trận nhu cầu dạng ngang 2D và độ dài chân trời dự báo (horizon)."""
     if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
+        raise ValueError(f"horizon phải >= 1, nhận được {horizon}")
     y = np.asarray(y_train)
     if y.ndim != 2:
-        raise ValueError(f"y_train must be 2D (N, T), got shape {y.shape}")
+        raise ValueError(f"y_train phải là mảng 2D (N, T), nhận được shape {y.shape}")
     if y.shape[1] < 1:
-        raise ValueError(f"y_train must have T >= 1 time steps, got shape {y.shape}")
+        raise ValueError(f"y_train phải có T >= 1 bước thời gian, nhận được shape {y.shape}")
     if y.size > 0 and not np.all(np.isfinite(y)):
-        raise ValueError("y_train must contain only finite values.")
+        raise ValueError("y_train chỉ được chứa các giá trị hữu hạn (finite).")
     return y
 
 
@@ -98,9 +98,9 @@ def predict_snaive(
     horizon: int = HORIZON_DAYS,
     season_length: int = 7,
 ) -> np.ndarray:
-    """Seasonal naive baseline repeating the last min(T, season_length) days."""
+    """Baseline mùa vụ ngây thơ (sNaive) lặp lại min(T, season_length) ngày cuối cùng."""
     if season_length < 1:
-        raise ValueError(f"season_length must be >= 1, got {season_length}")
+        raise ValueError(f"season_length phải >= 1, nhận được {season_length}")
     y = _validate_train_matrix(y_train, horizon)
 
     t_len = y.shape[1]
@@ -115,9 +115,9 @@ def predict_ma28(
     horizon: int = HORIZON_DAYS,
     window: int = 28,
 ) -> np.ndarray:
-    """Flat moving-average baseline over the last min(T, window) days."""
+    """Baseline trung bình trượt phẳng (MA-28) tính trên min(T, window) ngày cuối cùng."""
     if window < 1:
-        raise ValueError(f"window must be >= 1, got {window}")
+        raise ValueError(f"window phải >= 1, nhận được {window}")
     y = _validate_train_matrix(y_train, horizon)
 
     w = min(y.shape[1], window)
@@ -132,15 +132,17 @@ def predict_croston_sba(
     alpha: float = 0.1,
     variant: str = "sba",
 ) -> np.ndarray:
-    """Vectorized Croston (classic or Syntetos-Boylan Approximation) baseline."""
+    """Baseline Croston vector hóa (biến thể classic hoặc xấp xỉ Syntetos-Boylan Approximation - SBA)."""
     if not (0.0 < alpha <= 1.0):
-        raise ValueError(f"alpha must satisfy 0 < alpha <= 1, got {alpha}")
+        raise ValueError(f"alpha phải thỏa mãn 0 < alpha <= 1, nhận được {alpha}")
     if variant == "sba":
         factor = 1.0 - alpha / 2.0
     elif variant == "classic":
         factor = 1.0
     else:
-        raise ValueError(f"Unknown Croston variant {variant!r}; expected 'sba' or 'classic'.")
+        raise ValueError(
+            f"Biến thể Croston không hợp lệ {variant!r}; chỉ chấp nhận 'sba' hoặc 'classic'."
+        )
 
     y = _validate_train_matrix(y_train, horizon).astype(np.float64, copy=False)
     n_series, n_steps = y.shape
@@ -185,7 +187,7 @@ def run_baseline(
     horizon: int = HORIZON_DAYS,
     **kwargs: Any,
 ) -> np.ndarray:
-    """Dispatch a named statistical baseline predictor."""
+    """Điều phối gọi hàm dự báo baseline thống kê theo tên mô hình."""
     key = model_name.strip().lower().replace("-", "_")
     if key in {"snaive", "m0a", "m0a_snaive"}:
         return predict_snaive(y_train, horizon=horizon, **kwargs)
@@ -197,18 +199,18 @@ def run_baseline(
     if key == "croston":
         params = {"variant": "classic", **kwargs}
         return predict_croston_sba(y_train, horizon=horizon, **params)
-    raise ValueError(f"Unknown baseline model: {model_name!r}")
+    raise ValueError(f"Tên mô hình baseline không hợp lệ: {model_name!r}")
 
 
 def _matrix_to_prediction_df(ids: Sequence[str] | pl.Series, preds: np.ndarray) -> pl.DataFrame:
-    """Build canonical (id, F1..FH) Float32 non-negative prediction DataFrame."""
+    """Xây dựng DataFrame dự báo chuẩn (id, F1..FH) kiểu Float32 không âm."""
     import polars as pl
 
     arr = np.asarray(preds, dtype=np.float32)
     if arr.ndim != 2:
-        raise ValueError(f"preds must be 2D (N, H), got shape {arr.shape}")
+        raise ValueError(f"preds phải là mảng 2D (N, H), nhận được shape {arr.shape}")
     if not np.all(np.isfinite(arr)):
-        raise ValueError("preds contains NaN or Inf values.")
+        raise ValueError("preds chứa giá trị NaN hoặc Inf.")
     arr = np.clip(arr, 0.0, None).astype(np.float32, copy=False)
 
     id_series = (
@@ -217,7 +219,7 @@ def _matrix_to_prediction_df(ids: Sequence[str] | pl.Series, preds: np.ndarray) 
         else pl.Series(name="id", values=[str(v) for v in ids], dtype=pl.String)
     )
     if id_series.len() != arr.shape[0]:
-        raise ValueError(f"id length ({id_series.len()}) != preds rows ({arr.shape[0]})")
+        raise ValueError(f"Độ dài id ({id_series.len()}) != số dòng của preds ({arr.shape[0]})")
 
     horizon = arr.shape[1]
     data: dict[str, Any] = {"id": id_series}
@@ -233,16 +235,16 @@ def predict_from_horizontal_df(
     model_name: str,
     **kwargs: Any,
 ) -> pl.DataFrame:
-    """Generate (id, F1..F28) float32 baseline forecasts from a horizontal Polars DataFrame."""
+    """Tạo dự báo baseline (id, F1..F28) kiểu Float32 từ Polars DataFrame dạng ngang."""
     if "id" not in sales_df.columns:
-        raise ValueError("sales_df must contain an 'id' column.")
+        raise ValueError("sales_df phải chứa cột 'id'.")
 
     d_cols = [f"d_{d}" for d in range(split.train_start_d, split.train_end_d + 1)]
     missing = [col for col in d_cols if col not in sales_df.columns]
     if missing:
         raise ValueError(
-            f"sales_df is missing {len(missing)} required training day columns "
-            f"(first missing: {missing[:3]})."
+            f"sales_df thiếu {len(missing)} cột ngày huấn luyện bắt buộc "
+            f"(các cột thiếu đầu tiên: {missing[:3]})."
         )
 
     horizon = split.eval_end_d - split.eval_start_d + 1
@@ -255,12 +257,12 @@ def select_ridge_feature_cols(
     feature_cols: Sequence[str],
     cat_cols: Sequence[str] | None = None,
 ) -> list[str]:
-    """Select numeric/continuous & binary indicator features for M1b Ridge Direct-28.
+    """Chọn các đặc trưng số/liên tục và chỉ báo nhị phân cho M1b Ridge Direct-28.
 
-    Excludes nominal/cyclic integer category codes (item_id_code, dept_id_code,
-    cat_id_code, wday, month, event_name_1_code, event_type_1_code, etc.) while
-    retaining continuous lags, rollings, binary calendar/SNAP indicators, causal
-    prices, fold-bounded encodings, and sparsity features.
+    Loại bỏ các mã phân loại nguyên danh định/chu kỳ (item_id_code, dept_id_code,
+    cat_id_code, wday, month, event_name_1_code, event_type_1_code, v.v.), đồng thời
+    giữ lại các đặc trưng trễ (lag) liên tục, thống kê trượt (rolling), chỉ báo nhị phân
+    lịch/SNAP, giá nhân quả, mã hóa giới hạn trong từng fold và đặc trưng độ thưa.
     """
     excluded = set(RIDGE_EXCLUDED_CAT_COLS)
     if cat_cols is not None:
@@ -271,8 +273,8 @@ def select_ridge_feature_cols(
     selected = [col for col in feature_cols if col not in excluded]
     if not selected:
         raise ValueError(
-            "No numeric/continuous features remained for M1b Ridge after excluding "
-            f"categorical ID columns from {list(feature_cols)!r}."
+            "Không còn đặc trưng số/liên tục nào cho M1b Ridge sau khi loại bỏ "
+            f"các cột mã phân loại từ {list(feature_cols)!r}."
         )
     return selected
 
@@ -280,10 +282,10 @@ def select_ridge_feature_cols(
 def _validate_alphas(alphas: Sequence[float]) -> list[float]:
     alpha_list = [float(a) for a in alphas]
     if not alpha_list:
-        raise ValueError("alphas must contain at least one positive regularization value.")
+        raise ValueError("alphas phải chứa ít nhất một giá trị điều chuẩn dương.")
     for a in alpha_list:
         if not np.isfinite(a) or a <= 0.0:
-            raise ValueError(f"Ridge alpha must be finite and > 0, got {a!r}")
+            raise ValueError(f"Hệ số alpha của Ridge phải hữu hạn và > 0, nhận được {a!r}")
     return alpha_list
 
 
@@ -293,7 +295,7 @@ def _impute_and_scale_chunk_inplace(
     scaler_mean: np.ndarray | None = None,
     scaler_std: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Replace non-finite entries in-place with train impute_vals and optionally standardize."""
+    """Thay thế trực tiếp (in-place) các phần tử không hữu hạn bằng impute_vals tập train và tùy chọn chuẩn hóa."""
     bad_mask = ~np.isfinite(chunk)
     if np.any(bad_mask):
         _, col_idx = np.nonzero(bad_mask)
@@ -314,16 +316,18 @@ def fit_predict_ridge_gram_arrays(
     impute_strategy: str = "mean",
     clip_non_negative: bool = True,
 ) -> dict[float, dict[str, Any]]:
-    """Closed-form chunked Gram Ridge solver across multiple alphas simultaneously.
+    """Bộ giải Ridge dạng đóng (closed-form) theo từng khối qua ma trận Gram đồng thời cho nhiều alpha.
 
-    Fits train-only imputation + StandardScaler (std == 0 -> 1.0) without leakage,
-    accumulates G = X_std^T X_std and c = X_std^T (y - y_mean) in chunks, and solves
-    (G + alpha * I) w = c for every alpha in alphas.
+    Khớp bước điền khuyết (imputation) + StandardScaler (std == 0 -> 1.0) chỉ trên tập train
+    để tránh rò rỉ dữ liệu, tích lũy G = X_std^T X_std và c = X_std^T (y - y_mean) theo từng
+    khối, sau đó giải (G + alpha * I) w = c cho từng giá trị alpha trong alphas.
     """
     if chunk_size < 1:
-        raise ValueError(f"chunk_size must be >= 1, got {chunk_size}")
+        raise ValueError(f"chunk_size phải >= 1, nhận được {chunk_size}")
     if impute_strategy not in {"mean", "median"}:
-        raise ValueError(f"impute_strategy must be 'mean' or 'median', got {impute_strategy!r}")
+        raise ValueError(
+            f"impute_strategy phải là 'mean' hoặc 'median', nhận được {impute_strategy!r}"
+        )
     alpha_list = _validate_alphas(alphas)
 
     X_tr = np.asarray(X_train)
@@ -331,22 +335,24 @@ def fit_predict_ridge_gram_arrays(
     X_ev = np.asarray(X_eval)
 
     if X_tr.ndim != 2 or X_ev.ndim != 2:
-        raise ValueError(f"X_train and X_eval must be 2D, got {X_tr.shape} and {X_ev.shape}")
+        raise ValueError(
+            f"X_train và X_eval phải là mảng 2D, nhận được {X_tr.shape} và {X_ev.shape}"
+        )
     if X_tr.shape[0] < 1:
-        raise ValueError("X_train must contain at least 1 row.")
+        raise ValueError("X_train phải chứa ít nhất 1 dòng.")
     if X_tr.shape[0] != y_tr.size:
-        raise ValueError(f"X_train rows ({X_tr.shape[0]}) != y_train length ({y_tr.size})")
+        raise ValueError(f"Số dòng X_train ({X_tr.shape[0]}) != độ dài y_train ({y_tr.size})")
     if X_tr.shape[1] != X_ev.shape[1]:
         raise ValueError(
-            f"Feature count mismatch: X_train has {X_tr.shape[1]}, X_eval has {X_ev.shape[1]}"
+            f"Không khớp số lượng đặc trưng: X_train có {X_tr.shape[1]}, X_eval có {X_ev.shape[1]}"
         )
     if not np.all(np.isfinite(y_tr)):
-        raise ValueError("y_train must contain only finite target values.")
+        raise ValueError("y_train chỉ được chứa các giá trị mục tiêu hữu hạn (finite).")
 
     n_train, n_features = X_tr.shape
     y_mean = float(np.mean(y_tr))
 
-    # Pass 1: Train-only imputation values.
+    # Lượt 1: Tính giá trị điền khuyết (imputation) chỉ từ tập train.
     if impute_strategy == "mean":
         finite_sum = np.zeros(n_features, dtype=np.float64)
         finite_cnt = np.zeros(n_features, dtype=np.int64)
@@ -364,7 +370,7 @@ def fit_predict_ridge_gram_arrays(
             finite_vals = col_vals[np.isfinite(col_vals)]
             impute_vals[col_j] = float(np.median(finite_vals)) if finite_vals.size > 0 else 0.0
 
-    # Pass 2: Exact StandardScaler stats (population std, ddof=0; std==0 -> 1.0) after imputation.
+    # Lượt 2: Tính thống kê StandardScaler chính xác (độ lệch chuẩn tổng thể ddof=0; std==0 -> 1.0) sau khi điền khuyết.
     imp_sum = np.zeros(n_features, dtype=np.float64)
     for start in range(0, n_train, chunk_size):
         end = min(start + chunk_size, n_train)
@@ -384,7 +390,7 @@ def fit_predict_ridge_gram_arrays(
     scaler_std = np.sqrt(np.maximum(scaler_var, 0.0))
     scaler_std = np.where((scaler_std <= 1e-12) | (~np.isfinite(scaler_std)), 1.0, scaler_std)
 
-    # Pass 3: Chunked Gram matrix G = Z^T Z and RHS c = Z^T (y - y_mean).
+    # Lượt 3: Tích lũy ma trận Gram G = Z^T Z và vế phải c = Z^T (y - y_mean) theo từng khối.
     gram = np.zeros((n_features, n_features), dtype=np.float64)
     rhs = np.zeros(n_features, dtype=np.float64)
     z_sum = np.zeros(n_features, dtype=np.float64)
@@ -406,7 +412,7 @@ def fit_predict_ridge_gram_arrays(
     gram_centered = 0.5 * (gram_centered + gram_centered.T)
     rhs_centered = rhs - z_mean * yc_sum
 
-    # Solve all alphas simultaneously from the single (P, P) Gram matrix.
+    # Giải đồng thời tất cả các giá trị alpha từ duy nhất một ma trận Gram cỡ (P, P).
     eye = np.eye(n_features, dtype=np.float64)
     coefs_by_alpha: dict[float, np.ndarray] = {}
     intercepts_by_alpha: dict[float, float] = {}
@@ -419,7 +425,7 @@ def fit_predict_ridge_gram_arrays(
         coefs_by_alpha[alpha] = coef
         intercepts_by_alpha[alpha] = float(y_mean - float(z_mean @ coef))
 
-    # Predict on X_eval in chunks using train-only imputation + scaler statistics.
+    # Dự báo trên X_eval theo từng khối bằng thống kê điền khuyết + scaler chỉ học từ tập train.
     n_eval = X_ev.shape[0]
     raw_preds_by_alpha = {alpha: np.empty(n_eval, dtype=np.float64) for alpha in alpha_list}
     for start in range(0, n_eval, chunk_size):
@@ -457,7 +463,7 @@ def check_ridge_sklearn_parity(
     impute_strategy: str = "mean",
     clip_non_negative: bool = True,
 ) -> dict[str, Any]:
-    """Verify exact equivalence between chunked Gram solver and sklearn.linear_model.Ridge."""
+    """Kiểm chứng sự tương đương chính xác giữa bộ giải Gram theo khối và sklearn.linear_model.Ridge."""
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import Ridge
     from sklearn.preprocessing import StandardScaler
@@ -476,7 +482,7 @@ def check_ridge_sklearn_parity(
     X_ev_clean = np.where(np.isfinite(X_eval), np.asarray(X_eval, dtype=np.float64), np.nan)
     y_tr_arr = np.asarray(y_train, dtype=np.float64).ravel()
 
-    # Handle any all-NaN train column identically (fill 0.0) before SimpleImputer.
+    # Xử lý giống hệt nhau mọi cột toàn NaN trong tập train (điền 0.0) trước khi đưa vào SimpleImputer.
     all_nan_cols = np.all(np.isnan(X_tr_clean), axis=0)
     if np.any(all_nan_cols):
         X_tr_clean = X_tr_clean.copy()
@@ -531,28 +537,30 @@ def fit_predict_ridge_store(
     chunk_size: int = 250_000,
     impute_strategy: str = "mean",
 ) -> dict[float, pl.DataFrame]:
-    """Fit M1b Ridge Direct-28 on one store in memory-safe chunks and predict F1..F28.
+    """Huấn luyện M1b Ridge Direct-28 trên một cửa hàng theo khối an toàn bộ nhớ và dự báo F1..F28.
 
-    Strictly fits imputation + StandardScaler (std == 0 -> 1.0) on training rows
-    (split.train_start_d <= d <= split.train_end_d), solves all alphas simultaneously
-    via G = X_std^T X_std, clips predictions >= 0.0 as Float32, and scatters into
-    a canonical (N_store_items, 29) (id, F1..F28) Polars DataFrame.
+    Chỉ khớp bước điền khuyết + StandardScaler (std == 0 -> 1.0) trên các dòng huấn luyện
+    (split.train_start_d <= d <= split.train_end_d), giải đồng thời tất cả các alpha
+    qua G = X_std^T X_std, cắt cận dưới dự báo >= 0.0 ở kiểu Float32 và rải kết quả vào
+    Polars DataFrame chuẩn kích thước (N_store_items, 29) gồm (id, F1..F28).
     """
     import polars as pl
 
     if chunk_size < 1:
-        raise ValueError(f"chunk_size must be >= 1, got {chunk_size}")
+        raise ValueError(f"chunk_size phải >= 1, nhận được {chunk_size}")
     if impute_strategy not in {"mean", "median"}:
-        raise ValueError(f"impute_strategy must be 'mean' or 'median', got {impute_strategy!r}")
+        raise ValueError(
+            f"impute_strategy phải là 'mean' hoặc 'median', nhận được {impute_strategy!r}"
+        )
     for req_col in ("id", "d", "sales"):
         if req_col not in feat_df.columns:
-            raise ValueError(f"feat_df missing required column {req_col!r}")
+            raise ValueError(f"feat_df thiếu cột bắt buộc {req_col!r}")
 
     alpha_list = _validate_alphas(alphas)
     ridge_cols = select_ridge_feature_cols(feature_cols, cat_cols)
     missing_feats = [col for col in ridge_cols if col not in feat_df.columns]
     if missing_feats:
-        raise ValueError(f"feat_df missing selected Ridge features: {missing_feats}")
+        raise ValueError(f"feat_df thiếu các đặc trưng Ridge đã chọn: {missing_feats}")
 
     train_mask = (pl.col("d") >= split.train_start_d) & (pl.col("d") <= split.train_end_d)
     eval_mask = (pl.col("d") >= split.eval_start_d) & (pl.col("d") <= split.eval_end_d)
@@ -567,11 +575,13 @@ def fit_predict_ridge_store(
     )
     n_train = int(train_d_stats["n_rows"][0])
     if n_train < 1:
-        raise ValueError(f"No training rows found in feat_df for split {split.name!r}")
+        raise ValueError(
+            f"Không tìm thấy dòng huấn luyện nào trong feat_df cho split {split.name!r}"
+        )
 
     val_df = feat_df.filter(eval_mask).select(["id", "d", *ridge_cols])
     if val_df.height < 1:
-        raise ValueError(f"No evaluation rows found in feat_df for split {split.name!r}")
+        raise ValueError(f"Không tìm thấy dòng đánh giá nào trong feat_df cho split {split.name!r}")
 
     assert_temporal_boundaries(
         split=split,
@@ -583,7 +593,7 @@ def fit_predict_ridge_store(
     y_mean = float(train_d_stats["y_mean"][0])
     total_height = feat_df.height
 
-    # Pass 1: Train-only imputation statistics across zero-copy Polars slices.
+    # Lượt 1: Tính thống kê điền khuyết chỉ trên tập train qua các lát cắt Polars zero-copy.
     if impute_strategy == "mean":
         finite_sum = np.zeros(n_features, dtype=np.float64)
         finite_cnt = np.zeros(n_features, dtype=np.int64)
@@ -609,7 +619,7 @@ def fit_predict_ridge_store(
         med_row = feat_df.filter(train_mask).select(med_exprs)
         impute_vals = np.array([float(med_row[c][0]) for c in ridge_cols], dtype=np.float64)
 
-    # Pass 2: Train-only StandardScaler mean & std (ddof=0, std==0 -> 1.0) after imputation.
+    # Lượt 2: Tính trung bình và độ lệch chuẩn StandardScaler chỉ trên tập train (ddof=0, std==0 -> 1.0) sau khi điền khuyết.
     imp_sum = np.zeros(n_features, dtype=np.float64)
     for offset in range(0, total_height, chunk_size):
         tr_slice = feat_df.slice(offset, chunk_size).filter(train_mask)
@@ -632,7 +642,7 @@ def fit_predict_ridge_store(
     scaler_std = np.sqrt(np.maximum(sq_diff_sum / float(n_train), 0.0))
     scaler_std = np.where((scaler_std <= 1e-12) | (~np.isfinite(scaler_std)), 1.0, scaler_std)
 
-    # Pass 3: Chunked Gram G = X_std^T X_std and c = X_std^T (y - y_mean).
+    # Lượt 3: Tích lũy ma trận Gram G = X_std^T X_std và vế phải c = X_std^T (y - y_mean) theo từng khối.
     gram = np.zeros((n_features, n_features), dtype=np.float64)
     rhs = np.zeros(n_features, dtype=np.float64)
     z_sum = np.zeros(n_features, dtype=np.float64)
@@ -668,7 +678,7 @@ def fit_predict_ridge_store(
         coefs_by_alpha[alpha] = coef
         intercepts_by_alpha[alpha] = float(y_mean - float(z_mean @ coef))
 
-    # Evaluate on val_df and scatter into canonical (N_store_items, horizon) matrix.
+    # Đánh giá trên val_df và rải dự báo vào ma trận chuẩn kích thước (N_store_items, horizon).
     if store_ids is not None:
         canonical_ids = [str(v) for v in store_ids]
     else:
@@ -709,7 +719,7 @@ def _build_prices_weight_window(
     weight_start_d: int,
     weight_end_d: int,
 ) -> np.ndarray:
-    """Build (N_bottom, 28) sell_price matrix aligned to meta_df row order."""
+    """Xây dựng ma trận sell_price cỡ (N_bottom, 28) căn chỉnh đúng thứ tự dòng của meta_df."""
     import polars as pl
 
     n_items = meta_df.height
@@ -747,7 +757,7 @@ def _resolve_baseline_splits(
     folds: Sequence[str] | None = None,
     cv_splits: Sequence[SplitSpec] | None = None,
 ) -> list[SplitSpec]:
-    """Resolve CV SplitSpecs for full M5 or synthetic small-max_d datasets."""
+    """Xác định danh sách SplitSpec cho CV trên tập M5 đầy đủ hoặc tập dữ liệu tổng hợp có max_d nhỏ."""
     if cv_splits is not None:
         return list(cv_splits)
 
@@ -799,7 +809,7 @@ def run_statistical_baselines_cv(
     models: Sequence[str] = ("m0a_snaive", "m0b_ma28", "m1a_croston_sba"),
     stores: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Generate and save stitched 3F CV predictions for M0a sNaive, M0b MA-28, M1a Croston/SBA."""
+    """Tạo và lưu dự báo CV 3 fold đã ghép hoàn chỉnh cho M0a sNaive, M0b MA-28 và M1a Croston/SBA."""
     import polars as pl
 
     from m5_forecasting.config import MemoryMonitor, get_repo_root, load_configs, resolve_work_paths
@@ -838,7 +848,7 @@ def run_statistical_baselines_cv(
         for split in splits:
             pred_df = predict_from_horizontal_df(sales_df, split=split, model_name=model_key)
             if pred_df["id"].to_list() != canonical_ids:
-                raise AssertionError(f"ID alignment mismatch in {model_key} on {split.name}")
+                raise AssertionError(f"Lệch căn chỉnh ID ở mô hình {model_key} trên {split.name}")
             out_path = preds_dir / f"{model_key}_{split.name}.parquet"
             pred_df.write_parquet(out_path)
             written_paths[model_key][split.name] = _rel_posix(out_path, repo_root)
@@ -874,7 +884,7 @@ def run_ridge_direct28_cv(
     exp_id: str = "m1b_ridge",
     metrics_filename: str = "m1b_ridge_cv.json",
 ) -> dict[str, Any]:
-    """Run M1b Ridge Direct-28 across stores x CV folds x alphas, pick best alpha, save artifacts."""
+    """Chạy M1b Ridge Direct-28 qua toàn bộ cửa hàng x các fold CV x các alpha, chọn alpha tốt nhất và lưu artifact."""
     import polars as pl
 
     from m5_forecasting.config import MemoryMonitor, get_repo_root, load_configs, resolve_work_paths
@@ -905,7 +915,7 @@ def run_ridge_direct28_cv(
         else [str(s) for s in project_cfg.get("stores", [])]
     )
     if not store_list:
-        raise ValueError("No target stores specified for run_ridge_direct28_cv.")
+        raise ValueError("Chưa chỉ định cửa hàng mục tiêu nào cho run_ridge_direct28_cv.")
 
     splits = _resolve_baseline_splits(
         raw_dir=raw_dir,
@@ -916,7 +926,7 @@ def run_ridge_direct28_cv(
 
     monitor = MemoryMonitor().start()
 
-    # Load canonical metadata & evaluation/training slices once per fold with low memory.
+    # Nạp metadata chuẩn và các lát cắt đánh giá/huấn luyện một lần cho mỗi fold với mức RAM thấp.
     meta_cols = ["id", "item_id", "dept_id", "cat_id", "store_id", "state_id"]
     sales_meta_df = (
         pl.scan_csv(raw_dir / "sales_train_evaluation.csv")
@@ -936,7 +946,7 @@ def run_ridge_direct28_cv(
             dtype=np.int64,
         )
         if idxs.size == 0:
-            raise ValueError(f"Store {s_id!r} has 0 series in sales_train_evaluation.csv")
+            raise ValueError(f"Cửa hàng {s_id!r} có 0 chuỗi trong sales_train_evaluation.csv")
         store_to_global_indices[s_id] = idxs
         store_to_canonical_ids[s_id] = [canonical_ids[int(i)] for i in idxs]
 
@@ -956,7 +966,7 @@ def run_ridge_direct28_cv(
     )
     monitor.snapshot("after_load_meta_prices")
 
-    # Stitched predictions buffer: fold_name -> alpha -> (n_series, 28) float32 (~3.4 MB each).
+    # Bộ đệm dự báo đã ghép: fold_name -> alpha -> mảng Float32 (n_series, 28) (~3,4 MB mỗi mảng).
     stitched_preds: dict[str, dict[float, np.ndarray]] = {}
     folds_by_alpha: dict[str, dict[str, dict[str, Any]]] = {str(alpha): {} for alpha in alpha_list}
     selected_features_recorded: list[str] = []
@@ -973,7 +983,7 @@ def run_ridge_direct28_cv(
         for store_id in store_list:
             pq_path = get_store_parquet_path(store_dir, store_id)
             if not pq_path.is_file():
-                raise FileNotFoundError(f"Missing store Parquet partition: {pq_path}")
+                raise FileNotFoundError(f"Thiếu phân vùng Parquet của cửa hàng: {pq_path}")
 
             base_df = pl.read_parquet(pq_path)
             feat_df, feature_cols, cat_cols = build_store_features(
@@ -1007,7 +1017,7 @@ def run_ridge_direct28_cv(
             gc.collect()
             monitor.snapshot(f"ridge_{split.name}_{store_id}")
 
-        # Official 12-level WRMSSE evaluation for this fold across all candidate alphas.
+        # Đánh giá WRMSSE chính thức 12 cấp cho fold này trên tất cả các giá trị alpha ứng viên.
         train_d_cols = [f"d_{d}" for d in range(split.train_start_d, split.train_end_d + 1)]
         eval_d_cols = [f"d_{d}" for d in range(split.eval_start_d, split.eval_end_d + 1)]
         fold_sales = (
@@ -1017,7 +1027,7 @@ def run_ridge_direct28_cv(
             .collect()
         )
         if fold_sales["id"].cast(pl.String).to_list() != canonical_ids:
-            raise AssertionError("Row order mismatch while loading fold evaluation sales.")
+            raise AssertionError("Lệch thứ tự dòng khi nạp dữ liệu doanh số đánh giá của fold.")
 
         y_train_fold = fold_sales.select(train_d_cols).to_numpy().astype(np.float64, copy=False)
         y_eval_true = fold_sales.select(eval_d_cols).to_numpy().astype(np.float64, copy=False)
@@ -1116,22 +1126,51 @@ def run_ridge_direct28_cv(
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="m5_forecasting.baselines",
-        description="Run M0a/M0b/M1a statistical baselines and M1b Ridge Direct-28 3F CV.",
+        description="Chạy các mô hình baseline thống kê M0a/M0b/M1a và M1b Ridge Direct-28 theo CV 3 fold.",
     )
     parser.add_argument(
         "--mode",
         choices=["statistical", "ridge", "all"],
         default="all",
-        help="Which baseline group to execute.",
+        help="Nhóm baseline cần thực thi (thống kê, Ridge, hoặc tất cả).",
     )
-    parser.add_argument("--data-raw-dir", type=Path, default=None)
-    parser.add_argument("--base-by-store-dir", type=Path, default=None)
-    parser.add_argument("--outputs-dir", type=Path, default=None)
-    parser.add_argument("--stores", nargs="+", default=None)
-    parser.add_argument("--folds", nargs="+", default=None)
-    parser.add_argument("--alphas", nargs="+", type=float, default=list(DEFAULT_RIDGE_ALPHAS))
-    parser.add_argument("--chunk-size", type=int, default=250_000)
-    parser.add_argument("--impute-strategy", choices=["mean", "median"], default="mean")
+    parser.add_argument(
+        "--data-raw-dir", type=Path, default=None, help="Thư mục chứa dữ liệu thô M5."
+    )
+    parser.add_argument(
+        "--base-by-store-dir",
+        type=Path,
+        default=None,
+        help="Thư mục chứa các phân vùng Parquet gốc theo từng cửa hàng.",
+    )
+    parser.add_argument(
+        "--outputs-dir", type=Path, default=None, help="Thư mục lưu dự báo và chỉ số đầu ra."
+    )
+    parser.add_argument(
+        "--stores", nargs="+", default=None, help="Danh sách mã cửa hàng cần chạy (tùy chọn)."
+    )
+    parser.add_argument(
+        "--folds", nargs="+", default=None, help="Danh sách tên fold CV cần đánh giá (tùy chọn)."
+    )
+    parser.add_argument(
+        "--alphas",
+        nargs="+",
+        type=float,
+        default=list(DEFAULT_RIDGE_ALPHAS),
+        help="Danh sách hệ số điều chuẩn alpha cho M1b Ridge.",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=250_000,
+        help="Số dòng mỗi khối (chunk) khi tích lũy ma trận Gram cho Ridge.",
+    )
+    parser.add_argument(
+        "--impute-strategy",
+        choices=["mean", "median"],
+        default="mean",
+        help="Chiến lược điền khuyết trên tập train cho M1b Ridge ('mean' hoặc 'median').",
+    )
     return parser
 
 

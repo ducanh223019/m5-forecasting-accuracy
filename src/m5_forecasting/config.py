@@ -1,4 +1,4 @@
-"""Configuration loading, Colab/local path resolution, and memory monitoring."""
+"""Nạp cấu hình, phân giải đường dẫn Colab/cục bộ và giám sát bộ nhớ."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ CONFIG_NAMES: tuple[str, ...] = ("project", "features", "lgbm_params", "eval_inv
 
 @dataclass(frozen=True)
 class WorkPaths:
-    """Resolved workspace paths for local or Google Colab execution."""
+    """Các đường dẫn không gian làm việc đã phân giải cho môi trường cục bộ hoặc Google Colab."""
 
     repo_root: Path
     drive_root: Path
@@ -31,7 +31,7 @@ class WorkPaths:
 
 
 def get_repo_root(start: Path | None = None) -> Path:
-    """Walk parent directories for pyproject.toml + configs/, falling back to cwd."""
+    """Duyệt ngược các thư mục cha để tìm pyproject.toml + configs/, mặc định về cwd nếu không thấy."""
     origin = Path(start).resolve() if start is not None else Path(__file__).resolve()
     candidates = [origin, *origin.parents] if origin.is_dir() else list(origin.parents)
     for candidate in candidates:
@@ -46,26 +46,26 @@ def get_repo_root(start: Path | None = None) -> Path:
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
-    """Load a YAML mapping from disk."""
+    """Nạp một ánh xạ YAML từ đĩa."""
     yaml_path = Path(path)
     with yaml_path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     if data is None:
         return {}
     if not isinstance(data, dict):
-        raise ValueError(f"Expected YAML mapping in {yaml_path}, got {type(data).__name__}")
+        raise ValueError(f"Kỳ vọng ánh xạ YAML trong {yaml_path}, nhận được {type(data).__name__}")
     return data
 
 
 def load_configs(repo_root: Path | None = None) -> dict[str, dict[str, Any]]:
-    """Load project, features, lgbm_params, and eval_inventory YAML configs."""
+    """Nạp các tệp cấu hình YAML: project, features, lgbm_params và eval_inventory."""
     root = get_repo_root() if repo_root is None else Path(repo_root).resolve()
     configs_dir = root / "configs"
     return {name: load_yaml(configs_dir / f"{name}.yaml") for name in CONFIG_NAMES}
 
 
 def is_colab_env() -> bool:
-    """Return True when running inside Google Colab."""
+    """Trả về True khi đang chạy bên trong Google Colab."""
     return (
         "google.colab" in sys.modules
         or bool(os.environ.get("COLAB_RELEASE_TAG"))
@@ -79,7 +79,7 @@ def resolve_work_paths(
     use_work_cache: bool | None = None,
     work_dir: Path | None = None,
 ) -> WorkPaths:
-    """Resolve data/cache/output paths safely for Colab or local Windows/Linux."""
+    """Phân giải an toàn đường dẫn dữ liệu/bộ nhớ đệm/đầu ra cho Colab hoặc Windows/Linux cục bộ."""
     root = get_repo_root() if repo_root is None else Path(repo_root).resolve()
     cfg = project_cfg if project_cfg is not None else load_yaml(root / "configs" / "project.yaml")
     paths_cfg = cfg.get("paths", {})
@@ -137,13 +137,13 @@ def sync_drive_to_cache(
     overwrite: bool = False,
     strict: bool = False,
 ) -> list[Path]:
-    """Copy files from Drive/source directory into local cache directory."""
+    """Sao chép tệp từ thư mục Drive/nguồn vào thư mục bộ nhớ đệm cục bộ."""
     src_path = Path(src_dir)
     dst_path = Path(cache_dir)
 
     if not src_path.exists():
         if strict:
-            raise FileNotFoundError(f"Source directory not found: {src_path}")
+            raise FileNotFoundError(f"Không tìm thấy thư mục nguồn: {src_path}")
         return []
 
     dst_path.mkdir(parents=True, exist_ok=True)
@@ -157,7 +157,7 @@ def sync_drive_to_cache(
         src_file = src_path / name
         if not src_file.is_file():
             if strict:
-                raise FileNotFoundError(f"Source file not found: {src_file}")
+                raise FileNotFoundError(f"Không tìm thấy tệp nguồn: {src_file}")
             continue
 
         dst_file = dst_path / name
@@ -182,7 +182,7 @@ def sync_cache_to_drive(
     filenames: Sequence[str] | None = None,
     overwrite: bool = True,
 ) -> list[Path]:
-    """Checkpoint files from local cache directory back to Drive/destination."""
+    """Đồng bộ checkpoint các tệp từ thư mục bộ nhớ đệm cục bộ ngược về Drive/đích."""
     return sync_drive_to_cache(
         src_dir=cache_dir,
         cache_dir=drive_dir,
@@ -221,10 +221,10 @@ def _read_proc_rss_bytes() -> float:
 
 
 def get_memory_stats() -> dict[str, float | None]:
-    """Return current RSS and Linux VmHWM peak memory metrics without top-level psutil."""
+    """Trả về chỉ số bộ nhớ RSS hiện tại và đỉnh Linux VmHWM mà không cần import psutil ở cấp top-level."""
     rss_bytes = 0.0
     try:
-        import psutil  # lazy import for minimal CI compatibility
+        import psutil  # import trễ để tương thích với môi trường CI tối giản
 
         rss_bytes = float(psutil.Process().memory_info().rss)
     except ImportError:
@@ -248,7 +248,7 @@ def get_memory_stats() -> dict[str, float | None]:
 
 
 class MemoryMonitor:
-    """Lightweight memory tracker recording labeled RSS / VmHWM snapshots."""
+    """Bộ theo dõi bộ nhớ gọn nhẹ ghi lại các ảnh chụp RSS / VmHWM có gắn nhãn."""
 
     def __init__(self) -> None:
         self._records: list[dict[str, Any]] = []
@@ -256,7 +256,7 @@ class MemoryMonitor:
         self._start_time: float | None = None
 
     def start(self) -> MemoryMonitor:
-        """Start (or reset) memory tracking and record an initial snapshot."""
+        """Bắt đầu (hoặc đặt lại) theo dõi bộ nhớ và ghi lại ảnh chụp ban đầu."""
         self._records = []
         self._peak_rss_gb = 0.0
         self._start_time = time.perf_counter()
@@ -264,7 +264,7 @@ class MemoryMonitor:
         return self
 
     def snapshot(self, label: str) -> dict[str, Any]:
-        """Record and return a labeled memory snapshot."""
+        """Ghi lại và trả về một ảnh chụp bộ nhớ có gắn nhãn."""
         stats = get_memory_stats()
         elapsed = time.perf_counter() - self._start_time if self._start_time is not None else 0.0
         peak_val = float(stats["peak_rss_gb"] or 0.0)
@@ -280,10 +280,10 @@ class MemoryMonitor:
 
     @property
     def peak_rss_gb(self) -> float:
-        """Return peak RSS observed in gigabytes."""
+        """Trả về mức RSS đỉnh quan sát được tính theo gigabyte."""
         return self._peak_rss_gb
 
     @property
     def records(self) -> list[dict[str, Any]]:
-        """Return a copy of recorded memory snapshots."""
+        """Trả về bản sao danh sách các ảnh chụp bộ nhớ đã ghi."""
         return list(self._records)

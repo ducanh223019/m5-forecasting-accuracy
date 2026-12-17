@@ -1,4 +1,4 @@
-"""Analytical tests for inventory_sim, M1b Ridge, eda_plots, and run_pipeline CLI."""
+"""Kiểm thử giải tích cho inventory_sim, M1b Ridge, eda_plots và CLI run_pipeline."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _snapshot_tree(root: Path) -> set[tuple[str, int]]:
 
 
 def test_inventory_newsvendor_params_h_daily_invariance_and_exact_cr_zstar() -> None:
-    """Verify c_s=0.25*p, h_daily=c_s/(7*r) strictly invariant to L, and exact CR/z*."""
+    """Xác minh c_s=0.25*p, h_daily=c_s/(7*r) hoàn toàn bất biến theo L và giá trị chính xác CR/z*."""
     np = pytest.importorskip("numpy")
     scipy_stats = pytest.importorskip("scipy.stats")
     from m5_forecasting.inventory_sim import compute_newsvendor_params
@@ -40,7 +40,7 @@ def test_inventory_newsvendor_params_h_daily_invariance_and_exact_cr_zstar() -> 
 
         assert np.allclose(p_l3["c_s"], expected_cs, atol=1e-12)
         assert np.allclose(p_l7["c_s"], expected_cs, atol=1e-12)
-        # Daily holding cost MUST be invariant to lead time L.
+        # Chi phí lưu kho theo ngày BẮT BUỘC phải bất biến với thời gian giao hàng L.
         assert np.allclose(p_l3["h_daily"], expected_h, atol=1e-12)
         assert np.allclose(p_l7["h_daily"], expected_h, atol=1e-12)
         assert np.allclose(p_l3["h_daily"], p_l7["h_daily"], atol=1e-12)
@@ -50,21 +50,21 @@ def test_inventory_newsvendor_params_h_daily_invariance_and_exact_cr_zstar() -> 
             expected_z = float(scipy_stats.norm.ppf(expected_cr))
             assert np.isclose(params["critical_ratio"], expected_cr, atol=1e-12)
             assert np.isclose(params["z_star"], expected_z, atol=1e-12)
-            # Confirm algebraic identity CR = c_s / (c_s + h_daily * L).
+            # Xác nhận đồng nhất thức đại số CR = c_s / (c_s + h_daily * L).
             cr_from_costs = expected_cs / (expected_cs + expected_h * float(lead_l))
             assert np.allclose(params["critical_ratio_array"], cr_from_costs, atol=1e-12)
 
-        # Higher L reduces CR and z* (because h_daily * L increases while c_s is fixed).
+        # L lớn hơn làm giảm CR và z* (do h_daily * L tăng trong khi c_s cố định).
         assert p_l7["critical_ratio"] < p_l3["critical_ratio"]
         assert p_l7["z_star"] < p_l3["z_star"]
 
 
 def test_inventory_ceil_vs_round_prevents_slow_mover_collapse() -> None:
-    """Verify ceil prevents S_t=0 collapse on slow movers compared to round."""
+    """Xác minh làm tròn ceil ngăn sụp đổ S_t=0 trên hàng bán chậm so với round."""
     np = pytest.importorskip("numpy")
     from m5_forecasting.inventory_sim import compute_order_up_to_level, simulate_single_scenario
 
-    # Slow mover: 3-day forecast sum = 0.21, sigma = 0.08, z* = 1.15, L = 3 -> raw S ~ 0.369.
+    # Hàng bán chậm: tổng dự báo 3 ngày = 0.21, sigma = 0.08, z* = 1.15, L = 3 -> S thô ~ 0.369.
     s_ceil = compute_order_up_to_level(
         lead_time_forecast_sum=np.array([0.21]),
         sigma=np.array([0.08]),
@@ -82,11 +82,11 @@ def test_inventory_ceil_vs_round_prevents_slow_mover_collapse() -> None:
     assert float(s_ceil[0]) == 1.0
     assert float(s_round[0]) == 0.0
 
-    # End-to-end 28-day simulation on slow-moving intermittent demand.
+    # Mô phỏng đầu-cuối 28 ngày trên nhu cầu gián đoạn bán chậm.
     n_skus, horizon = 20, 28
     y_true = np.zeros((n_skus, horizon), dtype=np.float64)
     y_true[:, [3, 10, 18, 25]] = 1.0
-    y_pred = np.full((n_skus, horizon), 0.06, dtype=np.float64)  # 3-day sum = 0.18
+    y_pred = np.full((n_skus, horizon), 0.06, dtype=np.float64)  # tổng 3 ngày = 0.18
     sigma = np.full(n_skus, 0.08, dtype=np.float64)
     prices = np.full((n_skus, horizon), 8.0, dtype=np.float64)
 
@@ -104,7 +104,7 @@ def test_inventory_ceil_vs_round_prevents_slow_mover_collapse() -> None:
 
 
 def test_inventory_l7_cost_exceeds_l3_and_zero_demand_safety() -> None:
-    """Verify L=7 total cost > L=3 total cost across r in {3,4,5}, OOF sigma, and zero-demand safety."""
+    """Xác minh tổng chi phí L=7 > L=3 với mọi r trong {3,4,5}, OOF sigma và an toàn khi nhu cầu bằng 0."""
     np = pytest.importorskip("numpy")
     from m5_forecasting.inventory_sim import (
         estimate_oof_sigma,
@@ -151,7 +151,7 @@ def test_inventory_l7_cost_exceeds_l3_and_zero_demand_safety() -> None:
     for r in (3, 4, 5):
         c_l3 = report["scenarios"][f"L3_r{r}"]["total_cost_usd"]
         c_l7 = report["scenarios"][f"L7_r{r}"]["total_cost_usd"]
-        assert c_l7 > c_l3, f"Expected L=7 cost ({c_l7}) > L=3 cost ({c_l3}) at r={r}"
+        assert c_l7 > c_l3, f"Kỳ vọng chi phí L=7 ({c_l7}) > chi phí L=3 ({c_l3}) tại r={r}"
         assert f"L3_r{r}" in report["fixed_vs_model_sigma"]
         assert set(report["scenarios"][f"L3_r{r}"]["sbc_breakdown"].keys()) == {
             "Smooth",
@@ -160,7 +160,7 @@ def test_inventory_l7_cost_exceeds_l3_and_zero_demand_safety() -> None:
             "Lumpy",
         }
 
-    # Zero-demand safety: all-zero demand & predictions must produce 0.0 cost and 100% fill rate.
+    # An toàn khi nhu cầu bằng 0: nhu cầu và dự báo toàn 0 phải cho chi phí 0.0 và tỷ lệ đáp ứng 100%.
     y_zero = np.zeros((5, horizon), dtype=np.float64)
     res_zero = simulate_single_scenario(
         y_zero,
@@ -178,7 +178,7 @@ def test_inventory_l7_cost_exceeds_l3_and_zero_demand_safety() -> None:
 
 
 def test_m1b_ridge_sklearn_equivalence_nonnegativity_and_zero_leakage() -> None:
-    """Verify M1b Ridge closed-form Gram parity to sklearn.linear_model.Ridge, >=0, and zero leakage."""
+    """Xác minh M1b Ridge dạng đóng Gram tương đương sklearn.linear_model.Ridge, >=0 và không rò rỉ."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     pytest.importorskip("sklearn")
@@ -190,11 +190,11 @@ def test_m1b_ridge_sklearn_equivalence_nonnegativity_and_zero_leakage() -> None:
     from m5_forecasting.features import build_store_features
     from m5_forecasting.splits import make_custom_split
 
-    # 1) Exact parity against sklearn.linear_model.Ridge with NaNs and a zero-variance column.
+    # 1) Tương đương chính xác với sklearn.linear_model.Ridge khi có NaN và cột phương sai bằng 0.
     rng = np.random.default_rng(42)
     x_tr = rng.normal(size=(240, 8))
     x_ev = rng.normal(size=(60, 8))
-    x_tr[:, 3] = 7.5  # zero-variance column -> std==0 guarded as 1.0
+    x_tr[:, 3] = 7.5  # cột phương sai bằng 0 -> std==0 được bảo vệ thành 1.0
     x_ev[:, 3] = 7.5
     x_tr[rng.random(x_tr.shape) < 0.08] = np.nan
     x_ev[rng.random(x_ev.shape) < 0.08] = np.nan
@@ -218,7 +218,7 @@ def test_m1b_ridge_sklearn_equivalence_nonnegativity_and_zero_leakage() -> None:
         assert parity["gram_preds"].dtype == np.float32
         assert np.all(parity["gram_preds"] >= 0.0)
 
-    # 2) Store-level fit_predict_ridge_store: feature exclusion, non-negativity, and zero leakage.
+    # 2) Hàm fit_predict_ridge_store cấp cửa hàng: loại trừ đặc trưng, không âm và không rò rỉ.
     n_days = 160
     cutoff_d = 120
     split = make_custom_split("ridge_test", train_end_d=cutoff_d, horizon=28)
@@ -299,7 +299,7 @@ def test_m1b_ridge_sklearn_equivalence_nonnegativity_and_zero_leakage() -> None:
         feat_df, feature_cols, cat_cols, split, alphas=(1.0, 10.0, 100.0), chunk_size=50
     )
 
-    # Corrupt future target sales (d > split.train_end_d): predictions must be bit-for-bit invariant.
+    # Làm nhiễu doanh số mục tiêu tương lai (d > split.train_end_d): dự báo phải bất biến từng bit.
     corrupted_feat = feat_df.with_columns(
         pl.when(pl.col("d") > split.train_end_d)
         .then(pl.lit(999999.0, dtype=pl.Float32))
@@ -321,11 +321,11 @@ def test_m1b_ridge_sklearn_equivalence_nonnegativity_and_zero_leakage() -> None:
         arr_a = df_a.select(f_cols).to_numpy()
         arr_b = df_b.select(f_cols).to_numpy()
         assert np.all(np.isfinite(arr_a)) and np.all(arr_a >= 0.0)
-        assert np.array_equal(arr_a, arr_b), f"Target leakage in Ridge alpha={alpha}"
+        assert np.array_equal(arr_a, arr_b), f"Rò rỉ biến mục tiêu trong Ridge với alpha={alpha}"
 
 
 def test_eda_plots_synthetic_sbc_analytical_and_4_pngs(tmp_path: Path) -> None:
-    """Verify compute_sbc_audit leading-zero trim + 4-regime classification and 4 PNGs < 950 KB."""
+    """Xác minh compute_sbc_audit cắt số 0 đầu + phân loại 4 chế độ và 4 ảnh PNG < 950 KB."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     pytest.importorskip("matplotlib")
@@ -336,7 +336,7 @@ def test_eda_plots_synthetic_sbc_analytical_and_4_pngs(tmp_path: Path) -> None:
         run_eda_plots,
     )
 
-    # 1) Exact analytical check on 4 crafted SKUs (Smooth, Erratic, Intermittent, Lumpy) with leading zeros.
+    # 1) Kiểm tra giải tích chính xác trên 4 SKU thiết kế sẵn (Smooth, Erratic, Intermittent, Lumpy) có số 0 đầu.
     n_days = 60
     start_dt = dt.date(2015, 1, 1)
     cal_df = pl.DataFrame(
@@ -347,13 +347,13 @@ def test_eda_plots_synthetic_sbc_analytical_and_4_pngs(tmp_path: Path) -> None:
         }
     )
 
-    # Leading 20 zeros on Smooth SKU -> after trim t0=21, all 40 active days have demand 5 (ADI=1.0, CV2=0.0).
+    # 20 số 0 đầu trên SKU Smooth -> sau khi cắt t0=21, cả 40 ngày hoạt động đều có nhu cầu 5 (ADI=1.0, CV2=0.0).
     s_smooth = [0] * 20 + [5] * 40
-    # Erratic: every day positive (ADI=1.0), alternating 1 and 20 (CV2 >> 0.49).
+    # Erratic: mọi ngày đều dương (ADI=1.0), xen kẽ 1 và 20 (CV2 >> 0.49).
     s_erratic = [1 if i % 2 == 0 else 20 for i in range(n_days)]
-    # Intermittent: positive every 4 days with constant size 4 (ADI=4.0 >= 1.32, CV2=0.0 < 0.49).
+    # Intermittent: dương mỗi 4 ngày với mức cố định 4 (ADI=4.0 >= 1.32, CV2=0.0 < 0.49).
     s_intermittent = [4 if i % 4 == 0 else 0 for i in range(n_days)]
-    # Lumpy: positive every 4 days alternating 1 and 25 (ADI=4.0 >= 1.32, CV2 >> 0.49).
+    # Lumpy: dương mỗi 4 ngày xen kẽ 1 và 25 (ADI=4.0 >= 1.32, CV2 >> 0.49).
     s_lumpy = [1 if i % 8 == 0 else (25 if i % 8 == 4 else 0) for i in range(n_days)]
 
     d_data = {
@@ -402,7 +402,7 @@ def test_eda_plots_synthetic_sbc_analytical_and_4_pngs(tmp_path: Path) -> None:
     assert np.isclose(audit["intermittent_plus_lumpy_pct"], 50.0, atol=1e-6)
     assert audit["pareto_28d_usd"]["total_revenue_usd"] > 0.0
 
-    # 2) Full synthetic run_eda_plots -> 4 PNGs under CI cap without touching repo data/outputs.
+    # 2) Chạy đầy đủ run_eda_plots tổng hợp -> 4 ảnh PNG dưới ngưỡng CI mà không chạm data/outputs kho mã.
     raw_before = _snapshot_tree(REPO_ROOT / "data_raw")
     figs_before = _snapshot_tree(REPO_ROOT / "outputs" / "figures")
 
@@ -426,16 +426,16 @@ def test_eda_plots_synthetic_sbc_analytical_and_4_pngs(tmp_path: Path) -> None:
 
     for fname in EDA_FIGURE_FILENAMES:
         fig_path = out_dir / "figures" / fname
-        assert fig_path.is_file(), f"Missing generated figure: {fname}"
+        assert fig_path.is_file(), f"Thiếu biểu đồ được sinh ra: {fname}"
         raw_bytes = fig_path.read_bytes()
-        assert raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"), f"Invalid PNG header in {fname}"
+        assert raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"), f"Tiêu đề PNG không hợp lệ ở {fname}"
         assert 1_000 < len(raw_bytes) < MAX_PNG_BYTES, (
-            f"{fname} size {len(raw_bytes)}B out of bounds (1KB..{MAX_PNG_BYTES}B)"
+            f"Kích thước {fname} là {len(raw_bytes)}B nằm ngoài khoảng (1KB..{MAX_PNG_BYTES}B)"
         )
 
 
 def test_run_pipeline_cli_parsing_all_stages() -> None:
-    """Zero-dep test verifying run_pipeline.py CLI parser across all 10 stages and flags."""
+    """Kiểm thử không phụ thuộc ngoài xác minh trình phân tích CLI run_pipeline.py trên đủ 10 giai đoạn và cờ."""
     from m5_forecasting.run_pipeline import STAGE_CHOICES, build_parser, parse_stores_arg
 
     expected_stages = (
@@ -484,7 +484,7 @@ def test_run_pipeline_cli_parsing_all_stages() -> None:
 
 
 def test_metrics_prices_window_prediction_validation_and_unv06_audit() -> None:
-    """Verify metrics.py build_prices_weight_window, validate_prediction_frame, and UNV-06 audit."""
+    """Xác minh build_prices_weight_window, validate_prediction_frame của metrics.py và kiểm toán UNV-06."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     pytest.importorskip("scipy.sparse")
@@ -539,7 +539,7 @@ def test_metrics_prices_window_prediction_validation_and_unv06_audit() -> None:
     arr = validate_prediction_frame(good_pred, canonical_ids, horizon=28)
     assert arr.shape == (2, 28) and arr.dtype == np.float32
 
-    # Reject swapped id order, wrong dtype, negative values, and NaN.
+    # Từ chối đảo thứ tự id, sai kiểu dữ liệu, giá trị âm và NaN.
     with pytest.raises(ValueError, match="order"):
         validate_prediction_frame(good_pred.reverse(), canonical_ids, horizon=28)
     with pytest.raises(ValueError, match="Float32"):
@@ -553,7 +553,7 @@ def test_metrics_prices_window_prediction_validation_and_unv06_audit() -> None:
             horizon=28,
         )
 
-    # UNV-06 audit must never touch locked_test evaluation columns (d_123..150 on 150-day series).
+    # Kiểm toán UNV-06 tuyệt đối không chạm các cột đánh giá locked_test (d_123..150 trên chuỗi 150 ngày).
     d_cols = {f"d_{i}": [float((i % 7) + 1), float((i % 5) + 1)] for i in range(1, n_days + 1)}
     sales_df = meta_df.hstack(pl.DataFrame(d_cols))
     audit = audit_unv06_snaive_and_edges(
@@ -568,7 +568,7 @@ def test_metrics_prices_window_prediction_validation_and_unv06_audit() -> None:
 
 
 def test_run_pipeline_synthetic_smoke_and_m4_dispatch(tmp_path: Path) -> None:
-    """Verify run_pipeline synthetic smoke & m4 dispatch end-to-end without touching repo dirs."""
+    """Xác minh luồng smoke & điều phối m4 tổng hợp của run_pipeline đầu-cuối mà không chạm thư mục kho mã."""
     pytest.importorskip("numpy")
     pytest.importorskip("scipy.sparse")
     pytest.importorskip("polars")
@@ -595,7 +595,7 @@ def test_run_pipeline_synthetic_smoke_and_m4_dispatch(tmp_path: Path) -> None:
     assert (smoke_out / "smoke_report.json").is_file()
     assert res["lgbm_val_wrmsse"] >= 0.0
 
-    # Reuse isolated synthetic workspace for M4 Direct-4-Week readiness check across {7,14,21,28}.
+    # Tái sử dụng vùng làm việc tổng hợp cô lập để kiểm tra độ sẵn sàng M4 Direct-4-Week trên {7,14,21,28}.
     res_m4 = run_pipeline(
         stage="m4",
         stores=["CA_1"],
@@ -614,7 +614,7 @@ def test_run_pipeline_synthetic_smoke_and_m4_dispatch(tmp_path: Path) -> None:
 def test_run_pipeline_synthetic_baselines_dryrun_and_eval_respect_output_dir(
     tmp_path: Path,
 ) -> None:
-    """Verify run_pipeline stages baselines, dryrun, eval on small-max_d write strictly to eff_out."""
+    """Xác minh các giai đoạn baselines, dryrun, eval của run_pipeline trên dữ liệu max_d nhỏ chỉ ghi vào eff_out."""
     pytest.importorskip("numpy")
     pytest.importorskip("scipy.sparse")
     pytest.importorskip("polars")
@@ -627,8 +627,8 @@ def test_run_pipeline_synthetic_baselines_dryrun_and_eval_respect_output_dir(
     proc_before = _snapshot_tree(REPO_ROOT / "data_processed")
     outputs_before = _snapshot_tree(REPO_ROOT / "outputs")
 
-    # Generate small-max_d (n_days=120 << 1913/1941) synthetic CSVs and omit work_dir to verify
-    # output_dir alone isolates both outputs and _synthetic_work without touching repo outputs/.
+    # Tạo CSV tổng hợp có max_d nhỏ (n_days=120 << 1913/1941) và bỏ qua work_dir để xác minh
+    # riêng output_dir đủ cô lập cả outputs lẫn _synthetic_work mà không chạm outputs/ của kho mã.
     raw_dir = tmp_path / "tiny_raw_120"
     out_dir = tmp_path / "isolated_out"
     _generate_synthetic_m5_data(output_dir=raw_dir, stores=["CA_1"], seed=42, n_days=120)
@@ -696,7 +696,7 @@ def test_run_pipeline_synthetic_cv_test_and_m4_outputs_dir_forwarding(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify cv, locked test, and m4 forward outputs_dir=eff_out and custom small-max_d splits."""
+    """Xác minh cv, locked test và m4 chuyển tiếp outputs_dir=eff_out và các tập chia tùy chỉnh cho max_d nhỏ."""
     import sys
     import types
 
@@ -732,7 +732,7 @@ def test_run_pipeline_synthetic_cv_test_and_m4_outputs_dir_forwarding(
     for fold_name in ("fold_1", "fold_2", "fold_3_yoy"):
         assert (out_dir / "predictions" / f"m3_tweedie_{fold_name}.parquet").is_file()
 
-    # Locked test stage using nested {"stores": {"CA_1": 2}} frozen iterations inside eff_out.
+    # Giai đoạn locked test dùng số vòng lặp cố định lồng {"stores": {"CA_1": 2}} bên trong eff_out.
     frozen_file = out_dir / "metrics" / "frozen_test_iterations.json"
     frozen_file.parent.mkdir(parents=True, exist_ok=True)
     frozen_file.write_text(json.dumps({"stores": {"CA_1": 2}}), encoding="utf-8")
@@ -750,7 +750,7 @@ def test_run_pipeline_synthetic_cv_test_and_m4_outputs_dir_forwarding(
     assert res_test["valid_sets"] is None
     assert (out_dir / "predictions" / "m3_tweedie_locked_test_locked_test.parquet").is_file()
 
-    # Stage m4 with a stubbed train_m4_upgrade accepting ONLY outputs_dir (plural) + cv_splits.
+    # Giai đoạn m4 với mô-đun giả train_m4_upgrade CHỈ nhận outputs_dir (số nhiều) + cv_splits.
     captured_m4: dict[str, Any] = {}
     fake_m4_mod = types.ModuleType("m5_forecasting.train_m4_upgrade")
 

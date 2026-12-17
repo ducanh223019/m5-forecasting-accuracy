@@ -1,4 +1,4 @@
-"""Causal on-the-fly Polars feature engineering (FeatureContract v1, ADR-002/003)."""
+"""Tạo đặc trưng nhân quả trực tiếp (on-the-fly) bằng Polars (FeatureContract v1, ADR-002/003)."""
 
 from __future__ import annotations
 
@@ -100,41 +100,45 @@ def validate_feature_frame(
     feature_cols: Sequence[str],
     cat_cols: Sequence[str],
 ) -> None:
-    """Validate FeatureContract v1 schema, asserting zero pl.Categorical and zero pl.Float16."""
+    """Kiểm tra lược đồ FeatureContract v1, bảo đảm không có pl.Categorical và không có pl.Float16."""
     for col_name, dtype in df.schema.items():
         is_cat, is_f16 = _is_forbidden_categorical_or_float16(dtype)
         if is_cat:
             raise TypeError(
-                f"Forbidden pl.Categorical/Enum column {col_name!r} ({dtype!r}); "
-                "use Int8/Int16 integer codes before LightGBM Dataset ingest"
+                f"Cột {col_name!r} dùng kiểu bị cấm pl.Categorical/Enum ({dtype!r}); "
+                "hãy sử dụng mã nguyên Int8/Int16 trước khi đưa vào LightGBM Dataset"
             )
         if is_f16:
-            raise TypeError(f"Forbidden pl.Float16 column {col_name!r} ({dtype!r}); use Float32")
+            raise TypeError(
+                f"Cột {col_name!r} dùng kiểu bị cấm pl.Float16 ({dtype!r}); hãy dùng Float32"
+            )
 
     if "lag_365" in feature_cols or "lag_365" in df.schema:
-        raise ValueError("Forbidden feature 'lag_365' detected; use 'lag_364' for weekday parity")
+        raise ValueError(
+            "Phát hiện đặc trưng bị cấm 'lag_365'; hãy dùng 'lag_364' để khớp thứ trong tuần"
+        )
 
     missing_features = [c for c in feature_cols if c not in df.schema]
     if missing_features:
-        raise ValueError(f"Missing feature columns in DataFrame: {missing_features}")
+        raise ValueError(f"Thiếu các cột đặc trưng trong DataFrame: {missing_features}")
 
     missing_cats = [c for c in cat_cols if c not in df.schema]
     if missing_cats:
-        raise ValueError(f"Missing categorical columns in DataFrame: {missing_cats}")
+        raise ValueError(f"Thiếu các cột phân loại (categorical) trong DataFrame: {missing_cats}")
 
     if not set(cat_cols).issubset(set(feature_cols)):
         extra_cats = sorted(set(cat_cols) - set(feature_cols))
-        raise ValueError(f"cat_cols must be a subset of feature_cols; unexpected: {extra_cats}")
+        raise ValueError(f"cat_cols phải là tập con của feature_cols; các cột thừa: {extra_cats}")
 
     for col in feature_cols:
         dtype = df.schema[col]
         if dtype not in ALLOWED_FEATURE_DTYPES:
-            raise TypeError(f"Feature column {col!r} has disallowed dtype {dtype!r}")
+            raise TypeError(f"Cột đặc trưng {col!r} có kiểu dữ liệu không được phép: {dtype!r}")
 
     for col in cat_cols:
         dtype = df.schema[col]
         if dtype not in (pl.Int8, pl.Int16):
-            raise TypeError(f"Categorical column {col!r} must be Int8/Int16, got {dtype!r}")
+            raise TypeError(f"Cột phân loại {col!r} phải có kiểu Int8/Int16, nhận được {dtype!r}")
 
 
 def build_store_features(
@@ -144,12 +148,12 @@ def build_store_features(
     ablation_flags: dict[str, bool] | None = None,
     feature_set: str = "full",
 ) -> tuple[pl.DataFrame, list[str], list[str]]:
-    """Build causal store-level features up to cutoff_d + 28 without future leakage."""
+    """Xây dựng các đặc trưng nhân quả cấp cửa hàng đến cutoff_d + 28 mà không rò rỉ dữ liệu tương lai."""
     if horizon_shift < 1:
-        raise ValueError(f"horizon_shift must be >= 1, got {horizon_shift}")
+        raise ValueError(f"horizon_shift phải >= 1, nhận được {horizon_shift}")
     if feature_set not in VALID_FEATURE_SETS:
         raise ValueError(
-            f"Invalid feature_set {feature_set!r}; expected one of {sorted(VALID_FEATURE_SETS)}"
+            f"feature_set không hợp lệ {feature_set!r}; kỳ vọng một trong {sorted(VALID_FEATURE_SETS)}"
         )
 
     flags = dict(ablation_flags or {})
@@ -166,10 +170,10 @@ def build_store_features(
         use_enc = bool(flags.get("use_enc", True))
         use_sparsity = bool(flags.get("use_sparsity", True))
 
-    # Deterministic sort and strict cutoff window BEFORE any price/encoding calculations.
+    # Sắp xếp xác định và cắt nghiêm ngặt theo cửa sổ cutoff TRƯỚC mọi phép tính giá/mã hóa.
     df = base_df.filter(pl.col("d") <= cutoff_d + 28).sort(["item_id_code", "d"])
 
-    # Mask sales strictly at d <= cutoff_d before lags, rollings, encodings, and sparsity.
+    # Che (mask) doanh số nghiêm ngặt tại d <= cutoff_d trước khi tính lag, rolling, encoding và độ thưa.
     df = df.with_columns(
         pl.when(pl.col("d") <= cutoff_d)
         .then(pl.col("sales").cast(pl.Float32))
@@ -177,7 +181,7 @@ def build_store_features(
         .alias("_sales_causal")
     )
 
-    # Group 1 — Sales lags (Float32, lag >= horizon_shift, lag_365 forbidden).
+    # Nhóm 1 — Các đặc trưng trễ doanh số (Float32, lag >= horizon_shift, cấm lag_365).
     lag_cols: list[str] = []
     lag_and_shift_exprs: list[pl.Expr] = [
         pl.col("_sales_causal")
@@ -199,7 +203,7 @@ def build_store_features(
         )
     df = df.with_columns(lag_and_shift_exprs)
 
-    # Group 2 — Shifted rolling stats & short/long ratio (Float32).
+    # Nhóm 2 — Thống kê trượt đã dịch chuyển và tỷ số ngắn/dài hạn (Float32).
     roll_cols: list[str] = []
     if use_rolling:
         roll_exprs: list[pl.Expr] = []
@@ -234,7 +238,7 @@ def build_store_features(
         )
         roll_cols.append("roll_mean_ratio_7_28")
 
-    # Group 3 — Calendar, SNAP & Events.
+    # Nhóm 3 — Lịch, SNAP và sự kiện.
     if "date" in df.columns:
         if df.schema["date"] == pl.Date:
             date_expr = pl.col("date")
@@ -282,7 +286,7 @@ def build_store_features(
             calendar_num_cols.append("has_event_2")
         df = df.with_columns(event_exprs)
 
-    # Group 4 — Causal price features (Float32) at (item_id_code, wm_yr_wk) granularity.
+    # Nhóm 4 — Đặc trưng giá nhân quả (Float32) ở cấp độ (item_id_code, wm_yr_wk).
     price_cols: list[str] = []
     if use_price:
         df = df.with_columns(
@@ -393,7 +397,7 @@ def build_store_features(
         )
         price_cols = list(PRICE_FEATURE_COLS)
 
-    # Group 5 — Fold-bounded encodings & sparsity (Float32).
+    # Nhóm 5 — Mã hóa mục tiêu giới hạn trong fold và đặc trưng độ thưa (Float32).
     group5_cols: list[str] = []
     if use_enc:
         causal_rows = df.filter(pl.col("d") <= cutoff_d)

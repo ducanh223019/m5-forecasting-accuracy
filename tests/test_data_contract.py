@@ -1,4 +1,4 @@
-"""Black-box data contract, anti-leakage, splits, baselines, and smoke tests."""
+"""Kiểm thử hộp đen về hợp đồng dữ liệu, chống rò rỉ, chia tập, mô hình cơ sở và smoke."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _write_synthetic_raw_csvs(
     n_days: int = 420,
     late_release_second_item: bool = False,
 ) -> None:
-    """Create minimal M5-schema raw CSVs inside raw_dir (always under tmp_path)."""
+    """Tạo các tệp CSV thô tối giản đúng lược đồ M5 trong raw_dir (luôn nằm dưới tmp_path)."""
     np = pytest.importorskip("numpy")
     raw_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
@@ -127,9 +127,9 @@ def _write_synthetic_raw_csvs(
 
 
 def test_source_uses_unpivot_and_forbids_melt_and_forbidden_pkgs() -> None:
-    """AST/source contract: .unpivot() present in prep/features, zero .melt() in src/."""
+    """Hợp đồng AST/mã nguồn: có .unpivot() trong prep/features, không có .melt() trong src/."""
     py_files = sorted(SRC_PKG_DIR.glob("*.py"))
-    assert py_files, "Expected package modules in src/m5_forecasting/"
+    assert py_files, "Cần có các mô-đun gói trong src/m5_forecasting/"
 
     melt_hits: list[str] = []
     forbidden_hits: list[str] = []
@@ -155,13 +155,13 @@ def test_source_uses_unpivot_and_forbids_melt_and_forbidden_pkgs() -> None:
                 if root_pkg in FORBIDDEN_PACKAGES:
                     forbidden_hits.append(f"{path.name}:{node.module}")
 
-    assert not melt_hits, f"Forbidden .melt() calls found: {melt_hits}"
-    assert not forbidden_hits, f"Forbidden package imports found: {forbidden_hits}"
-    assert unpivot_counts.get("prep.py", 0) >= 1, "prep.py must use Polars .unpivot()"
+    assert not melt_hits, f"Phát hiện lời gọi .melt() bị cấm: {melt_hits}"
+    assert not forbidden_hits, f"Phát hiện import gói bị cấm: {forbidden_hits}"
+    assert unpivot_counts.get("prep.py", 0) >= 1, "prep.py bắt buộc phải dùng Polars .unpivot()"
 
 
 def test_package_lazy_exports_zero_dep_import() -> None:
-    """Verify top-level m5_forecasting preserves Day 0 metadata and exposes dir()."""
+    """Xác minh tầng gốc m5_forecasting giữ nguyên siêu dữ liệu Ngày 0 và lộ biểu tượng qua dir()."""
     assert m5_forecasting.__version__ == "0.1.0-dev"
     assert m5_forecasting.PACKAGE_STAGE == "day0-blueprint"
     exported = dir(m5_forecasting)
@@ -170,7 +170,7 @@ def test_package_lazy_exports_zero_dep_import() -> None:
 
 
 def test_config_load_paths_sync_and_memory(tmp_path: Path) -> None:
-    """Verify config.py loading, local WorkPaths fallback, sync helpers, and MemoryMonitor."""
+    """Xác minh nạp config.py, WorkPaths cục bộ dự phòng, hàm đồng bộ và MemoryMonitor."""
     from m5_forecasting.config import (
         MemoryMonitor,
         WorkPaths,
@@ -226,7 +226,7 @@ def test_config_load_paths_sync_and_memory(tmp_path: Path) -> None:
 
 
 def test_day1_probe_synthetic_and_env_snapshot(tmp_path: Path) -> None:
-    """Verify day1_probe raw checks, calendar/price checks, and colab_env_snapshot.json schema."""
+    """Xác minh kiểm tra tệp thô, lịch/giá của day1_probe và lược đồ colab_env_snapshot.json."""
     pytest.importorskip("polars")
     from m5_forecasting.day1_probe import (
         build_kaggle_download_command,
@@ -282,7 +282,7 @@ def test_day1_probe_synthetic_and_env_snapshot(tmp_path: Path) -> None:
 
 
 def test_prep_base_by_store_dtypes_prerelease_and_global_maps(tmp_path: Path) -> None:
-    """Verify prep.py dtypes, pre-release trim, and global category_maps consistency."""
+    """Xác minh kiểu dữ liệu prep.py, cắt giai đoạn trước phát hành và tính nhất quán category_maps toàn cục."""
     pl = pytest.importorskip("polars")
     from m5_forecasting.prep import (
         get_store_parquet_path,
@@ -311,7 +311,7 @@ def test_prep_base_by_store_dtypes_prerelease_and_global_maps(tmp_path: Path) ->
     maps_all = load_category_maps(Path(res_all["category_maps_path"]))
     maps_ca1 = load_category_maps(Path(res_ca1["category_maps_path"]))
     for key in ("item_id", "dept_id", "cat_id", "store_id", "state_id"):
-        assert maps_all[key] == maps_ca1[key], f"Global map mismatch on {key}"
+        assert maps_all[key] == maps_ca1[key], f"Sai lệch bảng ánh xạ toàn cục tại {key}"
 
     roundtrip_path = tmp_path / "maps_copy.json"
     save_category_maps(maps_all, roundtrip_path)
@@ -321,10 +321,10 @@ def test_prep_base_by_store_dtypes_prerelease_and_global_maps(tmp_path: Path) ->
     assert ca1_pq.exists()
     df_ca1 = pl.read_parquet(ca1_pq)
 
-    # Zero pl.Categorical and zero pl.Float16 anywhere in Parquet output.
+    # Không được tồn tại pl.Categorical và pl.Float16 ở bất kỳ đâu trong đầu ra Parquet.
     for col, dtype in df_ca1.schema.items():
-        assert dtype != pl.Categorical, f"Forbidden Categorical column: {col}"
-        assert dtype != pl.Float16, f"Forbidden Float16 column: {col}"
+        assert dtype != pl.Categorical, f"Cấm cột kiểu Categorical: {col}"
+        assert dtype != pl.Float16, f"Cấm cột kiểu Float16: {col}"
 
     assert df_ca1.schema["item_id_code"] == pl.Int16
     for col in ("dept_id_code", "cat_id_code", "store_id_code", "state_id_code", "snap_active"):
@@ -339,7 +339,7 @@ def test_prep_base_by_store_dtypes_prerelease_and_global_maps(tmp_path: Path) ->
 
 
 def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
-    """Verify FeatureContract v1 dtypes, lag_364/no lag_365, and sentinel invariance."""
+    """Xác minh kiểu dữ liệu FeatureContract v1, có lag_364/không lag_365 và bất biến chốt tương lai."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     from m5_forecasting.features import build_store_features
@@ -352,7 +352,7 @@ def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
         release_wk = 11101 + (release_d - 1) // 7
         for d in range(release_d, n_days + 1):
             wk = 11101 + (d - 1) // 7
-            # Mid-lifecycle null sell_price on item 0 to test causal forward-fill and zero NaN/Inf.
+            # Đặt sell_price bị null giữa vòng đời cho mặt hàng 0 để kiểm thử điền xuôi nhân quả và không có NaN/Inf.
             price = None if (item_code == 0 and 100 <= d <= 106) else float(2.0 + (d % 5) * 0.25)
             rows.append(
                 {
@@ -417,7 +417,7 @@ def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
     allowed_num = {pl.Int8, pl.Int16, pl.Int32, pl.Float32}
     for col in feature_cols:
         dtype = df_feat.schema[col]
-        assert dtype in allowed_num, f"Unexpected dtype {dtype} on feature {col}"
+        assert dtype in allowed_num, f"Kiểu dữ liệu không hợp lệ {dtype} trên đặc trưng {col}"
         assert dtype != pl.Categorical
         assert dtype != pl.Float16
     for col in cat_cols:
@@ -436,7 +436,9 @@ def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
     for col in price_cols:
         assert col in feature_cols
         arr = df_feat[col].to_numpy()
-        assert np.all(np.isfinite(arr)), f"Non-finite values in causal price feature {col}"
+        assert np.all(np.isfinite(arr)), (
+            f"Có giá trị không hữu hạn trong đặc trưng giá nhân quả {col}"
+        )
 
     group5_cols = (
         "enc_item_mean",
@@ -449,7 +451,7 @@ def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
         assert col in feature_cols
         assert df_feat[col].null_count() == 0
 
-    # Future sentinel anti-leakage: corrupt sales > cutoff_d and prices > wk(cutoff_d+28).
+    # Chống rò rỉ chốt tương lai: làm nhiễu sales > cutoff_d và giá > wk(cutoff_d+28).
     wk_horizon_end = 11101 + (cutoff_d + 28 - 1) // 7
     corrupted_df = base_df.with_columns(
         pl.when(pl.col("d") > cutoff_d)
@@ -468,9 +470,9 @@ def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
     for col in feature_cols:
         a = df_feat[col].to_numpy()
         b = df_corrupted[col].to_numpy()
-        assert np.array_equal(a, b, equal_nan=True), f"Future leakage detected in {col}"
+        assert np.array_equal(a, b, equal_nan=True), f"Phát hiện rò rỉ tương lai ở cột {col}"
 
-    # Minimal feature set omits Group 4, Group 5, and calendar event/SNAP columns.
+    # Tập đặc trưng tối giản bỏ qua Nhóm 4, Nhóm 5 và các cột sự kiện lịch/SNAP.
     _, min_cols, min_cats = build_store_features(
         base_df, cutoff_d=cutoff_d, horizon_shift=28, feature_set="minimal"
     )
@@ -494,12 +496,12 @@ def test_features_contract_edge_cases_and_future_sentinel_invariance() -> None:
 
 
 def test_features_leap_day_d1858_and_horizon_shift_7_anti_leakage() -> None:
-    """Regression: Leap Day d_1858 (2016-02-29) day_of_month/lag_364 and horizon_shift=7."""
+    """Kiểm thử hồi quy: Ngày nhuận d_1858 (2016-02-29) với day_of_month/lag_364 và horizon_shift=7."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     from m5_forecasting.features import build_store_features
 
-    # Cover d_1490..d_1885 (spanning d_1494 = d_1858 - 364 through fold_1 eval window).
+    # Bao phủ d_1490..d_1885 (từ d_1494 = d_1858 - 364 đến hết cửa sổ đánh giá fold_1).
     cutoff_d = 1857
     start_d = 1490
     end_d = cutoff_d + 28
@@ -545,11 +547,11 @@ def test_features_leap_day_d1858_and_horizon_shift_7_anti_leakage() -> None:
     assert row_1858.height == 1
     assert int(row_1858["month"][0]) == 2
     assert int(row_1858["day_of_month"][0]) == 29
-    # d_1858 (2016-02-29) lag_364 aligns strictly to d_1494 (1858 - 364), never lag_365.
+    # lag_364 tại d_1858 (2016-02-29) khớp đúng về d_1494 (1858 - 364), không bao giờ dùng lag_365.
     assert np.isclose(float(row_1858["lag_364"][0]), 1000.0 + 1494.0, atol=1e-5)
     assert "lag_365" not in fcols_28
 
-    # horizon_shift=7 anti-leakage: lags >= 7, rolling stats use sales <= cutoff_d only.
+    # Chống rò rỉ khi horizon_shift=7: lag >= 7, thống kê trượt chỉ dùng sales <= cutoff_d.
     df_7, fcols_7, _ = build_store_features(
         base_df, cutoff_d=cutoff_d, horizon_shift=7, feature_set="full"
     )
@@ -577,15 +579,15 @@ def test_features_leap_day_d1858_and_horizon_shift_7_anti_leakage() -> None:
             df_7[col].to_numpy(),
             df_7_corrupted[col].to_numpy(),
             equal_nan=True,
-        ), f"Future leakage detected at horizon_shift=7 in {col}"
+        ), f"Phát hiện rò rỉ tương lai với horizon_shift=7 ở cột {col}"
 
-    # Days after cutoff_d + 7 must not observe d > cutoff_d via lag_7 or rolling features.
+    # Các ngày sau cutoff_d + 7 không được nhìn thấy d > cutoff_d qua lag_7 hoặc đặc trưng trượt.
     assert df_7.filter(pl.col("d") == cutoff_d + 7)["lag_7"][0] is not None
     assert df_7.filter(pl.col("d") == cutoff_d + 8)["lag_7"][0] is None
 
 
 def test_splits_canonical_custom_and_leakage_guard() -> None:
-    """Verify splits.py boundaries match configs/project.yaml and reject leakage."""
+    """Xác minh ranh giới splits.py khớp configs/project.yaml và chặn rò rỉ thời gian."""
     np = pytest.importorskip("numpy")
     from m5_forecasting.splits import (
         assert_temporal_boundaries,
@@ -656,7 +658,7 @@ def test_splits_canonical_custom_and_leakage_guard() -> None:
 
 
 def test_baselines_snaive_ma28_croston_and_horizontal_df() -> None:
-    """Verify baselines.py dtypes, T<7 snaive, Croston SBA 0.95 factor, all-zero safety."""
+    """Xác minh kiểu dữ liệu baselines.py, snaive khi T<7, hệ số 0.95 của Croston SBA và an toàn chuỗi 0."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     from m5_forecasting.baselines import (
@@ -668,7 +670,7 @@ def test_baselines_snaive_ma28_croston_and_horizontal_df() -> None:
     )
     from m5_forecasting.splits import make_custom_split
 
-    # T < 7 edge case for snaive and T < 28 for ma28.
+    # Trường hợp biên T < 7 cho snaive và T < 28 cho ma28.
     short_y = np.array([[1.0, 2.0, 3.0], [0.0, 0.0, 0.0]], dtype=np.float64)
     p_snaive_short = predict_snaive(short_y, horizon=28, season_length=7)
     assert p_snaive_short.shape == (2, 28)
@@ -681,15 +683,15 @@ def test_baselines_snaive_ma28_croston_and_horizontal_df() -> None:
     assert p_ma_short.shape == (2, 28) and p_ma_short.dtype == np.float32
     assert np.allclose(p_ma_short[0], 2.0, atol=1e-6)
 
-    # Croston SBA exact 0.95 factor at alpha=0.1 and all-zero safety.
+    # Hệ số chính xác 0.95 của Croston SBA tại alpha=0.1 và an toàn trên chuỗi toàn 0.
     y_croston = np.array(
         [
-            [5.0, 0.0, 5.0, 0.0, 5.0, 0.0],  # constant demand 5.0, interval 2.0 -> z/p = 2.5
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],  # all-zero -> exact 0.0
+            [5.0, 0.0, 5.0, 0.0, 5.0, 0.0],  # nhu cầu cố định 5.0, chu kỳ 2.0 -> z/p = 2.5
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],  # toàn 0 -> chính xác 0.0
         ],
         dtype=np.float64,
     )
-    # t=0 initializes p=1.0, q=1; t=2 updates p=0.1*2+0.9*1=1.1; t=4 updates p=0.1*2+0.9*1.1=1.19.
+    # t=0 khởi tạo p=1.0, q=1; t=2 cập nhật p=0.1*2+0.9*1=1.1; t=4 cập nhật p=0.1*2+0.9*1.1=1.19.
     expected_p = 0.1 * 2.0 + 0.9 * (0.1 * 2.0 + 0.9 * 1.0)
     expected_classic = 5.0 / expected_p
     expected_sba = 0.95 * expected_classic
@@ -712,7 +714,7 @@ def test_baselines_snaive_ma28_croston_and_horizontal_df() -> None:
         out = run_baseline(alias, y_croston)
         assert out.shape == (2, 28) and out.dtype == np.float32 and np.all(out >= 0.0)
 
-    # predict_from_horizontal_df contract.
+    # Hợp đồng đầu ra của predict_from_horizontal_df.
     d_cols = {f"d_{i}": [float(i % 5), 0.0] for i in range(1, 61)}
     sales_df = pl.DataFrame({"id": ["A_CA_1_evaluation", "B_CA_1_evaluation"], **d_cols})
     split = make_custom_split("test_horiz", train_end_d=32)
@@ -726,7 +728,7 @@ def test_baselines_snaive_ma28_croston_and_horizontal_df() -> None:
 
 
 def test_cli_smoke_synthetic_determinism_and_isolation(tmp_path: Path) -> None:
-    """Verify synthetic smoke CLI determinism (<=1e-5) without touching repo data dirs."""
+    """Xác minh tính tất định (<=1e-5) của lệnh CLI smoke tổng hợp mà không chạm thư mục dữ liệu kho mã."""
     pytest.importorskip("numpy")
     pytest.importorskip("scipy.sparse")
     pytest.importorskip("polars")

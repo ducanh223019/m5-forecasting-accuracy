@@ -1,4 +1,4 @@
-"""PA 3 10-store LightGBM 4.x training engine with per-store checkpointing and subprocess isolation."""
+"""Bộ máy huấn luyện LightGBM 4.x theo kiến trúc PA 3 cho 10 cửa hàng với checkpoint theo từng cửa hàng và cô lập tiến trình con."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ NON_LGBM_CONFIG_KEYS: frozenset[str] = frozenset(
 
 
 def _current_peak_rss_gb(monitor_peak_gb: float = 0.0) -> float:
-    """Return process peak RSS in GB across Linux (VmHWM) and Windows (peak_wset)."""
+    """Trả về mức đỉnh RSS (GB) của tiến trình trên Linux (VmHWM) và Windows (peak_wset)."""
     stats = get_memory_stats()
     peak_gb = max(float(stats.get("peak_rss_gb") or 0.0), float(monitor_peak_gb))
     try:
@@ -64,7 +64,7 @@ def _current_peak_rss_gb(monitor_peak_gb: float = 0.0) -> float:
 
 
 def _rel_posix(path: Path, root: Path) -> str:
-    """Format path relative to repo root as portable POSIX string when inside root."""
+    """Định dạng đường dẫn tương đối theo thư mục gốc repo dưới dạng chuỗi POSIX khả chuyển khi nằm trong root."""
     resolved_path = Path(path).resolve()
     resolved_root = Path(root).resolve()
     try:
@@ -78,21 +78,23 @@ def validate_lgbm_feature_dtypes(
     feature_cols: Sequence[str],
     cat_cols: Sequence[str],
 ) -> None:
-    """Guard LightGBM 4.x Arrow ingest against pl.Categorical, pl.Float16, and lag_365."""
+    """Kiểm tra kiểu dữ liệu đầu vào Arrow cho LightGBM 4.x để chặn pl.Categorical, pl.Float16 và lag_365."""
     if not feature_cols:
-        raise ValueError("feature_cols must not be empty.")
+        raise ValueError("feature_cols không được để trống.")
     if "lag_365" in feature_cols:
-        raise ValueError("Forbidden feature 'lag_365' present in feature_cols; use 'lag_364'.")
+        raise ValueError(
+            "Đặc trưng bị cấm 'lag_365' xuất hiện trong feature_cols; hãy dùng 'lag_364'."
+        )
 
     missing = [col for col in feature_cols if col not in df.columns]
     if missing:
-        raise ValueError(f"DataFrame is missing feature columns: {missing}")
+        raise ValueError(f"DataFrame thiếu các cột đặc trưng: {missing}")
 
     cat_set = set(cat_cols)
     feat_set = set(feature_cols)
     unknown_cats = [col for col in cat_cols if col not in feat_set]
     if unknown_cats:
-        raise ValueError(f"cat_cols must be a subset of feature_cols; extra: {unknown_cats}")
+        raise ValueError(f"cat_cols phải là tập con của feature_cols; cột thừa: {unknown_cats}")
 
     enum_dtype = getattr(pl, "Enum", None)
     allowed_dtypes = {pl.Int8, pl.Int16, pl.Int32, pl.Float32}
@@ -101,23 +103,23 @@ def validate_lgbm_feature_dtypes(
         dtype = df.schema[col]
         if dtype == pl.Categorical or isinstance(dtype, pl.Categorical):
             raise TypeError(
-                f"Forbidden pl.Categorical column {col!r} passed to LightGBM; "
-                "encode categories to pl.Int16/pl.Int8 via category_maps.json first."
+                f"Cột pl.Categorical bị cấm {col!r} được truyền vào LightGBM; "
+                "hãy mã hóa các cột phân loại sang pl.Int16/pl.Int8 qua category_maps.json trước."
             )
         if enum_dtype is not None and (dtype == enum_dtype or isinstance(dtype, enum_dtype)):
             raise TypeError(
-                f"Forbidden pl.Enum column {col!r} passed to LightGBM; use pl.Int16/pl.Int8."
+                f"Cột pl.Enum bị cấm {col!r} được truyền vào LightGBM; hãy dùng pl.Int16/pl.Int8."
             )
         if dtype == pl.Float16:
-            raise TypeError(f"Forbidden pl.Float16 column {col!r}; use pl.Float32.")
+            raise TypeError(f"Cột pl.Float16 bị cấm {col!r}; hãy dùng pl.Float32.")
         if dtype not in allowed_dtypes:
             raise TypeError(
-                f"Feature column {col!r} has disallowed dtype {dtype!r}; "
-                f"expected one of {allowed_dtypes}."
+                f"Cột đặc trưng {col!r} có kiểu dữ liệu không được phép {dtype!r}; "
+                f"cần một trong các kiểu {allowed_dtypes}."
             )
         if col in cat_set and dtype not in (pl.Int8, pl.Int16):
             raise TypeError(
-                f"Categorical column {col!r} must have dtype Int8 or Int16, got {dtype!r}."
+                f"Cột Categorical {col!r} phải có kiểu Int8 hoặc Int16, nhận được {dtype!r}."
             )
 
 
@@ -130,7 +132,7 @@ def make_lgbm_dataset(
     reference: lgb.Dataset | None = None,
     free_raw_data: bool = True,
 ) -> lgb.Dataset:
-    """Validate Polars schema and construct a LightGBM 4.x Dataset via Arrow zero-Categorical ingest."""
+    """Kiểm tra schema Polars và tạo LightGBM 4.x Dataset qua đường nạp Arrow không chứa Categorical."""
     validate_lgbm_feature_dtypes(df, feature_cols, cat_cols)
     x_arrow = df.select(list(feature_cols)).to_arrow()
     label = df[label_col].to_numpy() if label_col is not None else None
@@ -153,11 +155,11 @@ def build_lgbm_params(
     overrides: Mapping[str, Any] | None = None,
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Construct clean LightGBM 4.x booster parameters for M2 (L2) or M3 (Tweedie).
+    """Khởi tạo bộ tham số booster LightGBM 4.x sạch cho M2 (L2) hoặc M3 (Tweedie).
 
-    Strips non-LGBM config keys (e.g. tweedie_p_sweep) and enforces mandatory
-    PA 3 invariants: num_threads=-1, boost_from_average=True, seed, deterministic=True,
-    metric='None'.
+    Loại bỏ các khóa cấu hình không thuộc LightGBM (ví dụ: tweedie_p_sweep) và áp đặt
+    các bất biến bắt buộc của PA 3: num_threads=-1, boost_from_average=True, seed,
+    deterministic=True, metric='None'.
     """
     if base_params is None:
         lgbm_cfg = load_configs(repo_root=repo_root)["lgbm_params"]
@@ -181,11 +183,13 @@ def build_lgbm_params(
         params["objective"] = "tweedie"
         p_val = 1.1 if tweedie_variance_power is None else float(tweedie_variance_power)
         if not (1.0 < p_val < 2.0):
-            raise ValueError(f"tweedie_variance_power must satisfy 1.0 < p < 2.0, got {p_val}")
+            raise ValueError(
+                f"tweedie_variance_power phải thỏa mãn 1.0 < p < 2.0, nhận được {p_val}"
+            )
         params["tweedie_variance_power"] = p_val
     else:
         raise ValueError(
-            f"Unsupported objective {objective!r}; expected 'regression' (M2) or 'tweedie' (M3)."
+            f"Không hỗ trợ objective {objective!r}; chỉ chấp nhận 'regression' (M2) hoặc 'tweedie' (M3)."
         )
 
     params["learning_rate"] = float(learning_rate) if learning_rate is not None else default_lr
@@ -208,36 +212,36 @@ def validate_locked_test_policy(
     num_boost_round: int | None = None,
     frozen_iterations: Mapping[str, int] | int | None = None,
 ) -> int | None:
-    """Enforce zero-leakage Locked Test rules (no early stopping, valid_sets=None, explicit rounds).
+    """Áp đặt quy tắc không rò rỉ dữ liệu cho Locked Test (không early stopping, valid_sets=None, số vòng lặp tường minh).
 
-    Returns the resolved integer num_boost_round when split.is_locked_test is True,
-    or None for standard CV splits.
+    Trả về số nguyên num_boost_round đã xác định khi split.is_locked_test là True,
+    hoặc None đối với các split CV thông thường.
     """
     if not split.is_locked_test:
         return None
 
     if use_early_stopping is True:
         raise ValueError(
-            f"Locked Test Guard ({split.name}): use_early_stopping=True is strictly forbidden "
-            "when split.is_locked_test is True."
+            f"Bảo vệ Locked Test ({split.name}): nghiêm cấm use_early_stopping=True "
+            "khi split.is_locked_test là True."
         )
     if early_stopping_rounds is not None and int(early_stopping_rounds) > 0:
         raise ValueError(
-            f"Locked Test Guard ({split.name}): early_stopping_rounds={early_stopping_rounds} "
-            "is strictly forbidden when split.is_locked_test is True."
+            f"Bảo vệ Locked Test ({split.name}): nghiêm cấm early_stopping_rounds={early_stopping_rounds} "
+            "khi split.is_locked_test là True."
         )
     if valid_sets is not None:
         raise ValueError(
-            f"Locked Test Guard ({split.name}): passing valid_sets is strictly forbidden "
-            "when split.is_locked_test is True; must train with valid_sets=None."
+            f"Bảo vệ Locked Test ({split.name}): nghiêm cấm truyền valid_sets "
+            "khi split.is_locked_test là True; bắt buộc huấn luyện với valid_sets=None."
         )
 
     resolved_rounds: int | None = None
     if isinstance(frozen_iterations, Mapping):
         if store_id not in frozen_iterations:
             raise ValueError(
-                f"Locked Test Guard ({split.name}): store {store_id!r} missing from "
-                f"frozen_iterations keys {sorted(frozen_iterations.keys())}."
+                f"Bảo vệ Locked Test ({split.name}): thiếu cửa hàng {store_id!r} trong "
+                f"các khóa frozen_iterations {sorted(frozen_iterations.keys())}."
             )
         resolved_rounds = int(frozen_iterations[store_id])
     elif isinstance(frozen_iterations, int):
@@ -247,22 +251,22 @@ def validate_locked_test_policy(
 
     if resolved_rounds is None or resolved_rounds < 1:
         raise ValueError(
-            f"Locked Test Guard ({split.name}): explicit positive num_boost_round or "
-            f"frozen_iterations is required for store {store_id!r}, got {resolved_rounds!r}."
+            f"Bảo vệ Locked Test ({split.name}): bắt buộc cung cấp num_boost_round hoặc "
+            f"frozen_iterations nguyên dương tường minh cho cửa hàng {store_id!r}, nhận được {resolved_rounds!r}."
         )
     return resolved_rounds
 
 
 def _matrix_to_prediction_df(ids: Sequence[str], preds: np.ndarray) -> pl.DataFrame:
-    """Build canonical (id, F1..FH) Float32 >= 0.0 prediction DataFrame with zero NaN/Inf."""
+    """Xây dựng DataFrame dự báo chuẩn (id, F1..FH) kiểu Float32 >= 0.0 và không có NaN/Inf."""
     arr = np.asarray(preds, dtype=np.float32)
     if arr.ndim != 2:
-        raise ValueError(f"Expected 2D prediction matrix, got shape {arr.shape}")
+        raise ValueError(f"Yêu cầu ma trận dự báo 2D, nhận được shape {arr.shape}")
     if not np.all(np.isfinite(arr)):
-        raise ValueError("Prediction matrix contains NaN or Inf values.")
+        raise ValueError("Ma trận dự báo chứa giá trị NaN hoặc Inf.")
     arr = np.clip(arr, 0.0, None).astype(np.float32, copy=False)
     if len(ids) != arr.shape[0]:
-        raise ValueError(f"ID count ({len(ids)}) != prediction rows ({arr.shape[0]})")
+        raise ValueError(f"Số lượng ID ({len(ids)}) != số dòng dự báo ({arr.shape[0]})")
 
     data: dict[str, Any] = {
         "id": pl.Series(name="id", values=[str(v) for v in ids], dtype=pl.String)
@@ -278,37 +282,37 @@ def validate_stitched_predictions(
     canonical_ids: Sequence[str] | None = None,
     horizon: int = HORIZON_DAYS,
 ) -> None:
-    """Verify prediction frame schema, exact ID order, Float32 dtypes, >= 0.0, and 0 NaN/Inf."""
+    """Kiểm tra schema bảng dự báo, đúng thứ tự ID chuẩn, kiểu Float32, giá trị >= 0.0 và 0 NaN/Inf."""
     expected_cols = ["id", *[f"F{h + 1}" for h in range(horizon)]]
     if pred_df.columns != expected_cols:
         raise ValueError(
-            f"Prediction columns mismatch: got {pred_df.columns[:5]}..., expected {expected_cols[:5]}..."
+            f"Không khớp danh sách cột dự báo: nhận được {pred_df.columns[:5]}..., kỳ vọng {expected_cols[:5]}..."
         )
     if pred_df.schema["id"] != pl.String:
-        raise TypeError(f"Column 'id' must be pl.String, got {pred_df.schema['id']!r}")
+        raise TypeError(f"Cột 'id' phải có kiểu pl.String, nhận được {pred_df.schema['id']!r}")
 
     if canonical_ids is not None:
         expected_ids = [str(v) for v in canonical_ids]
         if pred_df.height != len(expected_ids):
             raise ValueError(
-                f"Row count mismatch: pred_df has {pred_df.height}, expected {len(expected_ids)}"
+                f"Không khớp số dòng: pred_df có {pred_df.height}, kỳ vọng {len(expected_ids)}"
             )
         if pred_df["id"].to_list() != expected_ids:
             raise ValueError(
-                "Prediction 'id' order does not match canonical sales_train_evaluation.csv order."
+                "Thứ tự (order) cột 'id' dự báo không khớp với thứ tự chuẩn của sales_train_evaluation.csv."
             )
 
     for h in range(horizon):
         col = f"F{h + 1}"
         if pred_df.schema[col] != pl.Float32:
             raise TypeError(
-                f"Prediction column {col!r} must be pl.Float32, got {pred_df.schema[col]!r}"
+                f"Cột dự báo {col!r} phải có kiểu pl.Float32, nhận được {pred_df.schema[col]!r}"
             )
         arr = pred_df[col].to_numpy()
         if not np.all(np.isfinite(arr)):
-            raise ValueError(f"Prediction column {col!r} contains NaN or Inf values.")
+            raise ValueError(f"Cột dự báo {col!r} chứa giá trị NaN hoặc Inf.")
         if np.any(arr < 0.0):
-            raise ValueError(f"Prediction column {col!r} contains negative values.")
+            raise ValueError(f"Cột dự báo {col!r} chứa giá trị âm (negative).")
 
 
 def _derive_store_feval_inputs_from_feat_df(
@@ -316,7 +320,7 @@ def _derive_store_feval_inputs_from_feat_df(
     feat_df: pl.DataFrame,
     split: SplitSpec,
 ) -> tuple[pl.DataFrame, np.ndarray, np.ndarray, np.ndarray]:
-    """Derive fallback store_meta_df, y_train_store, prices_weight_window, store_item_codes from feat_df."""
+    """Tự suy xuất dự phòng store_meta_df, y_train_store, prices_weight_window và store_item_codes từ feat_df."""
     state_prefix = store_id.split("_")[0] if "_" in store_id else store_id
     items_df = feat_df.select(["id", "item_id_code", "dept_id_code", "cat_id_code"]).unique(
         subset=["id"], maintain_order=True
@@ -392,11 +396,12 @@ def train_store_lgbm(
     seed: int = 42,
     lgbm_params: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Train a single store LightGBM 4.x model (M2 L2 or M3 Tweedie) and predict F1..F28.
+    """Huấn luyện mô hình LightGBM 4.x cho một cửa hàng (M2 L2 hoặc M3 Tweedie) và dự báo F1..F28.
 
-    Enforces Locked Test Guard (raising ValueError on valid_sets or early stopping when
-    split.is_locked_test is True), 4-level Store WRMSSE feval (L3+L8+L9+L12) on CV splits,
-    LightGBM 4.x callbacks=[...], free_raw_data=True on dtrain, and Float32 >= 0 predictions.
+    Áp đặt Locked Test Guard (ném ValueError nếu truyền valid_sets hoặc early stopping khi
+    split.is_locked_test là True), sử dụng hàm đánh giá Store WRMSSE 4 cấp (L3+L8+L9+L12)
+    trên các split CV, dùng callbacks=[...] của LightGBM 4.x, bật free_raw_data=True trên
+    dtrain và xuất dự báo Float32 >= 0.
     """
     t0 = time.perf_counter()
     monitor = MemoryMonitor().start()
@@ -446,7 +451,7 @@ def train_store_lgbm(
         if "item_id_code" in store_meta_df.columns:
             store_item_codes_arr = store_meta_df["item_id_code"].to_numpy().astype(np.int16)
         else:
-            raise ValueError("store_item_codes or store_meta_df['item_id_code'] is required.")
+            raise ValueError("Bắt buộc có store_item_codes hoặc cột store_meta_df['item_id_code'].")
     else:
         store_item_codes_arr = np.asarray(store_item_codes, dtype=np.int16)
 
@@ -462,12 +467,12 @@ def train_store_lgbm(
     )
     n_train_rows = int(train_d_stats["n_rows"][0])
     if n_train_rows < 1:
-        raise ValueError(f"Store {store_id!r} has 0 training rows for split {split.name!r}")
+        raise ValueError(f"Cửa hàng {store_id!r} có 0 dòng huấn luyện cho split {split.name!r}")
 
     eval_cols_needed = list(dict.fromkeys(["id", "item_id_code", "d", "sales", *feature_cols]))
     eval_df = feat_df.filter(eval_mask).select(eval_cols_needed)
     if eval_df.height < 1:
-        raise ValueError(f"Store {store_id!r} has 0 evaluation rows for split {split.name!r}")
+        raise ValueError(f"Cửa hàng {store_id!r} có 0 dòng đánh giá cho split {split.name!r}")
 
     assert_temporal_boundaries(
         split=split,
@@ -529,7 +534,7 @@ def train_store_lgbm(
             else int(cv_tier.get("num_boost_round", 1500))
         )
         if resolved_rounds < 1:
-            raise ValueError(f"num_boost_round must be >= 1, got {resolved_rounds}")
+            raise ValueError(f"num_boost_round phải >= 1, nhận được {resolved_rounds}")
 
         effective_use_es = True if use_early_stopping is None else bool(use_early_stopping)
         effective_es_rounds = (
@@ -599,7 +604,7 @@ def train_store_lgbm(
     del x_eval_arrow
 
     if not np.all(np.isfinite(raw_preds)):
-        raise ValueError(f"Non-finite raw predictions produced by LightGBM on store {store_id!r}")
+        raise ValueError(f"LightGBM sinh ra dự báo thô không hữu hạn ở cửa hàng {store_id!r}")
 
     raw_neg_pred_rate = float(np.mean(raw_preds < 0.0)) if raw_preds.size > 0 else 0.0
     clipped_preds_f64 = np.clip(raw_preds, 0.0, None)
@@ -650,7 +655,7 @@ def _build_prices_weight_window(
     weight_start_d: int,
     weight_end_d: int,
 ) -> np.ndarray:
-    """Build (N_bottom, 28) sell_price matrix aligned to meta_df row order."""
+    """Xây dựng ma trận sell_price cỡ (N_bottom, 28) căn chỉnh đúng thứ tự dòng của meta_df."""
     n_items = meta_df.height
     horizon = weight_end_d - weight_start_d + 1
     cal_w = (
@@ -685,7 +690,7 @@ def get_store_checkpoint_paths(
     fold_name: str,
     store_id: str,
 ) -> tuple[Path, Path, Path]:
-    """Return (store_pred_parquet, store_model_txt, store_meta_json) checkpoint paths."""
+    """Trả về bộ đường dẫn checkpoint (store_pred_parquet, store_model_txt, store_meta_json)."""
     out = Path(outputs_dir)
     pred_pq = out / "predictions" / "stores" / f"{exp_id}_{fold_name}_{store_id}.parquet"
     model_txt = out / "models" / f"{exp_id}_{fold_name}_{store_id}.txt"
@@ -701,19 +706,19 @@ def stitch_store_predictions(
     canonical_ids: Sequence[str],
     horizon: int = HORIZON_DAYS,
 ) -> tuple[Path, pl.DataFrame]:
-    """Stitch per-store prediction Parquet checkpoints into canonical sales_train_evaluation id order."""
+    """Ghép các checkpoint Parquet dự báo theo từng cửa hàng theo đúng thứ tự id chuẩn của sales_train_evaluation."""
     store_frames: list[pl.DataFrame] = []
     for store_id in stores:
         pred_pq, _, _ = get_store_checkpoint_paths(outputs_dir, exp_id, fold_name, store_id)
         if not pred_pq.is_file():
-            raise FileNotFoundError(f"Missing store prediction checkpoint for stitching: {pred_pq}")
+            raise FileNotFoundError(f"Thiếu checkpoint dự báo của cửa hàng để ghép: {pred_pq}")
         store_frames.append(pl.read_parquet(pred_pq))
 
     combined = pl.concat(store_frames, how="vertical")
     canonical_list = [str(v) for v in canonical_ids]
     if combined.height != len(canonical_list):
         raise ValueError(
-            f"Combined store predictions have {combined.height} rows, expected {len(canonical_list)}"
+            f"Dự báo ghép theo cửa hàng có {combined.height} dòng, kỳ vọng {len(canonical_list)}"
         )
 
     order_df = pl.DataFrame(
@@ -741,7 +746,7 @@ def _load_frozen_iterations(
         if "stores" in payload and isinstance(payload["stores"], dict):
             return {str(k): int(v) for k, v in payload["stores"].items()}
         return {str(k): int(v) for k, v in payload.items() if isinstance(v, (int, float))}
-    raise ValueError(f"Invalid frozen_iterations JSON structure in {path}")
+    raise ValueError(f"Cấu trúc JSON của frozen_iterations không hợp lệ trong {path}")
 
 
 def _normalize_store_list(
@@ -791,7 +796,7 @@ def run_pa3_lgbm(
     work_dir: Path | None = None,
     report_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Run PA 3 Store-Partitioned LightGBM 4.x loop with Drive/cache checkpoints and stitching."""
+    """Chạy vòng lặp LightGBM 4.x phân vùng theo cửa hàng (PA 3) với checkpoint Drive/cache và ghép dự báo."""
     t_start = time.perf_counter()
     monitor = MemoryMonitor().start()
 
@@ -831,9 +836,9 @@ def run_pa3_lgbm(
     else:
         store_list = _normalize_store_list(stores, project_cfg)
     if not store_list:
-        raise ValueError("No target stores resolved for run_pa3_lgbm.")
+        raise ValueError("Không xác định được cửa hàng mục tiêu nào cho run_pa3_lgbm.")
 
-    # Fail-fast Locked Test Guard across all target stores before doing any I/O or subprocess work.
+    # Kiểm tra Locked Test Guard sớm (fail-fast) trên toàn bộ cửa hàng mục tiêu trước khi thực hiện I/O hoặc chạy tiến trình con.
     for s_id in store_list:
         validate_locked_test_policy(
             active_split,
@@ -942,7 +947,7 @@ def run_pa3_lgbm(
                 if proc.returncode in (-9, 137) or "MemoryError" in proc.stderr:
                     oom_count += 1
                 raise RuntimeError(
-                    f"Isolated store subprocess failed for {s_id} (rc={proc.returncode}):\n"
+                    f"Tiến trình con cô lập theo cửa hàng thất bại cho {s_id} (rc={proc.returncode}):\n"
                     f"STDOUT:\n{proc.stdout[-1000:]}\nSTDERR:\n{proc.stderr[-1500:]}"
                 )
 
@@ -958,7 +963,7 @@ def run_pa3_lgbm(
     else:
         maps_path = eff_proc_dir / "category_maps.json"
         if not maps_path.is_file():
-            raise FileNotFoundError(f"Missing category_maps.json at {maps_path}")
+            raise FileNotFoundError(f"Thiếu tệp category_maps.json tại {maps_path}")
         category_maps = load_category_maps(maps_path)
         item_to_code = {str(k): int(v) for k, v in category_maps["item_id"].items()}
 
@@ -999,7 +1004,7 @@ def run_pa3_lgbm(
             s_t0 = time.perf_counter()
             pq_path = get_store_parquet_path(eff_store_dir, s_id)
             if not pq_path.is_file():
-                raise FileNotFoundError(f"Missing store Parquet partition: {pq_path}")
+                raise FileNotFoundError(f"Thiếu phân vùng Parquet của cửa hàng: {pq_path}")
 
             base_df = pl.read_parquet(pq_path)
             t_fe0 = time.perf_counter()
@@ -1149,7 +1154,7 @@ def run_pa3_lgbm(
         eval_metrics["id_alignment_exact"] = True
         eval_metrics["zero_nan_inf"] = True
 
-        # Score 12-level WRMSSE strictly on CV folds (never inspect locked_test target columns).
+        # Chỉ chấm điểm WRMSSE 12 cấp trên các fold CV (tuyệt đối không đọc các cột mục tiêu của locked_test).
         if not active_split.is_locked_test:
             sales_header = pl.read_csv(eff_raw_dir / "sales_train_evaluation.csv", n_rows=0).columns
             eval_d_cols = [
@@ -1294,31 +1299,110 @@ def run_pa3_lgbm(
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="m5_forecasting.train_lgbm",
-        description="PA 3 10-store LightGBM 4.x training engine with per-store checkpointing.",
+        description="Bộ máy huấn luyện LightGBM 4.x theo kiến trúc PA 3 cho 10 cửa hàng với checkpoint theo từng cửa hàng.",
     )
-    parser.add_argument("--exp-id", type=str, default="m3_tweedie")
-    parser.add_argument("--fold", type=str, default="fold_2")
-    parser.add_argument("--stores", nargs="+", default=None)
-    parser.add_argument("--single-store", type=str, default=None)
-    parser.add_argument("--isolate-stores", action="store_true")
-    parser.add_argument("--objective", type=str, default="tweedie")
-    parser.add_argument("--tweedie-p", type=float, default=1.1)
-    parser.add_argument("--learning-rate", type=float, default=None)
-    parser.add_argument("--num-boost-round", type=int, default=None)
-    parser.add_argument("--frozen-iterations-path", type=Path, default=None)
-    parser.add_argument("--early-stopping-rounds", type=int, default=None)
-    parser.add_argument("--no-early-stopping", action="store_true")
-    parser.add_argument("--log-eval-period", type=int, default=100)
-    parser.add_argument("--feature-set", choices=["full", "minimal"], default="full")
-    parser.add_argument("--horizon-shift", type=int, default=28)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--no-resume", action="store_true")
-    parser.add_argument("--data-raw-dir", type=Path, default=None)
-    parser.add_argument("--data-processed-dir", type=Path, default=None)
-    parser.add_argument("--base-by-store-dir", type=Path, default=None)
-    parser.add_argument("--outputs-dir", type=Path, default=None)
-    parser.add_argument("--work-dir", type=Path, default=None)
-    parser.add_argument("--report-path", type=Path, default=None)
+    parser.add_argument("--exp-id", type=str, default="m3_tweedie", help="Mã thí nghiệm.")
+    parser.add_argument(
+        "--fold", type=str, default="fold_2", help="Tên fold CV hoặc split cần chạy."
+    )
+    parser.add_argument(
+        "--stores", nargs="+", default=None, help="Danh sách mã cửa hàng cần huấn luyện."
+    )
+    parser.add_argument(
+        "--single-store",
+        type=str,
+        default=None,
+        help="Huấn luyện duy nhất một cửa hàng (dùng cho chế độ cô lập tiến trình con).",
+    )
+    parser.add_argument(
+        "--isolate-stores",
+        action="store_true",
+        help="Chạy mỗi cửa hàng trong một tiến trình con độc lập để kiểm soát RSS.",
+    )
+    parser.add_argument(
+        "--objective",
+        type=str,
+        default="tweedie",
+        help="Hàm mục tiêu LightGBM ('regression'/L2 cho M2 hoặc 'tweedie' cho M3).",
+    )
+    parser.add_argument(
+        "--tweedie-p",
+        type=float,
+        default=1.1,
+        help="Tham số phương sai tweedie_variance_power (1.0 < p < 2.0).",
+    )
+    parser.add_argument(
+        "--learning-rate", type=float, default=None, help="Tốc độ học learning_rate (tùy chọn)."
+    )
+    parser.add_argument(
+        "--num-boost-round",
+        type=int,
+        default=None,
+        help="Số vòng boosting tối đa hoặc cố định.",
+    )
+    parser.add_argument(
+        "--frozen-iterations-path",
+        type=Path,
+        default=None,
+        help="Đường dẫn tệp JSON chứa số vòng lặp đóng băng (frozen_iterations) cho từng cửa hàng.",
+    )
+    parser.add_argument(
+        "--early-stopping-rounds",
+        type=int,
+        default=None,
+        help="Số vòng chờ dừng sớm (early stopping) trên tập CV.",
+    )
+    parser.add_argument(
+        "--no-early-stopping", action="store_true", help="Tắt cơ chế dừng sớm (early stopping)."
+    )
+    parser.add_argument(
+        "--log-eval-period",
+        type=int,
+        default=100,
+        help="Chu kỳ ghi log đánh giá của LightGBM theo số vòng lặp.",
+    )
+    parser.add_argument(
+        "--feature-set",
+        choices=["full", "minimal"],
+        default="full",
+        help="Tập đặc trưng sử dụng ('full' hoặc 'minimal').",
+    )
+    parser.add_argument(
+        "--horizon-shift",
+        type=int,
+        default=28,
+        help="Độ dịch chân trời dự báo cho các đặc trưng trễ (mặc định 28 ngày).",
+    )
+    parser.add_argument("--seed", type=int, default=42, help="Hạt giống ngẫu nhiên (random seed).")
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Huấn luyện lại từ đầu, bỏ qua checkpoint đã lưu theo cửa hàng.",
+    )
+    parser.add_argument(
+        "--data-raw-dir", type=Path, default=None, help="Thư mục chứa dữ liệu thô M5."
+    )
+    parser.add_argument(
+        "--data-processed-dir", type=Path, default=None, help="Thư mục chứa dữ liệu đã tiền xử lý."
+    )
+    parser.add_argument(
+        "--base-by-store-dir",
+        type=Path,
+        default=None,
+        help="Thư mục chứa các phân vùng Parquet gốc theo từng cửa hàng.",
+    )
+    parser.add_argument(
+        "--outputs-dir", type=Path, default=None, help="Thư mục lưu mô hình và dự báo đầu ra."
+    )
+    parser.add_argument(
+        "--work-dir", type=Path, default=None, help="Thư mục làm việc gốc (tùy chọn)."
+    )
+    parser.add_argument(
+        "--report-path",
+        type=Path,
+        default=None,
+        help="Đường dẫn tệp JSON để ghi báo cáo tổng kết thí nghiệm.",
+    )
     return parser
 
 

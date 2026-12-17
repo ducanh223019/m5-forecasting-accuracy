@@ -1,4 +1,4 @@
-"""Periodic-review lost-sales M5 inventory simulation (ADR-003 & configs/eval_inventory.yaml)."""
+"""Mô phỏng tồn kho M5 theo chính sách kiểm kê định kỳ với nhu cầu mất đơn (lost-sales) theo ADR-003 và configs/eval_inventory.yaml."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def _apply_rounding(values: np.ndarray, rounding_mode: str = "ceil") -> np.ndarr
     if mode == "none":
         return values.copy()
     raise ValueError(
-        f"Unknown rounding_mode {rounding_mode!r}; expected one of {VALID_ROUNDING_MODES}"
+        f"rounding_mode không hợp lệ {rounding_mode!r}; phải thuộc {VALID_ROUNDING_MODES}"
     )
 
 
@@ -52,20 +52,20 @@ def compute_newsvendor_params(
     cost_ratio_r: float,
     gross_margin: float = 0.25,
 ) -> dict[str, Any]:
-    """Compute ADR-003 unit-consistent stockout cost, L-invariant daily holding cost, CR, and z*.
+    """Tính toán theo ADR-003: chi phí thiếu hàng đồng nhất đơn vị, chi phí lưu kho theo ngày bất biến theo L, tỷ số tới hạn CR và z*.
 
-    Formulas:
+    Công thức:
       c_s = gross_margin * p
-      h_daily = c_s / (7 * r)          (strictly invariant to lead time L)
-      CR = c_s / (c_s + h_daily * L)   (= 7*r / (7*r + L) whenever c_s > 0)
+      h_daily = c_s / (7 * r)          (hoàn toàn bất biến theo thời gian giao hàng L)
+      CR = c_s / (c_s + h_daily * L)   (= 7*r / (7*r + L) khi c_s > 0)
       z* = Phi^{-1}(CR)
     """
     if int(lead_time_days) < 1:
-        raise ValueError(f"lead_time_days must be >= 1, got {lead_time_days}")
+        raise ValueError(f"lead_time_days phải >= 1, nhận được {lead_time_days}")
     if float(cost_ratio_r) <= 0.0:
-        raise ValueError(f"cost_ratio_r must be > 0, got {cost_ratio_r}")
+        raise ValueError(f"cost_ratio_r phải > 0, nhận được {cost_ratio_r}")
     if not (0.0 < float(gross_margin) <= 1.0):
-        raise ValueError(f"gross_margin must satisfy 0 < m <= 1, got {gross_margin}")
+        raise ValueError(f"gross_margin phải thỏa mãn 0 < m <= 1, nhận được {gross_margin}")
 
     lead_l = float(int(lead_time_days))
     ratio_r = float(cost_ratio_r)
@@ -102,14 +102,14 @@ def compute_order_up_to_level(
     lead_time_days: int,
     rounding_mode: str = "ceil",
 ) -> np.ndarray:
-    """Compute S_{j,t} = round_fn(max(0, sum_{k=1..L} yhat_{j,t+k} + z* * sigma_{j,M} * sqrt(L)))."""
+    """Tính mức đặt hàng mục tiêu S_{j,t} = round_fn(max(0, sum_{k=1..L} yhat_{j,t+k} + z* * sigma_{j,M} * sqrt(L)))."""
     if int(lead_time_days) < 1:
-        raise ValueError(f"lead_time_days must be >= 1, got {lead_time_days}")
+        raise ValueError(f"lead_time_days phải >= 1, nhận được {lead_time_days}")
 
     fc_sum = np.asarray(lead_time_forecast_sum, dtype=np.float64)
     sig = np.maximum(0.0, np.asarray(sigma, dtype=np.float64))
     if np.any(~np.isfinite(fc_sum)) or np.any(~np.isfinite(sig)):
-        raise ValueError("lead_time_forecast_sum and sigma must contain only finite values")
+        raise ValueError("lead_time_forecast_sum và sigma chỉ được chứa các giá trị hữu hạn")
 
     raw_target = np.maximum(
         0.0,
@@ -121,7 +121,7 @@ def compute_order_up_to_level(
 def _stack_oof_folds(folds: Any, label: str) -> np.ndarray:
     if isinstance(folds, Mapping):
         if not folds:
-            raise ValueError(f"{label} mapping must not be empty")
+            raise ValueError(f"Từ điển {label} không được rỗng")
         parts = [np.asarray(folds[k], dtype=np.float64) for k in sorted(folds.keys())]
     elif isinstance(folds, np.ndarray):
         arr = np.asarray(folds, dtype=np.float64)
@@ -129,27 +129,31 @@ def _stack_oof_folds(folds: Any, label: str) -> np.ndarray:
             parts = [arr]
         elif arr.ndim == 3:
             if arr.shape[0] == 0:
-                raise ValueError(f"{label} 3D array must have >= 1 fold")
+                raise ValueError(f"Mảng 3D {label} phải có ít nhất 1 fold")
             parts = [arr[idx] for idx in range(arr.shape[0])]
         else:
-            raise ValueError(f"{label} ndarray must be 2D (N, T) or 3D (K, N, H), got {arr.shape}")
+            raise ValueError(
+                f"Mảng {label} phải có dạng 2D (N, T) hoặc 3D (K, N, H), nhận được {arr.shape}"
+            )
     elif isinstance(folds, Sequence):
         if not folds:
-            raise ValueError(f"{label} sequence must not be empty")
+            raise ValueError(f"Chuỗi {label} không được rỗng")
         parts = [np.asarray(part, dtype=np.float64) for part in folds]
     else:
-        raise TypeError(f"Unsupported type for {label}: {type(folds).__name__}")
+        raise TypeError(f"Kiểu dữ liệu không được hỗ trợ cho {label}: {type(folds).__name__}")
 
     n_rows = parts[0].shape[0] if parts[0].ndim == 2 else -1
     for idx, part in enumerate(parts):
         if part.ndim != 2:
-            raise ValueError(f"{label}[{idx}] must be 2D (N, H), got shape {part.shape}")
+            raise ValueError(
+                f"{label}[{idx}] phải là mảng 2D (N, H), nhận được kích thước {part.shape}"
+            )
         if part.shape[0] != n_rows or part.shape[1] < 1:
             raise ValueError(
-                f"{label}[{idx}] shape {part.shape} incompatible with N={n_rows} or empty horizon"
+                f"Kích thước {label}[{idx}] là {part.shape}, không tương thích với N={n_rows} hoặc chân trời dự báo rỗng"
             )
         if not np.all(np.isfinite(part)):
-            raise ValueError(f"{label}[{idx}] contains NaN or Inf values")
+            raise ValueError(f"{label}[{idx}] chứa giá trị NaN hoặc Inf")
 
     return np.concatenate(parts, axis=1)
 
@@ -159,12 +163,12 @@ def estimate_oof_sigma(
     y_pred_folds: Any,
     method: str = "rmse",
 ) -> np.ndarray:
-    """Estimate per-SKU daily forecast error scale sigma_{j,M} from out-of-fold CV residuals."""
+    """Ước lượng độ lệch sai số dự báo theo ngày sigma_{j,M} cho từng SKU từ phần dư OOF CV."""
     y_true_cat = _stack_oof_folds(y_true_folds, "y_true_folds")
     y_pred_cat = _stack_oof_folds(y_pred_folds, "y_pred_folds")
     if y_true_cat.shape != y_pred_cat.shape:
         raise ValueError(
-            f"OOF fold shape mismatch: y_true={y_true_cat.shape} vs y_pred={y_pred_cat.shape}"
+            f"Kích thước OOF fold không khớp: y_true={y_true_cat.shape} so với y_pred={y_pred_cat.shape}"
         )
 
     residuals = y_true_cat - y_pred_cat
@@ -175,7 +179,9 @@ def estimate_oof_sigma(
         ddof = 1 if residuals.shape[1] > 1 else 0
         sigma = np.std(residuals, axis=1, ddof=ddof)
     else:
-        raise ValueError(f"Unknown sigma estimation method {method!r}; expected 'rmse' or 'std'")
+        raise ValueError(
+            f"Phương pháp ước lượng sigma không hợp lệ {method!r}; kỳ vọng 'rmse' hoặc 'std'"
+        )
 
     return np.maximum(0.0, np.where(np.isfinite(sigma), sigma, 0.0)).astype(np.float64, copy=False)
 
@@ -185,10 +191,10 @@ def classify_sbc_series(
     adi_threshold: float = 1.32,
     cv2_threshold: float = 0.49,
 ) -> np.ndarray:
-    """Classify bottom SKUs into Smooth/Erratic/Intermittent/Lumpy after leading-zero trim t_{0,j}."""
+    """Phân loại các SKU cấp đáy thành 4 nhóm Smooth/Erratic/Intermittent/Lumpy sau khi cắt các số 0 mở đầu t_{0,j}."""
     y_arr = np.asarray(y_train, dtype=np.float64)
     if y_arr.ndim != 2:
-        raise ValueError(f"y_train must be 2D (N, T), got shape {y_arr.shape}")
+        raise ValueError(f"y_train phải là mảng 2D (N, T), nhận được kích thước {y_arr.shape}")
 
     n_skus, t_len = y_arr.shape
     labels = np.full(n_skus, "Intermittent", dtype="<U16")
@@ -237,13 +243,17 @@ def _normalize_prices_matrix(
         return np.full((n_skus, horizon), float(p_clean), dtype=np.float64)
     if p_clean.ndim == 1:
         if p_clean.shape[0] != n_skus:
-            raise ValueError(f"1D prices length ({p_clean.shape[0]}) != n_skus ({n_skus})")
+            raise ValueError(f"Độ dài mảng giá 1D ({p_clean.shape[0]}) != n_skus ({n_skus})")
         return np.repeat(p_clean[:, np.newaxis], horizon, axis=1)
     if p_clean.ndim == 2:
         if p_clean.shape != (n_skus, horizon):
-            raise ValueError(f"2D prices shape {p_clean.shape} != expected ({n_skus}, {horizon})")
+            raise ValueError(
+                f"Kích thước mảng giá 2D {p_clean.shape} != kỳ vọng ({n_skus}, {horizon})"
+            )
         return p_clean
-    raise ValueError(f"prices must be scalar, 1D (N,), or 2D (N, H), got shape {p_clean.shape}")
+    raise ValueError(
+        f"prices phải là số vô hướng, mảng 1D (N,) hoặc mảng 2D (N, H), nhận được kích thước {p_clean.shape}"
+    )
 
 
 def _aggregate_sku_kpis(
@@ -319,26 +329,26 @@ def simulate_single_scenario(
     rounding_mode: str = "ceil",
     sbc_classes: Sequence[str] | np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Run a 28-day daily lost-sales order-up-to simulation for a single (L, r) scenario."""
+    """Chạy mô phỏng tồn kho mất đơn hàng ngày trong 28 ngày theo chính sách đặt hàng mục tiêu (order-up-to) cho một kịch bản (L, r)."""
     y_t = np.asarray(y_true, dtype=np.float64)
     y_p = np.asarray(y_pred, dtype=np.float64)
     if y_t.ndim != 2 or y_t.shape != y_p.shape:
         raise ValueError(
-            f"y_true and y_pred must be matching 2D (N, H), got {y_t.shape} vs {y_p.shape}"
+            f"y_true và y_pred phải là mảng 2D (N, H) khớp kích thước, nhận được {y_t.shape} so với {y_p.shape}"
         )
     n_skus, horizon = y_t.shape
     if n_skus < 1 or horizon < 1:
-        raise ValueError(f"y_true must have N >= 1 and H >= 1, got {y_t.shape}")
+        raise ValueError(f"y_true phải có N >= 1 và H >= 1, nhận được {y_t.shape}")
     if not np.all(np.isfinite(y_t)) or not np.all(np.isfinite(y_p)):
-        raise ValueError("y_true and y_pred must contain only finite values")
+        raise ValueError("y_true và y_pred chỉ được chứa các giá trị hữu hạn")
 
     y_t = np.maximum(0.0, y_t)
     y_p = np.maximum(0.0, y_p)
     sig = np.asarray(sigma, dtype=np.float64).ravel()
     if sig.shape[0] != n_skus:
-        raise ValueError(f"sigma length ({sig.shape[0]}) != n_skus ({n_skus})")
+        raise ValueError(f"Độ dài sigma ({sig.shape[0]}) != n_skus ({n_skus})")
     if not np.all(np.isfinite(sig)):
-        raise ValueError("sigma contains non-finite values")
+        raise ValueError("sigma chứa giá trị không hữu hạn")
     sig = np.maximum(0.0, sig)
 
     lead_l = int(lead_time_days)
@@ -354,12 +364,12 @@ def simulate_single_scenario(
     z_star = float(nv_params["z_star"])
     cr_val = float(nv_params["critical_ratio"])
 
-    # Seasonal boundary continuation for reviews near the end of the 28-day horizon
+    # Gia hạn biên theo chu kỳ mùa vụ cho các lần kiểm kê gần cuối chân trời 28 ngày
     season_m = min(horizon, 7)
     pad_idx = np.arange(lead_l + 1) % season_m
     y_p_padded = np.concatenate([y_p, y_p[:, -season_m:][:, pad_idx]], axis=1)
 
-    # Telescoping integer-conserving steady-state initialization covering days 0..L-1
+    # Khởi tạo trạng thái dừng bảo toàn số nguyên kiểu vi phân bao phủ các ngày 0..L-1
     cum_targets = [
         compute_order_up_to_level(
             lead_time_forecast_sum=np.sum(y_p_padded[:, 0:k], axis=1),
@@ -396,7 +406,7 @@ def simulate_single_scenario(
         sku_overstock_usd += h_daily_mat[:, t] * on_hand
         sku_on_hand_sum += on_hand
 
-        # End-of-day t review: S_{j,t} using sum_{k=1..L} yhat_{j,t+k}
+        # Kiểm kê cuối ngày t: tính S_{j,t} bằng sum_{k=1..L} yhat_{j,t+k}
         fc_sum_next_l = np.sum(y_p_padded[:, t + 1 : t + 1 + lead_l], axis=1)
         s_t = compute_order_up_to_level(
             lead_time_forecast_sum=fc_sum_next_l,
@@ -410,7 +420,7 @@ def simulate_single_scenario(
         inv_pos = on_hand + (np.sum(transit, axis=1) if lead_l > 1 else 0.0)
         order_qty = np.maximum(0.0, s_t - inv_pos)
 
-        # Advance pipeline to morning of day t + 1
+        # Cập nhật luồng hàng đang vận chuyển sang sáng ngày t + 1
         if lead_l == 1:
             on_hand = on_hand + order_qty
         else:
@@ -437,7 +447,7 @@ def simulate_single_scenario(
     if sbc_classes is not None:
         sbc_arr = np.asarray([str(x) for x in sbc_classes], dtype=object)
         if sbc_arr.shape[0] != n_skus:
-            raise ValueError(f"sbc_classes length ({sbc_arr.shape[0]}) != n_skus ({n_skus})")
+            raise ValueError(f"Độ dài sbc_classes ({sbc_arr.shape[0]}) != n_skus ({n_skus})")
         present_extra = sorted({str(x) for x in sbc_arr.tolist()} - set(SBC_CLASS_ORDER))
         ordered_classes = [*SBC_CLASS_ORDER, *present_extra]
         for cls_name in ordered_classes:
@@ -487,13 +497,13 @@ def run_inventory_simulation(
     fold_name: str = "eval",
     output_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Run 6-scenario (L in {3,7} x r in {3,4,5}) lost-sales inventory simulation & fixed-sigma audit."""
+    """Chạy mô phỏng tồn kho mất đơn 6 kịch bản (L thuộc {3,7} x r thuộc {3,4,5}) và đối chiếu với fixed-sigma."""
     t0 = time.perf_counter()
     y_t = np.asarray(y_true, dtype=np.float64)
     y_p = np.asarray(y_pred, dtype=np.float64)
     if y_t.ndim != 2 or y_t.shape != y_p.shape:
         raise ValueError(
-            f"y_true and y_pred must be matching 2D (N, H), got {y_t.shape} vs {y_p.shape}"
+            f"y_true và y_pred phải là mảng 2D (N, H) khớp kích thước, nhận được {y_t.shape} so với {y_p.shape}"
         )
     n_skus, horizon = y_t.shape
 
@@ -504,7 +514,7 @@ def run_inventory_simulation(
         model_sigma = estimate_oof_sigma(y_true_folds, y_pred_folds)
         sigma_source = "oof_cv"
     else:
-        raise ValueError("Provide either `sigma` or both `y_true_folds` and `y_pred_folds`.")
+        raise ValueError("Cần cung cấp `sigma` hoặc đồng thời cả `y_true_folds` và `y_pred_folds`.")
 
     if sbc_classes is None and y_train_for_sbc is not None:
         configs = load_configs()
@@ -587,7 +597,7 @@ def run_inventory_simulation(
                 },
             }
 
-    # Verify economic monotonicity across lead times (L_high > L_low) when multiple lead times exist
+    # Kiểm tra tính đơn điệu kinh tế theo thời gian giao hàng (L_high > L_low) khi có nhiều mức lead time
     sorted_leads = sorted(int(v) for v in set(lead_times))
     monotonicity_l_cost_holds = True
     if len(sorted_leads) >= 2:
@@ -660,7 +670,7 @@ def run_snaive_inventory_smoke(
     eval_fold: str = "fold_2",
     oof_folds: Sequence[str] = ("fold_1", "fold_3_yoy"),
 ) -> dict[str, Any]:
-    """Run Gate 1 inventory smoke test on M0a sNaive (Fold 2 eval using Fold 1+3 OOF sigma)."""
+    """Chạy kiểm thử smoke tồn kho Gate 1 trên M0a sNaive (đánh giá Fold 2 bằng OOF sigma từ Fold 1+3)."""
     repo_root = get_repo_root()
     configs = load_configs(repo_root=repo_root)
     project_cfg = configs["project"]
@@ -682,11 +692,13 @@ def run_snaive_inventory_smoke(
 
     eval_split = get_split(eval_fold, project_cfg=project_cfg)
     if eval_split.is_locked_test:
-        raise ValueError("Smoke inventory run must not touch locked_test (d_1914..1941).")
+        raise ValueError(
+            "Lần chạy smoke tồn kho không được chạm vào tập locked_test (d_1914..1941)."
+        )
     oof_split_specs = [get_split(name, project_cfg=project_cfg) for name in oof_folds]
     for sp in oof_split_specs:
         if sp.is_locked_test:
-            raise ValueError(f"OOF sigma split {sp.name!r} must not be locked_test.")
+            raise ValueError(f"Phân chia OOF sigma {sp.name!r} không được là locked_test.")
 
     max_needed_d = max(
         eval_split.eval_end_d,
@@ -726,7 +738,7 @@ def run_snaive_inventory_smoke(
     )
     pred_sources[eval_split.name] = eval_src
 
-    # Classify SBC strictly on train history <= eval_split.train_end_d (zero eval leakage)
+    # Phân loại SBC nghiêm ngặt trên lịch sử huấn luyện <= eval_split.train_end_d (không rò rỉ tập đánh giá)
     train_d_cols = [f"d_{d}" for d in range(eval_split.train_start_d, eval_split.train_end_d + 1)]
     y_train_eval = sales_df.select(train_d_cols).to_numpy().astype(np.float64)
     sbc_labels = classify_sbc_series(
@@ -771,9 +783,11 @@ def run_snaive_inventory_smoke(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="m5_forecasting.inventory_sim",
-        description="Run ADR-003 6-scenario lost-sales M5 inventory simulation.",
+        description="Chạy mô phỏng tồn kho M5 mất đơn 6 kịch bản theo ADR-003.",
     )
-    parser.add_argument("--smoke-snaive", action="store_true", help="Run M0a sNaive Fold 2 smoke.")
+    parser.add_argument(
+        "--smoke-snaive", action="store_true", help="Chạy kiểm thử smoke M0a sNaive trên Fold 2."
+    )
     parser.add_argument("--data-raw-dir", type=Path, default=None)
     parser.add_argument("--predictions-dir", type=Path, default=None)
     parser.add_argument("--output-path", type=Path, default=None)

@@ -1,4 +1,4 @@
-"""Day 0 smoke tests verifying package stub, locked configs, and repo blueprint hygiene."""
+"""Kiểm thử smoke Ngày 0 xác minh khung gói, cấu hình khóa cứng và chuẩn sạch bản thiết kế kho mã."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_package_stub_metadata() -> None:
-    """Verify installable package stub is importable and tagged for Day 0."""
+    """Xác minh khung gói có thể import được và mang nhãn giai đoạn Ngày 0."""
     assert m5_forecasting.__version__.startswith("0.1.0")
     assert m5_forecasting.PACKAGE_STAGE == "day0-blueprint"
 
 
 def test_locked_yaml_configs() -> None:
-    """Verify the 4 disjoint YAML configs exist and enforce locked invariants."""
+    """Xác minh 4 tệp cấu hình YAML tách biệt tồn tại và tuân thủ các bất biến đã khóa."""
     project = yaml.safe_load((REPO_ROOT / "configs" / "project.yaml").read_text(encoding="utf-8"))
     features = yaml.safe_load((REPO_ROOT / "configs" / "features.yaml").read_text(encoding="utf-8"))
     lgbm = yaml.safe_load((REPO_ROOT / "configs" / "lgbm_params.yaml").read_text(encoding="utf-8"))
@@ -49,7 +49,7 @@ def test_locked_yaml_configs() -> None:
 
 
 def test_blueprint_docs_and_no_personal_paths() -> None:
-    """Verify Day 0 blueprint docs/ADRs exist and contain zero local Windows paths."""
+    """Xác minh tài liệu bản thiết kế/ADR Ngày 0 tồn tại và không chứa đường dẫn Windows cục bộ."""
     required_paths = [
         "README.md",
         "CONTRIBUTING.md",
@@ -67,14 +67,14 @@ def test_blueprint_docs_and_no_personal_paths() -> None:
     bad_win = "C:\\" + "Users\\"
     for rel in required_paths:
         path = REPO_ROOT / rel
-        assert path.exists(), f"Missing required Day 0 file: {rel}"
+        assert path.exists(), f"Thiếu tệp bắt buộc của Ngày 0: {rel}"
         text = path.read_text(encoding="utf-8")
         assert bad_uri not in text
         assert bad_win not in text
 
 
 def test_experiments_ledger_schema() -> None:
-    """Verify experiments.csv exists and preserves the canonical header."""
+    """Xác minh experiments.csv tồn tại và giữ nguyên tiêu đề chuẩn."""
     ledger = REPO_ROOT / "outputs" / "metrics" / "experiments.csv"
     assert ledger.exists()
     with ledger.open("r", encoding="utf-8", newline="") as handle:

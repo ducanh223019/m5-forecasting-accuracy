@@ -1,4 +1,4 @@
-"""Polars ETL pipeline from raw M5 CSVs to store-partitioned Parquet files."""
+"""Pipeline ETL bằng Polars chuyển đổi dữ liệu CSV thô M5 sang các tệp Parquet phân vùng theo cửa hàng."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ BASE_SCHEMA_COLUMNS: list[str] = [
 
 
 def get_store_parquet_path(base_by_store_dir: Path, store_id: str) -> Path:
-    """Return canonical Parquet path for a store partition."""
+    """Trả về đường dẫn Parquet chuẩn cho một phân vùng cửa hàng."""
     return Path(base_by_store_dir) / f"{store_id}.parquet"
 
 
@@ -59,7 +59,7 @@ def _sorted_unique_strings(df: pl.DataFrame, col: str) -> list[str]:
 
 
 def build_category_maps(sales_df: pl.DataFrame, calendar_df: pl.DataFrame) -> dict[str, Any]:
-    """Build deterministic integer category maps across all stores and calendar events."""
+    """Xây dựng bảng ánh xạ mã nguyên xác định cho tất cả cửa hàng và sự kiện lịch."""
     maps: dict[str, Any] = {}
     for col in ID_CAT_COLUMNS:
         unique_vals = _sorted_unique_strings(sales_df, col)
@@ -84,7 +84,7 @@ def build_category_maps(sales_df: pl.DataFrame, calendar_df: pl.DataFrame) -> di
 
 
 def save_category_maps(category_maps: dict[str, Any], path: Path) -> Path:
-    """Persist category_maps.json to disk."""
+    """Lưu tệp category_maps.json xuống đĩa."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(category_maps, indent=2, sort_keys=False), encoding="utf-8")
@@ -92,11 +92,11 @@ def save_category_maps(category_maps: dict[str, Any], path: Path) -> Path:
 
 
 def load_category_maps(path: Path) -> dict[str, Any]:
-    """Load category_maps.json from disk."""
+    """Nạp tệp category_maps.json từ đĩa."""
     in_path = Path(path)
     data = json.loads(in_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"Expected JSON object in {in_path}")
+        raise ValueError(f"Kỳ vọng đối tượng JSON trong {in_path}")
     return data
 
 
@@ -155,7 +155,7 @@ def _assert_no_forbidden_dtypes(df: pl.DataFrame) -> None:
     }
     for col_name, dtype in df.schema.items():
         if dtype not in allowed_dtypes:
-            raise TypeError(f"Column {col_name!r} has disallowed dtype {dtype!r}")
+            raise TypeError(f"Cột {col_name!r} có kiểu dữ liệu không được phép: {dtype!r}")
 
 
 def prepare_base_by_store(
@@ -166,7 +166,7 @@ def prepare_base_by_store(
     reuse_category_maps: bool = False,
     audit: bool = False,
 ) -> dict[str, Any]:
-    """Convert raw M5 CSVs into store-partitioned Polars Parquet files using .unpivot()."""
+    """Chuyển đổi các tệp CSV thô M5 thành các tệp Polars Parquet phân vùng theo cửa hàng bằng .unpivot()."""
     raw_dir = Path(data_raw_dir)
     processed_dir = Path(data_processed_dir)
     base_by_store_dir = processed_dir / "base_by_store"
@@ -178,7 +178,7 @@ def prepare_base_by_store(
 
     for required in (sales_path, calendar_path, prices_path):
         if not required.is_file():
-            raise FileNotFoundError(f"Missing required raw file: {required}")
+            raise FileNotFoundError(f"Thiếu tệp dữ liệu thô bắt buộc: {required}")
 
     maps_path = (
         Path(category_maps_path)
@@ -190,9 +190,9 @@ def prepare_base_by_store(
     sales_header = pl.read_csv(sales_path, n_rows=0).columns
     d_cols = [c for c in sales_header if c.startswith("d_") and c[2:].isdigit()]
     if not d_cols:
-        raise ValueError(f"No daily 'd_*' columns found in {sales_path}")
+        raise ValueError(f"Không tìm thấy cột ngày 'd_*' nào trong {sales_path}")
 
-    # Build or load global category_maps BEFORE filtering to target stores.
+    # Xây dựng hoặc nạp category_maps toàn cục TRƯỚC khi lọc theo các cửa hàng mục tiêu.
     sales_id_df = pl.read_csv(sales_path, columns=SALES_ID_COLUMNS)
     if reuse_category_maps and maps_path.is_file():
         category_maps = load_category_maps(maps_path)
@@ -209,7 +209,9 @@ def prepare_base_by_store(
         target_stores = [str(s) for s in stores]
         missing_stores = [s for s in target_stores if s not in set(present_stores)]
         if missing_stores:
-            raise ValueError(f"Requested stores not present in {sales_path}: {missing_stores}")
+            raise ValueError(
+                f"Các cửa hàng được yêu cầu không tồn tại trong {sales_path}: {missing_stores}"
+            )
 
     del sales_id_df
 

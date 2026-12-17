@@ -1,7 +1,11 @@
+# Cấu hình dự án tổng thể: danh sách 10 cửa hàng, đường dẫn Colab/cục bộ và 3 Fold CV + Locked Test (TV1/TV2)
+# KHÔNG thay đổi tên khóa hoặc giá trị bất biến đã khóa bởi tests/test_smoke.py
+
 project_name: "m5-forecasting-accuracy"
 seed: 42
 history_cutoff_d: 1
 
+# 10 cửa hàng chuẩn M5 phục vụ vòng lặp phân mảnh PA 3
 stores:
   - "CA_1"
   - "CA_2"
@@ -14,6 +18,7 @@ stores:
   - "WI_2"
   - "WI_3"
 
+# Đường dẫn thư mục làm việc trên Google Drive, bộ nhớ đệm SSD Colab và cục bộ
 paths:
   drive_root: "/content/drive/MyDrive/m5-forecasting-accuracy"
   work_cache_dir: "/content/work_cache"
@@ -22,6 +27,7 @@ paths:
   base_by_store_dir: "data_processed/base_by_store"
   outputs_dir: "outputs"
 
+# Định nghĩa ranh giới thời gian cho 3 Fold CV mở rộng và tập Locked Test
 splits:
   fold_1:
     label: "Recent-1"

@@ -1,4 +1,4 @@
-"""LightGBM 4.x and Polars >= 1.0 Arrow/Categorical API compatibility tests (ADR-002)."""
+"""Kiểm thử tương thích API Arrow/Categorical giữa LightGBM 4.x và Polars >= 1.0 (ADR-002)."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ def _parse_version_tuple(version_str: str) -> tuple[int, int]:
 
 
 def test_polars_unpivot_no_melt_ast_and_runtime() -> None:
-    """Verify src/ uses .unpivot() (never .melt()) and Polars >= 1.0 .unpivot() works at runtime."""
+    """Xác minh src/ dùng .unpivot() (không dùng .melt()) và .unpivot() của Polars >= 1.0 chạy đúng."""
     py_files = sorted(SRC_PKG_DIR.glob("*.py"))
-    assert py_files, "Expected Python modules in src/m5_forecasting/"
+    assert py_files, "Cần có các mô-đun Python trong src/m5_forecasting/"
 
     melt_hits: list[str] = []
     unpivot_hits = 0
@@ -36,12 +36,12 @@ def test_polars_unpivot_no_melt_ast_and_runtime() -> None:
                 elif node.attr == "unpivot":
                     unpivot_hits += 1
 
-    assert not melt_hits, f"Deprecated Polars .melt() found in src/: {melt_hits}"
-    assert unpivot_hits >= 1, "Expected at least one Polars .unpivot() call in src/"
+    assert not melt_hits, f"Phát hiện lời gọi Polars .melt() đã lỗi thời trong src/: {melt_hits}"
+    assert unpivot_hits >= 1, "Cần ít nhất một lời gọi Polars .unpivot() trong src/"
 
     pl = pytest.importorskip("polars")
     assert _parse_version_tuple(pl.__version__) >= (1, 0), (
-        f"Expected Polars >= 1.0, got {pl.__version__}"
+        f"Yêu cầu Polars >= 1.0, hiện đang là {pl.__version__}"
     )
 
     wide = pl.DataFrame(
@@ -64,7 +64,7 @@ def test_polars_unpivot_no_melt_ast_and_runtime() -> None:
 
 
 def test_int16_int8_categorical_ingest_to_lgb_dataset() -> None:
-    """Verify Int16/Int8 Polars columns ingest cleanly into lgb.Dataset via Arrow (ADR-002)."""
+    """Xác minh cột Int16/Int8 của Polars nạp sạch vào lgb.Dataset qua Arrow (ADR-002)."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     pytest.importorskip("pyarrow")
@@ -98,10 +98,10 @@ def test_int16_int8_categorical_ingest_to_lgb_dataset() -> None:
     feature_cols = ["item_id_code", "dept_id_code", "cat_id_code", "wday", "lag_28"]
     cat_cols = ["item_id_code", "dept_id_code", "cat_id_code", "wday"]
 
-    # Confirm zero pl.Categorical and zero pl.Float16 before Arrow handoff.
+    # Xác nhận không có pl.Categorical và pl.Float16 trước khi chuyển giao sang Arrow.
     for col, dtype in df.schema.items():
-        assert dtype != pl.Categorical, f"Forbidden Categorical column: {col}"
-        assert dtype != pl.Float16, f"Forbidden Float16 column: {col}"
+        assert dtype != pl.Categorical, f"Cấm cột kiểu Categorical: {col}"
+        assert dtype != pl.Float16, f"Cấm cột kiểu Float16: {col}"
     for col in cat_cols:
         assert df.schema[col] in (pl.Int8, pl.Int16)
 
@@ -133,7 +133,7 @@ def test_int16_int8_categorical_ingest_to_lgb_dataset() -> None:
 
 
 def test_polars_categorical_guard_rejects_before_cpp_crash() -> None:
-    """Verify pl.Categorical / pl.Enum / Float16 are safely rejected before LightGBM C++ Arrow ingest."""
+    """Xác minh pl.Categorical / pl.Enum / Float16 bị từ chối an toàn trước khi nạp Arrow vào C++ LightGBM."""
     pl = pytest.importorskip("polars")
     pa = pytest.importorskip("pyarrow")
     pytest.importorskip("lightgbm")
@@ -147,7 +147,7 @@ def test_polars_categorical_guard_rejects_before_cpp_crash() -> None:
             "sales": pl.Series([1.0, 2.0, 0.0, 3.0], dtype=pl.Float32),
         }
     )
-    # Confirm Polars Categorical exports as Arrow dictionary (the exact type LightGBM C++ rejects).
+    # Xác nhận Polars Categorical xuất ra kiểu Arrow dictionary (đúng kiểu mà LightGBM C++ từ chối).
     arrow_cat_type = bad_cat_df.to_arrow().schema.field("item_id_code").type
     assert pa.types.is_dictionary(arrow_cat_type)
 
@@ -173,7 +173,7 @@ def test_polars_categorical_guard_rejects_before_cpp_crash() -> None:
             guard_fn(bad_f16_df, ["item_id_code", "lag_28"], ["item_id_code"])
         guard_fn(good_df, ["item_id_code", "lag_28"], ["item_id_code"])
 
-    # make_lgbm_dataset must raise TypeError cleanly in Python BEFORE touching LightGBM C++.
+    # make_lgbm_dataset phải ném TypeError sạch ở tầng Python TRƯỚC khi chạm vào LightGBM C++.
     with pytest.raises(TypeError, match="Categorical"):
         make_lgbm_dataset(bad_cat_df, ["item_id_code", "lag_28"], ["item_id_code"])
     with pytest.raises(TypeError, match="Float16"):
@@ -181,13 +181,13 @@ def test_polars_categorical_guard_rejects_before_cpp_crash() -> None:
 
 
 def test_lgbm_4x_callbacks_boost_from_average_and_determinism() -> None:
-    """Verify LightGBM 4.x callbacks, boost_from_average=True, num_threads=-1, seed=42 determinism."""
+    """Xác minh callback LightGBM 4.x, boost_from_average=True, num_threads=-1 và tính tất định seed=42."""
     np = pytest.importorskip("numpy")
     lgb = pytest.importorskip("lightgbm")
     from m5_forecasting.train_lgbm import build_lgbm_params
 
     assert _parse_version_tuple(lgb.__version__) >= (4, 0), (
-        f"Expected LightGBM >= 4.0, got {lgb.__version__}"
+        f"Yêu cầu LightGBM >= 4.0, hiện đang là {lgb.__version__}"
     )
 
     lgbm_cfg = yaml.safe_load(
@@ -199,7 +199,7 @@ def test_lgbm_4x_callbacks_boost_from_average_and_determinism() -> None:
     assert shared["seed"] == 42
     assert shared["deterministic"] is True
 
-    # Verify build_lgbm_params strips non-LGBM keys and switches M2/M3 cleanly.
+    # Xác minh build_lgbm_params loại bỏ các khóa ngoài LGBM và chuyển đổi M2/M3 gọn gàng.
     p_m3 = build_lgbm_params(objective="tweedie", tweedie_variance_power=1.2, seed=42)
     assert "tweedie_p_sweep" not in p_m3
     assert p_m3["objective"] == "tweedie"

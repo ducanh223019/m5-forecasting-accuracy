@@ -1,4 +1,4 @@
-"""Headless M5 exploratory data analysis: UNV-03 SBC audit and 4 300-DPI figures."""
+"""Phân tích dữ liệu khám phá (EDA) không giao diện cho M5: kiểm toán SBC UNV-03 và 4 biểu đồ 300-DPI."""
 
 from __future__ import annotations
 
@@ -30,7 +30,31 @@ from m5_forecasting.day1_probe import (
 
 matplotlib.use("Agg")
 
+_VI_FONT_STACK: list[str] = ["DejaVu Sans", "Arial", "Segoe UI", "Tahoma"]
+
+
+def _configure_vietnamese_matplotlib() -> None:
+    """Cấu hình font hỗ trợ đầy đủ tiếng Việt và dấu trừ Unicode cho Matplotlib."""
+    matplotlib.rcParams["font.family"] = "sans-serif"
+    matplotlib.rcParams["font.sans-serif"] = list(_VI_FONT_STACK)
+    matplotlib.rcParams["axes.unicode_minus"] = False
+
+
+_configure_vietnamese_matplotlib()
+
 SBC_CLASSES: tuple[str, ...] = ("Smooth", "Erratic", "Intermittent", "Lumpy")
+_SBC_DISPLAY_VI: dict[str, str] = {
+    "Smooth": "Mượt (Smooth)",
+    "Erratic": "Biến động (Erratic)",
+    "Intermittent": "Gián đoạn (Intermittent)",
+    "Lumpy": "Thất thường (Lumpy)",
+}
+_SBC_TICK_VI: dict[str, str] = {
+    "Smooth": "Mượt\n(Smooth)",
+    "Erratic": "Biến động\n(Erratic)",
+    "Intermittent": "Gián đoạn\n(Intermittent)",
+    "Lumpy": "Thất thường\n(Lumpy)",
+}
 EDA_FIGURE_FILENAMES: tuple[str, ...] = (
     "eda_01_hierarchy_revenue_pareto.png",
     "eda_02_sbc_intermittency_matrix.png",
@@ -53,17 +77,19 @@ _SBC_COLORS: dict[str, str] = {
 
 
 def _ensure_polars_df(df: Any, name: str) -> pl.DataFrame:
+    """Đảm bảo đầu vào là polars.DataFrame (tự chuyển đổi từ pandas nếu cần)."""
     if isinstance(df, pl.DataFrame):
         return df
     if hasattr(df, "to_dict") and hasattr(df, "columns"):
         return pl.from_pandas(df)
-    raise TypeError(f"Expected polars.DataFrame for {name}, got {type(df).__name__}")
+    raise TypeError(f"Kỳ vọng polars.DataFrame cho {name}, nhưng nhận được {type(df).__name__}")
 
 
 def _load_sbc_thresholds(
     adi_threshold: float | None = None,
     cv2_threshold: float | None = None,
 ) -> tuple[float, float]:
+    """Đọc ngưỡng phân loại SBC (ADI, CV²) từ cấu hình eval_inventory.yaml hoặc giá trị ghi đè."""
     adi_val = 1.32
     cv2_val = 0.49
     try:
@@ -89,7 +115,7 @@ def _generate_synthetic_eda_data(
     seed: int = 42,
     n_days: int = 120,
 ) -> dict[str, Any]:
-    """Create isolated synthetic M5 CSVs covering all 3 states, 3 categories, and 4 SBC regimes."""
+    """Tạo bộ CSV M5 tổng hợp cô lập phủ đủ 3 bang, 3 ngành hàng và 4 nhóm nhu cầu SBC."""
     output_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
 
@@ -229,30 +255,30 @@ def _compute_sbc_core(
     adi_threshold: float | None = None,
     cv2_threshold: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    """Vectorized UNV-03 SBC classification and 28-day USD revenue Pareto computation."""
+    """Phân loại SBC UNV-03 dạng vector hóa và tính toán Pareto doanh thu USD 28 ngày."""
     adi_thr, cv2_thr = _load_sbc_thresholds(adi_threshold, cv2_threshold)
 
     d_num_map = {int(c[2:]): c for c in sales_df.columns if c.startswith("d_") and c[2:].isdigit()}
     if not d_num_map:
-        raise ValueError("sales_df must contain horizontal daily columns 'd_1..d_N'")
+        raise ValueError("sales_df phải chứa các cột ngày dạng ngang 'd_1..d_N'")
 
     max_avail_d = max(d_num_map)
     end_d = min(int(train_end_d), max_avail_d)
     if end_d < 1:
-        raise ValueError(f"train_end_d must be >= 1, got {train_end_d}")
+        raise ValueError(f"train_end_d phải >= 1, nhận được {train_end_d}")
 
     ordered_days = [d for d in range(1, end_d + 1) if d in d_num_map]
     train_d_cols = [d_num_map[d] for d in ordered_days]
     n_days = len(train_d_cols)
     n_series = int(sales_df.height)
     if n_series == 0:
-        raise ValueError("sales_df must contain at least 1 bottom series")
+        raise ValueError("sales_df phải chứa ít nhất 1 chuỗi cấp đáy")
 
     y_mat = sales_df.select(train_d_cols).to_numpy().astype(np.float32, copy=False)
     y_nonneg = np.maximum(y_mat, np.float32(0.0))
     pos_mask = y_nonneg > 0.0
     has_pos = np.any(pos_mask, axis=1)
-    idx0 = np.argmax(pos_mask, axis=1)  # 0-based index of t_{0,j}
+    idx0 = np.argmax(pos_mask, axis=1)  # Chỉ số bắt đầu từ 0 của ngày bán đầu tiên t_{0,j}
 
     t0_d = np.where(has_pos, idx0 + 1, n_days + 1).astype(np.int32)
     active_len = np.where(has_pos, float(n_days) - idx0.astype(np.float64), 0.0)
@@ -283,7 +309,7 @@ def _compute_sbc_core(
     sbc_labels[(adi >= adi_thr) & (cv2 < cv2_thr)] = "Intermittent"
     sbc_labels[(adi >= adi_thr) & (cv2 >= cv2_thr)] = "Lumpy"
 
-    # 28-day trailing USD revenue window (d_1886..1913 when end_d=1913).
+    # Cửa sổ doanh thu USD 28 ngày gần nhất (d_1886..d_1913 khi end_d=1913).
     w_len = min(28, n_days)
     w_start_d = ordered_days[-w_len]
     w_end_d = ordered_days[-1]
@@ -480,7 +506,7 @@ def compute_sbc_audit(
     output_path: Path | None = None,
     output_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Close UNV-03: post-t0 SBC classification (ADI=1.32, CV^2=0.49) & 28d USD revenue Pareto."""
+    """Hoàn tất kiểm toán UNV-03: phân loại SBC sau t₀ (ADI=1.32, CV²=0.49) & Pareto doanh thu 28 ngày."""
     s_df = _ensure_polars_df(sales_df, "sales_df")
     p_df = _ensure_polars_df(prices_df, "prices_df")
     c_df = _ensure_polars_df(calendar_df, "calendar_df")
@@ -511,6 +537,7 @@ def compute_sbc_audit(
 
 
 def _save_figure_300dpi(fig: Any, out_path: Path, max_bytes: int = MAX_PNG_BYTES) -> int:
+    """Lưu biểu đồ PNG ở độ phân giải 300 DPI và đảm bảo dung lượng nhỏ hơn giới hạn cho phép."""
     import matplotlib.pyplot as plt
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -527,7 +554,7 @@ def _save_figure_300dpi(fig: Any, out_path: Path, max_bytes: int = MAX_PNG_BYTES
     plt.close(fig)
     if size_bytes >= max_bytes:
         raise RuntimeError(
-            f"Generated PNG {out_path.name} ({size_bytes} B) exceeds {max_bytes} B cap"
+            f"Tệp PNG sinh ra {out_path.name} ({size_bytes} B) vượt quá giới hạn {max_bytes} B"
         )
     return size_bytes
 
@@ -537,9 +564,11 @@ def _plot_01_hierarchy_revenue_pareto(
     arrays: dict[str, np.ndarray],
     out_path: Path,
 ) -> int:
+    """Vẽ Hình 1: Cơ cấu doanh thu USD theo Bang × Ngành hàng và đường cong Pareto SKU cấp đáy."""
     import matplotlib.pyplot as plt
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.5), constrained_layout=True)
+    _configure_vietnamese_matplotlib()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.6), constrained_layout=True)
 
     states = sorted(audit["by_state"].keys())
     cats = [c for c in ("FOODS", "HOUSEHOLD", "HOBBIES") if c in audit["by_category"]]
@@ -548,7 +577,7 @@ def _plot_01_hierarchy_revenue_pareto(
 
     total_rev = max(float(audit["pareto_28d_usd"]["total_revenue_usd"]), 1e-9)
     scale_div = 1e6 if total_rev >= 1e6 else 1e3
-    unit_lbl = "USD ($M)" if scale_div == 1e6 else "USD ($K)"
+    unit_lbl = "triệu USD" if scale_div == 1e6 else "nghìn USD"
 
     x = np.arange(len(states))
     bottoms = np.zeros(len(states), dtype=np.float64)
@@ -588,12 +617,13 @@ def _plot_01_hierarchy_revenue_pareto(
     w_info = audit["revenue_window"]
     ax1.set_xticks(x)
     ax1.set_xticklabels(states, fontsize=9.5, fontweight="bold")
-    ax1.set_ylabel(f"28-Day Revenue ({unit_lbl})", fontsize=9.5)
+    ax1.set_xlabel("Bang", fontsize=9.5)
+    ax1.set_ylabel(f"Doanh thu 28 ngày ({unit_lbl})", fontsize=9.5)
     ax1.set_ylim(0, max(float(np.max(bottoms)) * 1.16, 1e-3))
     ax1.set_title(
-        f"A. State x Category USD Revenue (d_{w_info['start_d']}..d_{w_info['end_d']})\n"
-        "12-Level WRMSSE: 42,840 series (L1-L5 = 41.7% weight)",
-        fontsize=9.5,
+        f"A. Doanh thu USD theo Bang × Ngành hàng (d_{w_info['start_d']}..d_{w_info['end_d']})\n"
+        "Phân cấp 12 bậc WRMSSE: 42,840 chuỗi (L1–L5 = 41.7% trọng số)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax1.grid(axis="y", linestyle="--", alpha=0.35)
@@ -608,10 +638,15 @@ def _plot_01_hierarchy_revenue_pareto(
     sku_pct = np.concatenate(([0.0], 100.0 * (sample_idx + 1) / n_series))
     rev_pct = np.concatenate(([0.0], 100.0 * cum_share[sample_idx]))
 
-    ax2.plot(sku_pct, rev_pct, color="#1b6ca8", linewidth=2.2, label="Cumulative USD Revenue")
+    ax2.plot(sku_pct, rev_pct, color="#1b6ca8", linewidth=2.2, label="Doanh thu USD tích lũy")
     ax2.fill_between(sku_pct, rev_pct, sku_pct, color="#1b6ca8", alpha=0.10)
     ax2.plot(
-        [0, 100], [0, 100], linestyle=":", color="#777777", linewidth=1.2, label="Equality Line"
+        [0, 100],
+        [0, 100],
+        linestyle=":",
+        color="#777777",
+        linewidth=1.2,
+        label="Đường phân phối đều",
     )
 
     pareto = audit["pareto_28d_usd"]
@@ -624,28 +659,28 @@ def _plot_01_hierarchy_revenue_pareto(
     ax2.scatter([20.0, p80], [top20, 80.0], color="#e76f51", zorder=5, s=28)
 
     summary_txt = (
-        f"Top 20% SKUs -> {top20:.1f}% USD\n"
-        f"80% USD -> {p80:.1f}% SKUs\n"
-        f"Gini = {gini:.3f} (N = {n_series:,})"
+        f"Top 20% SKU → {top20:.1f}% USD\n"
+        f"80% USD → {p80:.1f}% SKU\n"
+        f"Hệ số Gini = {gini:.3f} (N = {n_series:,})"
     )
     ax2.text(
         0.96,
-        0.18,
+        0.22,
         summary_txt,
         transform=ax2.transAxes,
         ha="right",
         va="bottom",
-        fontsize=8.5,
+        fontsize=8.3,
         bbox={"boxstyle": "round,pad=0.4", "facecolor": "#f8f9fa", "edgecolor": "#cccccc"},
     )
     ax2.set_xlim(0, 100)
     ax2.set_ylim(0, 102)
-    ax2.set_xlabel("Cumulative % of Bottom SKUs (Ranked by USD)", fontsize=9.5)
-    ax2.set_ylabel("Cumulative % of 28-Day USD Revenue", fontsize=9.5)
+    ax2.set_xlabel("Tỷ lệ tích lũy % SKU cấp đáy (xếp hạng theo USD)", fontsize=9.5)
+    ax2.set_ylabel("Tỷ lệ tích lũy % doanh thu USD 28 ngày", fontsize=9.5)
     ax2.set_title(
-        "B. Bottom-Level SKU Dollar-Weight Concentration\n"
-        "(Motivating Revenue-Weighted WRMSSE & Stratified SHAP)",
-        fontsize=9.5,
+        "B. Mức độ tập trung trọng số doanh thu SKU cấp đáy\n"
+        "(Cơ sở cho WRMSSE trọng số doanh thu & SHAP phân tầng)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax2.grid(True, linestyle="--", alpha=0.35)
@@ -662,9 +697,11 @@ def _plot_02_sbc_intermittency_matrix(
     out_path: Path,
     seed: int = 42,
 ) -> int:
+    """Vẽ Hình 2: Ma trận phân loại gián đoạn SBC (ADI–CV²) và so sánh tỷ trọng SKU với doanh thu."""
     import matplotlib.pyplot as plt
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.5), constrained_layout=True)
+    _configure_vietnamese_matplotlib()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.6), constrained_layout=True)
 
     adi = arrays["adi"]
     cv2 = arrays["cv2"]
@@ -701,7 +738,7 @@ def _plot_02_sbc_intermittency_matrix(
             alpha=0.65,
             color=_SBC_COLORS[cls_name],
             edgecolors="none",
-            label=f"{cls_name} ({pct_cls:.1f}%)",
+            label=f"{_SBC_DISPLAY_VI[cls_name]} ({pct_cls:.1f}%)",
         )
 
     ax1.axvline(adi_thr, color="#111111", linestyle="--", linewidth=1.2)
@@ -726,19 +763,19 @@ def _plot_02_sbc_intermittency_matrix(
 
     ax1.set_xlim(0.95, adi_cap + 0.3)
     ax1.set_ylim(-0.04, cv2_cap + 0.12)
-    ax1.set_xlabel("Average Demand Interval — ADI (Clipped at 12)", fontsize=9.5)
-    ax1.set_ylabel("Squared Coeff. of Variation — CV² (Clipped at 2.5)", fontsize=9.5)
+    ax1.set_xlabel("Khoảng cách nhu cầu trung bình — ADI (cắt ngưỡng tại 12)", fontsize=9.2)
+    ax1.set_ylabel("Bình phương hệ số biến thiên — CV² (cắt ngưỡng tại 2.5)", fontsize=9.2)
     il_pct = float(audit["intermittent_plus_lumpy_pct"])
     ax1.set_title(
-        f"A. Post-t₀ SBC Matrix (d_1..d_{audit['train_end_d']})\n"
-        f"Intermittent + Lumpy = {il_pct:.1f}% of Bottom SKUs",
-        fontsize=9.5,
+        f"A. Ma trận SBC sau t₀ (d_1..d_{audit['train_end_d']})\n"
+        f"Gián đoạn + Thất thường = {il_pct:.1f}% SKU cấp đáy",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax1.grid(True, linestyle="--", alpha=0.30)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
-    ax1.legend(frameon=True, facecolor="white", framealpha=0.9, fontsize=8, loc="upper right")
+    ax1.legend(frameon=True, facecolor="white", framealpha=0.92, fontsize=7.8, loc="upper right")
 
     x = np.arange(len(SBC_CLASSES))
     width = 0.36
@@ -750,14 +787,14 @@ def _plot_02_sbc_intermittency_matrix(
         sku_shares,
         width=width,
         color="#264653",
-        label="% of SKUs (Count)",
+        label="% số lượng SKU",
     )
     b2 = ax2.bar(
         x + width / 2,
         rev_shares,
         width=width,
         color="#e76f51",
-        label="% of 28d USD Revenue",
+        label="% doanh thu USD 28 ngày",
     )
     for bars in (b1, b2):
         for bar in bars:
@@ -772,13 +809,13 @@ def _plot_02_sbc_intermittency_matrix(
             )
 
     ax2.set_xticks(x)
-    ax2.set_xticklabels(SBC_CLASSES, fontsize=9, fontweight="bold")
-    ax2.set_ylabel("Share (%)", fontsize=9.5)
+    ax2.set_xticklabels([_SBC_TICK_VI[c] for c in SBC_CLASSES], fontsize=8.5, fontweight="bold")
+    ax2.set_ylabel("Tỷ trọng (%)", fontsize=9.5)
     ax2.set_ylim(0, max(*sku_shares, *rev_shares, 10.0) * 1.18)
     ax2.set_title(
-        "B. SKU Count vs Dollar-Weight Share by SBC Class\n"
-        "(Why Tweedie Log-Link Outperforms L2 & MAE)",
-        fontsize=9.5,
+        "B. Tỷ trọng số SKU so với doanh thu theo nhóm SBC\n"
+        "(Lý do Tweedie Log-Link vượt trội L2 & MAE)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax2.grid(axis="y", linestyle="--", alpha=0.35)
@@ -795,7 +832,10 @@ def _plot_03_calendar_snap_seasonality(
     train_end_d: int,
     out_path: Path,
 ) -> int:
+    """Vẽ Hình 3: Mùa vụ theo ngày trong tuần và hiệu ứng ngày trợ cấp SNAP theo bang × ngành hàng."""
     import matplotlib.pyplot as plt
+
+    _configure_vietnamese_matplotlib()
 
     d_cols = [
         c
@@ -833,9 +873,9 @@ def _plot_03_calendar_snap_seasonality(
         pl.col("date").str.ends_with("-12-25").alias("is_xmas"),
     )
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.5), constrained_layout=True)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.6), constrained_layout=True)
 
-    # Panel A: Day-of-week index by category (wday 1=Sat .. 7=Fri).
+    # Khung A: Chỉ số mùa vụ theo ngày trong tuần của từng ngành hàng (wday 1=Thứ 7 .. 7=Thứ 6).
     cat_daily = daily.group_by(["cat_id", "d", "wday", "is_xmas"]).agg(
         pl.col("units").sum().alias("units")
     )
@@ -851,7 +891,7 @@ def _plot_03_calendar_snap_seasonality(
         )
     )
 
-    wday_labels = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"]
+    wday_labels = ["Thứ 7", "CN", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6"]
     cats_present = [
         c for c in ("FOODS", "HOUSEHOLD", "HOBBIES") if c in set(cat_means["cat_id"].to_list())
     ]
@@ -873,19 +913,25 @@ def _plot_03_calendar_snap_seasonality(
     if xmas_rows.height > 0 and non_xmas_mean > 0:
         xmas_mean = float(xmas_rows["units"].mean() or 0.0)
         xmas_drop_pct = 100.0 * (xmas_mean / non_xmas_mean - 1.0)
-        note_txt = f"Dec 25 Closure Effect: {xmas_drop_pct:.1f}% vs daily mean\n(Captured via is_christmas & lag_364)"
+        note_txt = (
+            f"Hiệu ứng đóng cửa 25/12: {xmas_drop_pct:.1f}% so với TB ngày\n"
+            "(Nắm bắt qua đặc trưng is_christmas & lag_364)"
+        )
     else:
         note_txt = (
-            "Weekend surge across all 3 categories\n(Captured via wday, is_weekend & lag_364)"
+            "Nhu cầu tăng mạnh cuối tuần ở cả 3 ngành hàng\n"
+            "(Nắm bắt qua wday, is_weekend & lag_364)"
         )
 
     ax1.axhline(1.0, color="#777777", linestyle=":", linewidth=1.1)
     ax1.set_xticks(range(1, 8))
-    ax1.set_xticklabels(wday_labels, fontsize=9)
-    ax1.set_ylabel("Normalized Demand Index (1.0 = Mean)", fontsize=9.5)
+    ax1.set_xticklabels(wday_labels, fontsize=8.8)
+    ax1.set_xlabel("Ngày trong tuần", fontsize=9.5)
+    ax1.set_ylabel("Chỉ số nhu cầu chuẩn hóa (1.0 = Trung bình)", fontsize=9.5)
     ax1.set_title(
-        "A. Weekly Seasonality Profile by Category\n(Saturday-Sunday Peak vs Mid-Week Trough)",
-        fontsize=9.5,
+        "A. Hồ sơ mùa vụ theo tuần của từng ngành hàng\n"
+        "(Đỉnh cuối tuần Thứ 7–CN so với đáy giữa tuần)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax1.text(
@@ -895,15 +941,23 @@ def _plot_03_calendar_snap_seasonality(
         transform=ax1.transAxes,
         ha="right",
         va="top",
-        fontsize=8,
+        fontsize=7.8,
         bbox={"boxstyle": "round,pad=0.35", "facecolor": "#fff8f0", "edgecolor": "#e76f51"},
     )
     ax1.grid(True, linestyle="--", alpha=0.35)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
-    ax1.legend(frameon=False, fontsize=8.5, loc="lower right")
+    ax1.legend(
+        frameon=True,
+        facecolor="white",
+        framealpha=0.92,
+        edgecolor="#dddddd",
+        fontsize=8.5,
+        loc="upper right",
+        bbox_to_anchor=(0.98, 0.78),
+    )
 
-    # Panel B: State x Category SNAP demand lift (%).
+    # Khung B: Mức tăng nhu cầu ngày SNAP theo Bang × Ngành hàng (%).
     snap_grp = daily.group_by(["state_id", "cat_id", "snap_active"]).agg(
         pl.col("units").mean().alias("mean_units")
     )
@@ -954,19 +1008,21 @@ def _plot_03_calendar_snap_seasonality(
     ax2.axhline(0.0, color="#444444", linewidth=1.0)
     ax2.set_xticks(x_st)
     ax2.set_xticklabels(states, fontsize=9.5, fontweight="bold")
-    ax2.set_ylabel("Mean Demand Lift on SNAP=1 vs SNAP=0 (%)", fontsize=9.5)
+    ax2.set_xlabel("Bang", fontsize=9.5)
+    ax2.set_ylabel("Mức tăng nhu cầu TB khi SNAP=1 vs SNAP=0 (%)", fontsize=9.2)
     min_l = min(all_lifts, default=0.0)
     max_l = max(all_lifts, default=10.0)
     ax2.set_ylim(min(min_l * 1.35, -2.5), max(max_l * 1.25, 5.0))
     ax2.set_title(
-        "B. State-Specific SNAP Disbursement Lift\n(Concentrated in FOODS Across CA, TX, WI)",
-        fontsize=9.5,
+        "B. Mức tăng nhu cầu theo ngày trợ cấp SNAP từng bang\n"
+        "(Tập trung rõ rệt ở nhóm FOODS tại CA, TX, WI)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax2.grid(axis="y", linestyle="--", alpha=0.35)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
-    ax2.legend(frameon=False, fontsize=8.5, loc="upper right")
+    ax2.legend(frameon=False, fontsize=8.5, loc="upper left")
 
     return _save_figure_300dpi(fig, out_path)
 
@@ -979,7 +1035,10 @@ def _plot_04_price_prerelease_lifecycle(
     train_end_d: int,
     out_path: Path,
 ) -> int:
+    """Vẽ Hình 4: Lộ trình phát hành danh mục SKU, cắt số 0 tiền phát hành và phân phối giá bán."""
     import matplotlib.pyplot as plt
+
+    _configure_vietnamese_matplotlib()
 
     n_series = int(sales_df.height)
     cal_train = (
@@ -1015,14 +1074,14 @@ def _plot_04_price_prerelease_lifecycle(
     active_by_t0_pct = 100.0 * np.searchsorted(t0_sorted, days_arr, side="right") / n_series
     prerelease_dropped_pct = float(100.0 - np.mean(active_by_price_pct))
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.5), constrained_layout=True)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.6), constrained_layout=True)
 
     ax1.plot(
         days_arr,
         active_by_price_pct,
         color="#1b6ca8",
         linewidth=2.1,
-        label="Price-Released (wm_yr_wk >= release_wk)",
+        label="Đã niêm yết giá (wm_yr_wk >= release_wk)",
     )
     ax1.plot(
         days_arr,
@@ -1030,7 +1089,7 @@ def _plot_04_price_prerelease_lifecycle(
         color="#e76f51",
         linewidth=1.8,
         linestyle="--",
-        label="First Sale Observed (d >= t₀)",
+        label="Ghi nhận bán lần đầu (d >= t₀)",
     )
     ax1.fill_between(
         days_arr,
@@ -1038,22 +1097,22 @@ def _plot_04_price_prerelease_lifecycle(
         100.0,
         color="#264653",
         alpha=0.13,
-        label=f"Pre-Release Zeros Trimmed ({prerelease_dropped_pct:.1f}%)",
+        label=f"Cắt bỏ số 0 tiền phát hành ({prerelease_dropped_pct:.1f}%)",
     )
     ax1.set_xlim(int(days_arr.min()), int(days_arr.max()))
     ax1.set_ylim(0, 104)
-    ax1.set_xlabel("M5 Day Index (d)", fontsize=9.5)
-    ax1.set_ylabel("% of 30,490 Bottom SKUs Active", fontsize=9.5)
+    ax1.set_xlabel("Chỉ số ngày M5 (d)", fontsize=9.5)
+    ax1.set_ylabel(f"% trong {n_series:,} SKU cấp đáy hoạt động", fontsize=9.2)
     ax1.set_title(
-        "A. Catalog Rollout & Pre-Release Zero Trimming\n"
-        "(Separating release_wm_yr_wk ETL Trim vs WRMSSE t₀)",
-        fontsize=9.5,
+        "A. Lộ trình mở rộng danh mục & cắt số 0 tiền phát hành\n"
+        "(Tách biệt lọc ETL release_wm_yr_wk với t₀ của WRMSSE)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax1.grid(True, linestyle="--", alpha=0.35)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
-    ax1.legend(frameon=True, facecolor="white", framealpha=0.92, fontsize=8, loc="lower right")
+    ax1.legend(frameon=True, facecolor="white", framealpha=0.92, fontsize=7.8, loc="lower right")
 
     cats = [
         c for c in ("FOODS", "HOUSEHOLD", "HOBBIES") if c in set(meta_joined["cat_id"].to_list())
@@ -1099,20 +1158,21 @@ def _plot_04_price_prerelease_lifecycle(
         ax2.text(
             p95 + 0.25,
             idx_c,
-            f"Med ${med:.2f} (P95 ${p95:.2f})",
+            f"Trung vị ${med:.2f} (P95: ${p95:.2f})",
             va="center",
             ha="left",
-            fontsize=8,
+            fontsize=7.8,
             fontweight="bold",
             color="#222222",
+            parse_math=False,
         )
 
-    ax2.set_xlim(0, max_whisker * 1.42)
-    ax2.set_xlabel("SKU Median Sell Price (USD, Whiskers = P5–P95)", fontsize=9.5)
+    ax2.set_xlim(0, max_whisker * 1.60)
+    ax2.set_xlabel("Giá bán trung vị của SKU (USD, râu = P5–P95)", fontsize=9.2)
     ax2.set_title(
-        "B. Sell Price Distribution Across Categories\n"
-        "(Causal Expanding & 4w/52w Momentum Features)",
-        fontsize=9.5,
+        "B. Phân phối giá bán giữa các ngành hàng\n"
+        "(Cơ sở đặc trưng giá mở rộng nhân quả & động lượng 4w/52w)",
+        fontsize=9.2,
         fontweight="bold",
     )
     ax2.grid(axis="x", linestyle="--", alpha=0.35)
@@ -1132,7 +1192,7 @@ def run_eda_plots(
     train_end_d: int = 1913,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Run UNV-03 SBC audit and generate all 4 300-DPI EDA figures (<950 KB each)."""
+    """Chạy kiểm toán SBC UNV-03 và sinh đủ 4 biểu đồ EDA ở độ phân giải 300 DPI (<950 KB mỗi tệp)."""
     t_start = time.perf_counter()
     timings_sec: dict[str, float] = {}
     monitor = MemoryMonitor().start()
@@ -1260,31 +1320,63 @@ def run_eda_plots(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Khởi tạo bộ phân tích tham số dòng lệnh cho mô-đun EDA của M5."""
     parser = argparse.ArgumentParser(
         prog="m5_forecasting.eda_plots",
-        description="Run UNV-03 SBC audit and generate 4 300-DPI M5 EDA figures.",
+        description="Chạy kiểm toán SBC UNV-03 và sinh 4 biểu đồ EDA M5 ở độ phân giải 300 DPI.",
     )
-    parser.add_argument("--data-raw-dir", type=Path, default=None)
-    parser.add_argument("--output-dir", type=Path, default=None)
-    parser.add_argument("--figures-dir", type=Path, default=None)
+    parser.add_argument(
+        "--data-raw-dir",
+        type=Path,
+        default=None,
+        help="Thư mục chứa các tệp CSV thô của M5.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Thư mục gốc lưu kết quả đầu ra (metrics và figures).",
+    )
+    parser.add_argument(
+        "--figures-dir",
+        type=Path,
+        default=None,
+        help="Thư mục lưu riêng 4 tệp biểu đồ PNG.",
+    )
     parser.add_argument(
         "--sbc-audit",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Compute UNV-03 SBC & Pareto audit and write outputs/metrics/sbc_audit.json.",
+        help="Tính toán kiểm toán SBC & Pareto UNV-03 và ghi tệp outputs/metrics/sbc_audit.json.",
     )
     parser.add_argument(
         "--synthetic",
         action="store_true",
-        help="Run against isolated synthetic M5 data without touching repo data directories.",
+        help="Chạy trên dữ liệu M5 tổng hợp cô lập mà không chạm vào thư mục dữ liệu thật.",
     )
-    parser.add_argument("--work-dir", type=Path, default=None)
-    parser.add_argument("--train-end-d", type=int, default=1913)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help="Thư mục làm việc cô lập khi chạy chế độ tổng hợp hoặc tùy biến.",
+    )
+    parser.add_argument(
+        "--train-end-d",
+        type=int,
+        default=1913,
+        help="Chỉ số ngày kết thúc tập huấn luyện (mặc định: 1913).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Hạt giống ngẫu nhiên cho lấy mẫu phân tầng và dữ liệu tổng hợp (mặc định: 42).",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Điểm vào CLI cho quy trình kiểm toán SBC và sinh biểu đồ EDA."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     result = run_eda_plots(

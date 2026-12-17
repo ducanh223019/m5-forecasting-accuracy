@@ -1,4 +1,4 @@
-"""Hierarchical M5 WRMSSE metrics, asset persistence, CV baseline suite, and LightGBM 4.x feval."""
+"""Các chỉ số WRMSSE phân cấp cho M5, lưu trữ tài nguyên đánh giá, bộ đánh giá CV baseline và hàm feval LightGBM 4.x."""
 
 from __future__ import annotations
 
@@ -73,12 +73,12 @@ def _extract_meta_columns(
     if isinstance(meta_df, pl.DataFrame):
         missing = [col for col in columns if col not in meta_df.columns]
         if missing:
-            raise ValueError(f"meta_df missing required columns: {missing}")
+            raise ValueError(f"meta_df thiếu các cột bắt buộc: {missing}")
         return {col: meta_df[col].to_list() for col in columns}
 
     missing = [col for col in columns if col not in meta_df.columns]
     if missing:
-        raise ValueError(f"meta_df missing required columns: {missing}")
+        raise ValueError(f"meta_df thiếu các cột bắt buộc: {missing}")
     return {col: meta_df[col].tolist() for col in columns}
 
 
@@ -120,11 +120,11 @@ def _append_group_level(
 def build_hierarchy_matrix(
     meta_df: pl.DataFrame | pd.DataFrame,
 ) -> tuple[csr_matrix, np.ndarray, list[str]]:
-    """Build the 12-level M5 CSR aggregation matrix S from bottom-level metadata."""
+    """Xây dựng ma trận tổng hợp phân cấp M5 12 cấp dạng CSR (S) từ metadata cấp đáy."""
     cols = _extract_meta_columns(meta_df, _REQUIRED_META_COLS)
     n_bottom = len(cols["id"])
     if n_bottom == 0:
-        raise ValueError("meta_df must contain at least one row")
+        raise ValueError("meta_df phải chứa ít nhất một dòng")
 
     item_ids = [str(v) for v in cols["item_id"]]
     dept_ids = [str(v) for v in cols["dept_id"]]
@@ -139,14 +139,14 @@ def build_hierarchy_matrix(
     series_ids: list[str] = []
     row_offset = 0
 
-    # L1: Total
+    # L1: Tổng toàn hệ thống
     row_parts.append(np.zeros(n_bottom, dtype=np.int64))
     col_parts.append(np.arange(n_bottom, dtype=np.int64))
     level_parts.append(np.array([1], dtype=np.int8))
     series_ids.append("L1:all")
     row_offset += 1
 
-    # L2..L11
+    # Các cấp trung gian L2..L11
     level_specs: list[tuple[int, str, Sequence[Any]]] = [
         (2, "L2", state_ids),
         (3, "L3", store_ids),
@@ -172,7 +172,7 @@ def build_hierarchy_matrix(
             series_ids=series_ids,
         )
 
-    # L12: Bottom-level identity preserving exact row order of meta_df
+    # L12: Ma trận đơn vị cấp đáy giữ nguyên chính xác thứ tự dòng của meta_df
     row_parts.append(np.arange(n_bottom, dtype=np.int64) + row_offset)
     col_parts.append(np.arange(n_bottom, dtype=np.int64))
     level_parts.append(np.full(n_bottom, 12, dtype=np.int8))
@@ -190,11 +190,11 @@ def build_hierarchy_matrix(
 def _build_store_hierarchy_matrix(
     meta_df: pl.DataFrame | pd.DataFrame,
 ) -> tuple[csr_matrix, np.ndarray, list[str]]:
-    """Build the 4-level store CSR aggregation matrix (L3, L8, L9, L12)."""
+    """Xây dựng ma trận tổng hợp phân cấp 4 cấp theo cửa hàng dạng CSR (L3, L8, L9, L12)."""
     cols = _extract_meta_columns(meta_df, _REQUIRED_META_COLS)
     n_bottom = len(cols["id"])
     if n_bottom == 0:
-        raise ValueError("store_meta_df must contain at least one row")
+        raise ValueError("store_meta_df phải chứa ít nhất một dòng")
 
     dept_ids = [str(v) for v in cols["dept_id"]]
     cat_ids = [str(v) for v in cols["cat_id"]]
@@ -244,27 +244,29 @@ def compute_scales_and_weights(
     y_train: np.ndarray,
     prices_weight_window: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Compute WRMSSE scales (post-aggregation leading-zero trim) and dollar weights."""
+    """Tính hệ số chuẩn hóa WRMSSE (cắt số 0 mở đầu sau khi tổng hợp) và trọng số doanh thu USD."""
     y_arr = np.asarray(y_train, dtype=np.float64)
     prices_arr = np.asarray(prices_weight_window, dtype=np.float64)
     level_arr = np.asarray(level_ids, dtype=np.int8)
 
     if y_arr.ndim != 2:
-        raise ValueError(f"y_train must be 2D (N_bottom, T_train), got shape {y_arr.shape}")
+        raise ValueError(
+            f"y_train phải là mảng 2D (N_bottom, T_train), nhận được kích thước {y_arr.shape}"
+        )
     if prices_arr.ndim != 2 or prices_arr.shape[0] != y_arr.shape[0]:
         raise ValueError(
-            "prices_weight_window must be 2D matching N_bottom of y_train: "
-            f"got {prices_arr.shape} vs y_train {y_arr.shape}"
+            "prices_weight_window phải là mảng 2D khớp số dòng N_bottom của y_train: "
+            f"nhận được {prices_arr.shape} so với y_train {y_arr.shape}"
         )
     if S.shape != (level_arr.size, y_arr.shape[0]):
         raise ValueError(
-            f"Shape mismatch: S={S.shape}, level_ids={level_arr.shape}, y_train={y_arr.shape}"
+            f"Kích thước không khớp: S={S.shape}, level_ids={level_arr.shape}, y_train={y_arr.shape}"
         )
 
     n_total, t_train = S.shape[0], y_arr.shape[1]
     prices_clean = np.where(np.isfinite(prices_arr), prices_arr, 0.0)
 
-    # Aggregate before leading-zero trim
+    # Tổng hợp theo cây phân cấp trước khi cắt các số 0 mở đầu
     y_all = np.asarray(S @ y_arr, dtype=np.float64)
     scales = np.zeros(n_total, dtype=np.float64)
     if t_train >= 2:
@@ -280,7 +282,7 @@ def compute_scales_and_weights(
                 diffs = np.diff(y_all[group_idx, int(start_t) :], axis=1)
                 scales[group_idx] = np.mean(diffs * diffs, axis=1)
 
-    # Dollar-sales weights over trailing weight window
+    # Trọng số theo doanh thu USD trên cửa sổ tính trọng số gần nhất
     w_len = prices_clean.shape[1]
     if t_train >= w_len:
         y_w = y_arr[:, -w_len:]
@@ -304,7 +306,7 @@ def compute_scales_and_weights(
     else:
         weights = per_level_weight * (v_all / v_total)
 
-    # IEEE-754 0 * inf = NaN guard & per-level weight re-normalization
+    # Chống lỗi IEEE-754 0 * inf = NaN và chuẩn hóa lại trọng số theo từng cấp
     n_edge = int(np.sum((scales == 0.0) & (weights > 0.0)))
     if n_edge > 0:
         for lvl in unique_levels:
@@ -320,11 +322,11 @@ def compute_scales_and_weights(
 
 
 def compute_secondary_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
-    """Compute bottom-level RMSE, WAPE, and Bias%."""
+    """Tính các chỉ số phụ cấp đáy gồm RMSE, WAPE và Bias%."""
     y_t = np.asarray(y_true, dtype=np.float64)
     y_p = np.asarray(y_pred, dtype=np.float64)
     if y_t.shape != y_p.shape:
-        raise ValueError(f"Shape mismatch: y_true={y_t.shape}, y_pred={y_p.shape}")
+        raise ValueError(f"Kích thước không khớp: y_true={y_t.shape}, y_pred={y_p.shape}")
 
     err = y_p - y_t
     rmse = float(np.sqrt(np.mean(err * err)))
@@ -344,7 +346,7 @@ def save_wrmsse_assets(
     n_edge: int,
     series_ids: list[str] | None = None,
 ) -> Path:
-    """Persist precomputed WRMSSE hierarchy matrix, scales, and weights to .npz."""
+    """Lưu trữ ma trận phân cấp WRMSSE, hệ số chuẩn hóa và trọng số đã tính sẵn ra tệp .npz."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     S_csr = S.tocsr()
@@ -365,7 +367,7 @@ def save_wrmsse_assets(
 
 
 def load_wrmsse_assets(path: Path) -> dict[str, Any]:
-    """Load persisted WRMSSE assets from .npz without pickle."""
+    """Nạp các tài nguyên WRMSSE đã lưu từ tệp .npz mà không dùng pickle."""
     in_path = Path(path)
     with np.load(in_path, allow_pickle=False) as data:
         shape = tuple(int(v) for v in data["S_shape"])
@@ -390,7 +392,7 @@ def load_wrmsse_assets(path: Path) -> dict[str, Any]:
 
 
 class WRMSSEEvaluator:
-    """Evaluator for 12-level (or custom hierarchy) M5 WRMSSE."""
+    """Bộ đánh giá WRMSSE 12 cấp (hoặc phân cấp tùy chỉnh) cho M5."""
 
     def __init__(
         self,
@@ -459,10 +461,10 @@ class WRMSSEEvaluator:
         y_t = np.asarray(y_true, dtype=np.float64)
         y_p = np.asarray(y_pred, dtype=np.float64)
         if y_t.shape != y_p.shape:
-            raise ValueError(f"Shape mismatch: y_true={y_t.shape}, y_pred={y_p.shape}")
+            raise ValueError(f"Kích thước không khớp: y_true={y_t.shape}, y_pred={y_p.shape}")
         if y_t.ndim != 2 or y_t.shape[0] != self.S.shape[1]:
             raise ValueError(
-                f"Expected 2D array with {self.S.shape[1]} bottom series, got {y_t.shape}"
+                f"Kỳ vọng mảng 2D với {self.S.shape[1]} chuỗi cấp đáy, nhận được {y_t.shape}"
             )
         e_all = np.asarray(self.S @ (y_t - y_p), dtype=np.float64)
         mse_all = np.mean(e_all * e_all, axis=1)
@@ -522,9 +524,9 @@ def make_store_wrmsse_feval(
     store_item_codes: Sequence[int] | np.ndarray | None = None,
     val_item_codes: Sequence[int] | np.ndarray | None = None,
 ) -> Callable[[np.ndarray, Any], tuple[str, float, bool]]:
-    """Build a 4-level (L3+L8+L9+L12) store WRMSSE feval compatible with LightGBM 4.x."""
+    """Tạo hàm đánh giá feval WRMSSE 4 cấp theo cửa hàng (L3+L8+L9+L12) tương thích với LightGBM 4.x."""
     if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
+        raise ValueError(f"horizon phải >= 1, nhận được {horizon}")
 
     S_store, level_ids_store, series_ids_store = _build_store_hierarchy_matrix(store_meta_df)
     scales, weights, n_edge = compute_scales_and_weights(
@@ -543,20 +545,20 @@ def make_store_wrmsse_feval(
     )
     n_items = S_store.shape[1]
 
-    # Build canonical key -> store row index mapping matching validation key type
+    # Xây dựng ánh xạ khóa chuẩn -> chỉ số dòng của cửa hàng khớp kiểu khóa tập validation
     if val_item_codes is not None:
         if store_item_codes is not None:
             store_keys: list[Any] = [int(v) for v in np.asarray(store_item_codes).tolist()]
             if len(store_keys) != n_items:
                 raise ValueError(
-                    f"store_item_codes length ({len(store_keys)}) != n_items ({n_items})"
+                    f"Độ dài store_item_codes ({len(store_keys)}) != n_items ({n_items})"
                 )
         elif _has_column(store_meta_df, "item_id_code"):
             meta_codes = _extract_meta_columns(store_meta_df, ("item_id_code",))["item_id_code"]
             store_keys = [int(v) for v in meta_codes]
         else:
             raise ValueError(
-                "store_item_codes or store_meta_df['item_id_code'] required with val_item_codes"
+                "Cần có store_item_codes hoặc store_meta_df['item_id_code'] khi dùng val_item_codes"
             )
     else:
         meta_items = _extract_meta_columns(store_meta_df, ("item_id",))["item_id"]
@@ -567,7 +569,7 @@ def make_store_wrmsse_feval(
     use_scatter = val_days is not None or eval_start_d is not None
     if use_scatter:
         if val_days is None or eval_start_d is None:
-            raise ValueError("Both val_days and eval_start_d must be provided together")
+            raise ValueError("Phải cung cấp đồng thời cả val_days và eval_start_d")
         val_days_arr = np.asarray(val_days, dtype=np.int64).ravel()
 
         if val_item_codes is not None:
@@ -576,18 +578,18 @@ def make_store_wrmsse_feval(
             val_keys = [str(v) for v in np.asarray(val_item_ids).tolist()]
         else:
             raise ValueError(
-                "val_item_codes or val_item_ids must be provided when val_days is specified"
+                "Phải cung cấp val_item_codes hoặc val_item_ids khi đã chỉ định val_days"
             )
 
         if len(val_keys) != val_days_arr.size:
             raise ValueError(
-                f"Validation key length ({len(val_keys)}) != val_days length ({val_days_arr.size})"
+                f"Độ dài khóa validation ({len(val_keys)}) != độ dài val_days ({val_days_arr.size})"
             )
 
         try:
             mapped_items = np.array([key_to_idx[k] for k in val_keys], dtype=np.int64)
         except KeyError as exc:
-            raise ValueError(f"Unknown validation item key {exc.args[0]!r}") from exc
+            raise ValueError(f"Khóa sản phẩm tập validation không tồn tại {exc.args[0]!r}") from exc
 
         day_offsets = val_days_arr - int(eval_start_d)
         valid_rows = (day_offsets >= 0) & (day_offsets < horizon)
@@ -606,13 +608,13 @@ def make_store_wrmsse_feval(
         if true_arr.ndim == 2:
             if true_arr.shape != (n_items, horizon):
                 raise ValueError(
-                    f"y_val_true shape {true_arr.shape} != expected ({n_items}, {horizon})"
+                    f"Kích thước y_val_true {true_arr.shape} != kỳ vọng ({n_items}, {horizon})"
                 )
             precomputed_true_mat = true_arr
         elif true_arr.ndim == 1 and use_scatter:
             if true_arr.size != n_expected_rows:
                 raise ValueError(
-                    f"1D y_val_true size ({true_arr.size}) != val_days size ({n_expected_rows})"
+                    f"Kích thước mảng 1D y_val_true ({true_arr.size}) != kích thước val_days ({n_expected_rows})"
                 )
             true_mat = np.zeros((n_items, horizon), dtype=np.float64)
             true_mat[scatter_item_idx, scatter_day_idx] = true_arr[valid_rows]
@@ -620,18 +622,18 @@ def make_store_wrmsse_feval(
         else:
             if true_arr.size != n_items * horizon:
                 raise ValueError(
-                    f"y_val_true size ({true_arr.size}) != expected ({n_items * horizon})"
+                    f"Kích thước y_val_true ({true_arr.size}) != kỳ vọng ({n_items * horizon})"
                 )
             precomputed_true_mat = true_arr.reshape(n_items, horizon)
 
     def _store_wrmsse_feval(preds: np.ndarray, dataset: Any) -> tuple[str, float, bool]:
-        # LightGBM 4.x with objective="tweedie" already passes response-space predictions.
+        # LightGBM 4.x với objective="tweedie" đã truyền sẵn dự báo ở không gian phản hồi (response-space).
         preds_arr = np.asarray(preds, dtype=np.float64).ravel()
 
         if use_scatter:
             if preds_arr.size != n_expected_rows:
                 raise ValueError(
-                    f"preds size ({preds_arr.size}) != validation row count ({n_expected_rows})"
+                    f"Kích thước preds ({preds_arr.size}) != số dòng tập validation ({n_expected_rows})"
                 )
             y_pred_mat = np.zeros((n_items, horizon), dtype=np.float64)
             y_pred_mat[scatter_item_idx, scatter_day_idx] = preds_arr[valid_rows]
@@ -640,7 +642,7 @@ def make_store_wrmsse_feval(
                 raw_true = np.asarray(dataset.get_label(), dtype=np.float64).ravel()
                 if raw_true.size != n_expected_rows:
                     raise ValueError(
-                        f"label size ({raw_true.size}) != validation row count ({n_expected_rows})"
+                        f"Kích thước label ({raw_true.size}) != số dòng tập validation ({n_expected_rows})"
                     )
                 y_true_mat = np.zeros((n_items, horizon), dtype=np.float64)
                 y_true_mat[scatter_item_idx, scatter_day_idx] = raw_true[valid_rows]
@@ -649,8 +651,8 @@ def make_store_wrmsse_feval(
         else:
             if preds_arr.size != n_items * horizon:
                 raise ValueError(
-                    f"preds size ({preds_arr.size}) != expected n_items*horizon ({n_items * horizon}); "
-                    "pass val_item_codes/val_item_ids, val_days, and eval_start_d for ragged validation"
+                    f"Kích thước preds ({preds_arr.size}) != n_items*horizon kỳ vọng ({n_items * horizon}); "
+                    "hãy truyền val_item_codes/val_item_ids, val_days và eval_start_d cho tập validation không đều"
                 )
             y_pred_mat = preds_arr.reshape(n_items, horizon)
 
@@ -658,7 +660,7 @@ def make_store_wrmsse_feval(
                 raw_true = np.asarray(dataset.get_label(), dtype=np.float64).ravel()
                 if raw_true.size != n_items * horizon:
                     raise ValueError(
-                        f"label size ({raw_true.size}) != expected ({n_items * horizon})"
+                        f"Kích thước label ({raw_true.size}) != kỳ vọng ({n_items * horizon})"
                     )
                 y_true_mat = raw_true.reshape(n_items, horizon)
             else:
@@ -712,11 +714,11 @@ def build_prices_weight_window(
     weight_start_d: int,
     weight_end_d: int,
 ) -> np.ndarray:
-    """Build (N_bottom, W) sell_price matrix aligned to meta_df row order over d_{start}..d_{end}."""
+    """Xây dựng ma trận giá bán sell_price kích thước (N_bottom, W) khớp thứ tự dòng của meta_df trên đoạn d_{start}..d_{end}."""
     start_d = int(weight_start_d)
     end_d = int(weight_end_d)
     if end_d < start_d:
-        raise ValueError(f"weight_end_d ({end_d}) must be >= weight_start_d ({start_d})")
+        raise ValueError(f"weight_end_d ({end_d}) phải >= weight_start_d ({start_d})")
 
     meta_pl = _as_polars_df(meta_df, "meta_df")
     cal_pl = _as_polars_df(calendar_df, "calendar_df")
@@ -724,13 +726,13 @@ def build_prices_weight_window(
 
     for req_col in ("store_id", "item_id"):
         if req_col not in meta_pl.columns:
-            raise ValueError(f"meta_df missing required column {req_col!r}")
+            raise ValueError(f"meta_df thiếu cột bắt buộc {req_col!r}")
     for req_col in ("d", "wm_yr_wk"):
         if req_col not in cal_pl.columns:
-            raise ValueError(f"calendar_df missing required column {req_col!r}")
+            raise ValueError(f"calendar_df thiếu cột bắt buộc {req_col!r}")
     for req_col in ("store_id", "item_id", "wm_yr_wk", "sell_price"):
         if req_col not in prices_pl.columns:
-            raise ValueError(f"sell_prices_df missing required column {req_col!r}")
+            raise ValueError(f"sell_prices_df thiếu cột bắt buộc {req_col!r}")
 
     n_items = int(meta_pl.height)
     window_len = end_d - start_d + 1
@@ -754,7 +756,7 @@ def build_prices_weight_window(
     )
     if cal_w.height != window_len:
         raise ValueError(
-            f"calendar_df has {cal_w.height} days in [{start_d}, {end_d}], expected {window_len}"
+            f"calendar_df chỉ có {cal_w.height} ngày trong [{start_d}, {end_d}], kỳ vọng {window_len}"
         )
 
     unique_wks = cal_w["wm_yr_wk"].unique().to_list()
@@ -801,9 +803,9 @@ def validate_prediction_frame(
     canonical_ids: Sequence[str] | pl.Series | np.ndarray,
     horizon: int = 28,
 ) -> np.ndarray:
-    """Verify prediction DataFrame shape, exact id order, F1..F{horizon} Float32, >= 0.0, 0 NaN/Inf."""
+    """Kiểm tra kích thước DataFrame dự báo, đúng thứ tự id, các cột F1..F{horizon} kiểu Float32, >= 0.0 và không có NaN/Inf."""
     if int(horizon) < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
+        raise ValueError(f"horizon phải >= 1, nhận được {horizon}")
 
     pred_pl = _as_polars_df(pred_df, "pred_df")
     if isinstance(canonical_ids, pl.Series):
@@ -817,17 +819,17 @@ def validate_prediction_frame(
     expected_cols = ["id", *f_cols]
     if list(pred_pl.columns) != expected_cols:
         raise ValueError(
-            f"Prediction frame columns mismatch: expected {expected_cols}, got {list(pred_pl.columns)}"
+            f"Danh sách cột của bảng dự báo không khớp: kỳ vọng {expected_cols}, nhận được {list(pred_pl.columns)}"
         )
 
     expected_rows = len(expected_ids)
     if pred_pl.height != expected_rows:
         raise ValueError(
-            f"Prediction frame row count mismatch: expected {expected_rows}, got {pred_pl.height}"
+            f"Số dòng của bảng dự báo không khớp: kỳ vọng {expected_rows}, nhận được {pred_pl.height}"
         )
 
     if pred_pl["id"].null_count() > 0:
-        raise ValueError("Prediction frame 'id' column contains null values")
+        raise ValueError("Cột 'id' của bảng dự báo chứa giá trị null")
 
     actual_ids = [str(v) for v in pred_pl["id"].to_list()]
     if actual_ids != expected_ids:
@@ -836,30 +838,30 @@ def validate_prediction_frame(
             0,
         )
         raise ValueError(
-            f"Prediction frame 'id' order mismatch at row {mismatch_idx}: "
-            f"got {actual_ids[mismatch_idx]!r}, expected {expected_ids[mismatch_idx]!r}"
+            f"Thứ tự (order) cột 'id' trong bảng dự báo không khớp tại dòng {mismatch_idx}: "
+            f"nhận được {actual_ids[mismatch_idx]!r}, kỳ vọng {expected_ids[mismatch_idx]!r}"
         )
 
     for col in f_cols:
         col_dtype = pred_pl.schema[col]
         if col_dtype != pl.Float32:
-            raise ValueError(f"Column {col!r} must have dtype Float32, got {col_dtype!r}")
+            raise ValueError(f"Cột {col!r} phải có kiểu dữ liệu Float32, nhận được {col_dtype!r}")
         if pred_pl[col].null_count() > 0:
-            raise ValueError(f"Column {col!r} contains {pred_pl[col].null_count()} null values")
+            raise ValueError(f"Cột {col!r} chứa {pred_pl[col].null_count()} giá trị null")
 
     arr = np.asarray(pred_pl.select(f_cols).to_numpy(), dtype=np.float32)
     if arr.shape != (expected_rows, int(horizon)):
         raise ValueError(
-            f"Prediction matrix shape {arr.shape} != expected ({expected_rows}, {int(horizon)})"
+            f"Kích thước ma trận dự báo {arr.shape} != kỳ vọng ({expected_rows}, {int(horizon)})"
         )
     if not np.all(np.isfinite(arr)):
         bad_count = int(np.sum(~np.isfinite(arr)))
-        raise ValueError(f"Prediction matrix contains {bad_count} NaN or Inf values")
+        raise ValueError(f"Ma trận dự báo chứa {bad_count} giá trị NaN hoặc Inf")
     if np.any(arr < 0.0):
         neg_count = int(np.sum(arr < 0.0))
         min_val = float(np.min(arr))
         raise ValueError(
-            f"Prediction matrix contains {neg_count} negative values (min={min_val:.6g})"
+            f"Ma trận dự báo chứa {neg_count} giá trị âm (negative) (min={min_val:.6g})"
         )
     return arr
 
@@ -886,8 +888,8 @@ def _resolve_splits_for_max_d(
     horizon = 28
     if cv_splits is None and max_d < 2 * horizon:
         raise ValueError(
-            f"Dataset max_d={max_d} is too short for {horizon}-day train + {horizon}-day eval "
-            f"(minimum required max_d={2 * horizon})."
+            f"Tập dữ liệu có max_d={max_d} quá ngắn cho {horizon} ngày huấn luyện + {horizon} ngày đánh giá "
+            f"(yêu cầu tối thiểu max_d={2 * horizon})."
         )
 
     if cv_splits is not None:
@@ -895,7 +897,7 @@ def _resolve_splits_for_max_d(
     elif max_d >= 1913:
         resolved_cv = get_cv_splits()
     elif max_d >= 3 * horizon:
-        # Synthetic dataset fallback preserving locked tail untouched
+        # Phương án dự phòng cho dữ liệu tổng hợp nhằm giữ nguyên vẹn phần đuôi locked_test
         lt_train_end = max_d - horizon
         resolved_cv = [
             make_custom_split(
@@ -915,7 +917,7 @@ def _resolve_splits_for_max_d(
             ),
         ]
     else:
-        # Minimal 2-window synthetic dataset (56 <= max_d < 84): no room for separate locked tail
+        # Tập dữ liệu tổng hợp tối thiểu 2 cửa sổ (56 <= max_d < 84): không đủ chỗ cho phần đuôi locked_test riêng
         cv_train_end = max_d - horizon
         resolved_cv = [
             make_custom_split("fold_1", train_end_d=cv_train_end, horizon=horizon),
@@ -971,7 +973,7 @@ def _load_bounded_raw_frames(
     if sales_df is not None:
         d_nums = [int(c[2:]) for c in sales_df.columns if c.startswith("d_") and c[2:].isdigit()]
         if not d_nums:
-            raise ValueError("sales_df contains no daily 'd_*' columns")
+            raise ValueError("sales_df không chứa cột theo ngày 'd_*' nào")
         max_d = max(d_nums)
         resolved_cv, resolved_lt = _resolve_splits_for_max_d(
             max_d=max_d,
@@ -983,7 +985,7 @@ def _load_bounded_raw_frames(
             max_allowed_d = max(max_allowed_d, int(resolved_lt.train_end_d))
             if resolved_lt.is_locked_test and max_allowed_d >= resolved_lt.eval_start_d:
                 raise ValueError(
-                    f"CV split leaks into locked_test window starting at d_{resolved_lt.eval_start_d}"
+                    f"Phân chia CV bị rò rỉ sang cửa sổ locked_test bắt đầu từ d_{resolved_lt.eval_start_d}"
                 )
         bounded_cols = [
             *list(_REQUIRED_META_COLS),
@@ -996,7 +998,7 @@ def _load_bounded_raw_frames(
     header_cols = pl.read_csv(sales_path, n_rows=0).columns
     d_nums = [int(c[2:]) for c in header_cols if c.startswith("d_") and c[2:].isdigit()]
     if not d_nums:
-        raise ValueError(f"No daily 'd_*' columns found in {sales_path}")
+        raise ValueError(f"Không tìm thấy cột theo ngày 'd_*' trong {sales_path}")
     max_d = max(d_nums)
     resolved_cv, resolved_lt = _resolve_splits_for_max_d(
         max_d=max_d,
@@ -1008,10 +1010,10 @@ def _load_bounded_raw_frames(
         max_allowed_d = max(max_allowed_d, int(resolved_lt.train_end_d))
         if resolved_lt.is_locked_test and max_allowed_d >= resolved_lt.eval_start_d:
             raise ValueError(
-                f"CV split leaks into locked_test window starting at d_{resolved_lt.eval_start_d}"
+                f"Phân chia CV bị rò rỉ sang cửa sổ locked_test bắt đầu từ d_{resolved_lt.eval_start_d}"
             )
 
-    # Strict anti-leakage scan: never project d_1914..1941 from disk
+    # Quét chống rò rỉ nghiêm ngặt: tuyệt đối không đọc cột d_1914..1941 từ đĩa
     bounded_cols = [
         *list(_REQUIRED_META_COLS),
         *[f"d_{d}" for d in range(1, max_allowed_d + 1)],
@@ -1030,7 +1032,7 @@ def audit_unv06_snaive_and_edges(
     locked_test_split: SplitSpec | None = None,
     output_path: Path | None = None,
 ) -> dict[str, Any]:
-    """UNV-06: Score sNaive 12-level WRMSSE across 3 CV folds and audit n_edge (including locked_test train-only)."""
+    """UNV-06: Chấm điểm WRMSSE 12 cấp của sNaive trên 3 fold CV và kiểm toán n_edge (bao gồm phần chỉ-huấn-luyện của locked_test)."""
     from m5_forecasting.baselines import predict_snaive
 
     t0 = time.perf_counter()
@@ -1051,7 +1053,7 @@ def audit_unv06_snaive_and_edges(
 
     for sp in resolved_cv:
         if sp.is_locked_test:
-            raise ValueError(f"CV split {sp.name!r} must not have is_locked_test=True")
+            raise ValueError(f"Phân chia CV {sp.name!r} không được có is_locked_test=True")
         horizon = sp.eval_end_d - sp.eval_start_d + 1
         train_cols = [f"d_{d}" for d in range(sp.train_start_d, sp.train_end_d + 1)]
         eval_cols = [f"d_{d}" for d in range(sp.eval_start_d, sp.eval_end_d + 1)]
@@ -1102,12 +1104,12 @@ def audit_unv06_snaive_and_edges(
 
     locked_test_audit: dict[str, Any] | None = None
     if resolved_lt is not None:
-        # Strict train-only scale & weight audit: ONLY d_1..train_end_d (d_1..1913) and d_1886..1913 weights
+        # Kiểm toán hệ số chuẩn hóa và trọng số chỉ trên phần huấn luyện: CHỈ dùng d_1..train_end_d (d_1..1913) và trọng số d_1886..1913
         lt_train_cols = [
             f"d_{d}" for d in range(resolved_lt.train_start_d, resolved_lt.train_end_d + 1)
         ]
         if any(int(col[2:]) >= resolved_lt.eval_start_d for col in lt_train_cols):
-            raise AssertionError("Forbidden locked_test evaluation columns selected")
+            raise AssertionError("Đã chọn nhầm các cột đánh giá bị cấm của locked_test")
         y_train_lt = sales_pl.select(lt_train_cols).to_numpy().astype(np.float64)
         prices_w_lt = build_prices_weight_window(
             meta_df=meta_df,
@@ -1165,7 +1167,7 @@ def append_experiments_ledger(
     ledger_path: Path,
     rows: Sequence[Mapping[str, Any]],
 ) -> Path:
-    """Upsert experiment rows by (exp_id, fold, scope) into experiments.csv preserving canonical header."""
+    """Cập nhật hoặc chèn (upsert) các dòng thí nghiệm theo khóa (exp_id, fold, scope) vào experiments.csv và giữ nguyên tiêu đề cột chuẩn."""
     out_path = Path(ledger_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1178,7 +1180,7 @@ def append_experiments_ledger(
                 and tuple(reader.fieldnames) != EXPERIMENTS_LEDGER_COLUMNS
             ):
                 raise ValueError(
-                    f"Existing {out_path} header {reader.fieldnames} != canonical {list(EXPERIMENTS_LEDGER_COLUMNS)}"
+                    f"Tiêu đề hiện có của {out_path} là {reader.fieldnames} != tiêu đề chuẩn {list(EXPERIMENTS_LEDGER_COLUMNS)}"
                 )
             for row in reader:
                 existing_rows.append(
@@ -1222,7 +1224,7 @@ def evaluate_baseline_cv_suite(
     require_saved_predictions: bool = False,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Score M0/M1 baselines across 3 CV folds on 12-level WRMSSE + UNV-06 n_edge audit."""
+    """Chấm điểm các mô hình baseline M0/M1 trên 3 fold CV theo WRMSSE 12 cấp kèm kiểm toán n_edge UNV-06."""
     from m5_forecasting.baselines import predict_from_horizontal_df
     from m5_forecasting.config import (
         get_memory_stats,
@@ -1256,7 +1258,7 @@ def evaluate_baseline_cv_suite(
 
     s_csr, level_ids, series_ids = build_hierarchy_matrix(meta_df)
 
-    # Precompute fold evaluators & ground-truth matrices once across all models
+    # Tính sẵn bộ đánh giá theo fold và ma trận giá trị thực một lần cho tất cả các mô hình
     fold_evaluators: dict[str, WRMSSEEvaluator] = {}
     fold_y_true: dict[str, np.ndarray] = {}
     fold_edge_by_level: dict[str, dict[str, int]] = {}
@@ -1264,7 +1266,7 @@ def evaluate_baseline_cv_suite(
 
     for sp in resolved_cv:
         if sp.is_locked_test:
-            raise ValueError(f"CV split {sp.name!r} must not have is_locked_test=True")
+            raise ValueError(f"Phân chia CV {sp.name!r} không được có is_locked_test=True")
         train_cols = [f"d_{d}" for d in range(sp.train_start_d, sp.train_end_d + 1)]
         eval_cols = [f"d_{d}" for d in range(sp.eval_start_d, sp.eval_end_d + 1)]
         y_train = sales_pl.select(train_cols).to_numpy().astype(np.float64)
@@ -1300,7 +1302,7 @@ def evaluate_baseline_cv_suite(
             f"d_{d}" for d in range(resolved_lt.train_start_d, resolved_lt.train_end_d + 1)
         ]
         if any(int(c[2:]) >= resolved_lt.eval_start_d for c in lt_train_cols):
-            raise AssertionError("Forbidden locked_test evaluation columns selected")
+            raise AssertionError("Đã chọn nhầm các cột đánh giá bị cấm của locked_test")
         y_train_lt = sales_pl.select(lt_train_cols).to_numpy().astype(np.float64)
         prices_w_lt = build_prices_weight_window(
             meta_df=meta_df,
@@ -1366,7 +1368,7 @@ def evaluate_baseline_cv_suite(
                     pred_source = f"computed_in_memory:{spec['baseline_key']}"
                 else:
                     raise FileNotFoundError(
-                        f"Required stitched prediction file missing for {exp_id!r} on {sp.name!r}: {candidate_pq}"
+                        f"Thiếu tệp dự báo đã ghép bắt buộc cho {exp_id!r} trên {sp.name!r}: {candidate_pq}"
                     )
 
             pred_arr_f32 = validate_prediction_frame(pred_frame, canonical_ids, horizon=horizon)
@@ -1518,17 +1520,17 @@ def evaluate_baseline_cv_suite(
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="m5_forecasting.metrics",
-        description="12-level M5 WRMSSE baseline CV evaluator and UNV-06 audit CLI.",
+        description="CLI đánh giá CV baseline theo WRMSSE 12 cấp cho M5 và kiểm toán UNV-06.",
     )
     parser.add_argument(
         "--audit-snaive-cv",
         action="store_true",
-        help="Run UNV-06 sNaive 3-fold CV & n_edge audit (including train-only locked_test).",
+        help="Chạy kiểm toán UNV-06 cho sNaive trên 3 fold CV và n_edge (bao gồm phần chỉ-huấn-luyện của locked_test).",
     )
     parser.add_argument(
         "--eval-baselines",
         action="store_true",
-        help="Evaluate M0a, M0b, M1a, M1b across all 3 CV folds and write summary JSON + experiments.csv.",
+        help="Đánh giá M0a, M0b, M1a, M1b trên cả 3 fold CV và xuất tệp JSON tổng hợp + experiments.csv.",
     )
     parser.add_argument("--data-raw-dir", type=Path, default=None)
     parser.add_argument("--predictions-dir", type=Path, default=None)

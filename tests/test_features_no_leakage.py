@@ -1,4 +1,4 @@
-"""Anti-leakage, ablation, causal price, fold-encoding, and locked-test guard tests."""
+"""Kiểm thử chống rò rỉ, loại bỏ nhóm đặc trưng, giá nhân quả, mã hóa theo fold và khóa tập test."""
 
 from __future__ import annotations
 
@@ -13,14 +13,14 @@ def _make_synthetic_store_base_df(
     n_days: int = 430,
     cutoff_d: int = 392,
 ) -> Any:
-    """Create a deterministic multi-item store base DataFrame for FE anti-leakage tests."""
+    """Tạo DataFrame gốc nhiều mặt hàng mang tính tất định cho kiểm thử chống rò rỉ FE."""
     pl = pytest.importorskip("polars")
 
     start_date = dt.date(2011, 1, 29)
     rows: list[dict[str, Any]] = []
-    # Item 0: full history, varying weekly price + mid-lifecycle null price
-    # Item 1: different dept/cat, constant price (tests price_expanding_std == 0.0)
-    # Item 2: late release at cutoff_d - 5, with event_name_2 on a specific day
+    # Mặt hàng 0: đủ lịch sử, giá biến thiên theo tuần + giá null giữa vòng đời
+    # Mặt hàng 1: khác dept/cat, giá cố định (kiểm thử price_expanding_std == 0.0)
+    # Mặt hàng 2: ra mắt muộn tại cutoff_d - 5, có event_name_2 vào một ngày cụ thể
     item_specs = [
         (0, 0, 0, 1),
         (1, 1, 1, 1),
@@ -98,7 +98,7 @@ def _make_synthetic_store_base_df(
 
 @pytest.mark.parametrize("horizon_shift", [7, 14, 21, 28])
 def test_future_sentinel_all_horizon_shifts(horizon_shift: int) -> None:
-    """Future sentinel: corrupting sales[d > cutoff_d] and sell_price[wk > wk(cutoff_d+28)] must not change any feature."""
+    """Chốt tương lai: làm nhiễu sales[d > cutoff_d] và sell_price[wk > wk(cutoff_d+28)] không được làm thay đổi bất kỳ đặc trưng nào."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     from m5_forecasting.features import build_store_features, validate_feature_frame
@@ -112,15 +112,15 @@ def test_future_sentinel_all_horizon_shifts(horizon_shift: int) -> None:
     )
     validate_feature_frame(df_clean, feature_cols, cat_cols)
 
-    # Verify lag invariants: min lag >= horizon_shift, lag_364 present, lag_365 forbidden.
+    # Xác minh bất biến độ trễ: lag nhỏ nhất >= horizon_shift, có lag_364, cấm lag_365.
     lag_nums = [int(c.split("_")[1]) for c in feature_cols if c.startswith("lag_")]
-    assert lag_nums, "Expected lag columns"
+    assert lag_nums, "Cần có các cột lag"
     assert min(lag_nums) >= horizon_shift
     assert 364 in lag_nums
     assert 365 not in lag_nums
     assert df_clean["d"].max() <= cutoff_d + 28
 
-    # Corrupt all future sales (d > cutoff_d) and post-horizon prices (wm_yr_wk > wk(cutoff_d + 28)).
+    # Làm nhiễu toàn bộ doanh số tương lai (d > cutoff_d) và giá sau chân trời (wm_yr_wk > wk(cutoff_d + 28)).
     corrupted_df = base_df.with_columns(
         pl.when(pl.col("d") > cutoff_d)
         .then(pl.lit(999999.0, dtype=pl.Float32))
@@ -143,10 +143,10 @@ def test_future_sentinel_all_horizon_shifts(horizon_shift: int) -> None:
         a = df_clean[col].to_numpy()
         b = df_corrupted[col].to_numpy()
         assert np.array_equal(a, b, equal_nan=True), (
-            f"Future leakage detected in {col!r} at horizon_shift={horizon_shift}"
+            f"Phát hiện rò rỉ tương lai ở {col!r} với horizon_shift={horizon_shift}"
         )
 
-    # For days > cutoff_d + horizon_shift, lag_{horizon_shift} must be null (sales > cutoff_d masked).
+    # Với ngày > cutoff_d + horizon_shift, lag_{horizon_shift} phải là null (sales > cutoff_d đã bị che).
     if horizon_shift < 28:
         after_mask = df_clean.filter(
             (pl.col("item_id_code") == 0) & (pl.col("d") == cutoff_d + horizon_shift + 1)
@@ -156,7 +156,7 @@ def test_future_sentinel_all_horizon_shifts(horizon_shift: int) -> None:
 
 
 def test_ablation_flags_toggling() -> None:
-    """Verify all 6 ablation_flags independently toggle their respective feature groups."""
+    """Xác minh cả 6 cờ ablation_flags bật/tắt độc lập đúng nhóm đặc trưng tương ứng."""
     pl = pytest.importorskip("polars")
     from m5_forecasting.features import (
         ENC_FEATURE_COLS,
@@ -182,7 +182,7 @@ def test_ablation_flags_toggling() -> None:
     assert df_full.schema["week_of_year"] == pl.Int8
     assert df_full.schema["has_event_2"] == pl.Int8
 
-    # Toggle each ablation flag off independently.
+    # Tắt độc lập từng cờ ablation.
     toggle_expectations = [
         ("use_lags", [c for c in full_cols if c.startswith("lag_")]),
         (
@@ -208,12 +208,12 @@ def test_ablation_flags_toggling() -> None:
         )
         validate_feature_frame(df_sub, sub_cols, sub_cats)
         for col in expected_dropped:
-            assert col not in sub_cols, f"{col!r} should be omitted when {flag_name}=False"
-        # All other columns remain present.
+            assert col not in sub_cols, f"{col!r} phải bị loại bỏ khi {flag_name}=False"
+        # Tất cả các cột khác vẫn phải giữ nguyên.
         expected_remaining = [c for c in full_cols if c not in set(expected_dropped)]
         assert sub_cols == expected_remaining
 
-    # Toggling all 6 flags False leaves only core calendar + ID features.
+    # Tắt cả 6 cờ chỉ giữ lại các đặc trưng lịch cốt lõi và định danh.
     all_false = {k: False for k, _ in toggle_expectations}
     df_core, core_cols, core_cats = build_store_features(
         base_df, cutoff_d=cutoff_d, horizon_shift=28, ablation_flags=all_false, feature_set="full"
@@ -229,7 +229,7 @@ def test_ablation_flags_toggling() -> None:
 
 
 def test_fold_bounded_encodings_analytical_and_invariance() -> None:
-    """Verify enc_* columns equal exact d <= cutoff_d stats and are invariant to future sales."""
+    """Xác minh các cột enc_* khớp chính xác thống kê d <= cutoff_d và bất biến trước doanh số tương lai."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     from m5_forecasting.features import ENC_FEATURE_COLS, build_store_features
@@ -247,7 +247,7 @@ def test_fold_bounded_encodings_analytical_and_invariance() -> None:
         assert df_f1[col].null_count() == 0
         assert np.all(np.isfinite(df_f1[col].to_numpy()))
 
-    # Compare against independent ground truth computed strictly on d <= cutoff_1.
+    # So sánh với giá trị chuẩn tính độc lập chỉ trên miền d <= cutoff_1.
     tr = base_df.filter(pl.col("d") <= cutoff_1)
     item0_sales = tr.filter(pl.col("item_id_code") == 0)["sales"].to_numpy().astype(np.float64)
     dept0_sales = tr.filter(pl.col("dept_id_code") == 0)["sales"].to_numpy().astype(np.float64)
@@ -278,8 +278,8 @@ def test_fold_bounded_encodings_analytical_and_invariance() -> None:
     eval_cat1 = df_f1.filter((pl.col("cat_id_code") == 1) & (pl.col("d") > cutoff_1))
     assert np.isclose(float(eval_cat1["enc_cat_mean"][0]), float(np.mean(cat1_sales)), atol=1e-5)
 
-    # Corrupting d > cutoff_1 sales massively must leave all enc_* identical for cutoff_1,
-    # while changing them when cutoff_d moves to cutoff_2 (proving fold-bounded behavior).
+    # Làm nhiễu mạnh doanh số d > cutoff_1 phải giữ toàn bộ enc_* không đổi tại cutoff_1,
+    # nhưng làm thay đổi chúng khi cutoff_d dịch sang cutoff_2 (chứng minh phạm vi giới hạn theo fold).
     boosted_df = base_df.with_columns(
         pl.when(pl.col("d") > cutoff_1)
         .then(pl.col("sales") + 500.0)
@@ -299,35 +299,35 @@ def test_fold_bounded_encodings_analytical_and_invariance() -> None:
     df_f2_boosted, _, _ = build_store_features(
         boosted_df, cutoff_d=cutoff_2, horizon_shift=28, feature_set="full"
     )
-    # At cutoff_2, d in (cutoff_1, cutoff_2] is now in-fold, so enc_item_mean must increase.
+    # Tại cutoff_2, miền d thuộc (cutoff_1, cutoff_2] đã vào trong fold nên enc_item_mean phải tăng.
     orig_m = float(df_f2_orig.filter(pl.col("item_id_code") == 0)["enc_item_mean"][0])
     boost_m = float(df_f2_boosted.filter(pl.col("item_id_code") == 0)["enc_item_mean"][0])
     assert boost_m > orig_m + 10.0
 
 
 def test_causal_price_expanding_std_and_momentum_finiteness_and_non_leakage() -> None:
-    """Verify causal price_expanding_std and price_momentum_4w/52w math, finiteness, and causality."""
+    """Xác minh công thức, tính hữu hạn và tính nhân quả của price_expanding_std và price_momentum_4w/52w."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     from m5_forecasting.features import PRICE_FEATURE_COLS, build_store_features
 
-    # Build 60 weekly steps (420 days) with an explicit price spike at week 56 (after week 55).
+    # Xây dựng 60 tuần (420 ngày) với một cú tăng giá đột biến tại tuần chỉ số 57 (sau tuần 55).
     n_weeks = 60
     n_days = n_weeks * 7
-    cutoff_d = 385  # end of week 55; eval covers weeks 56..59
+    cutoff_d = 385  # cuối tuần 55; đánh giá phủ các tuần 56..59
     start_date = dt.date(2011, 1, 29)
     weekly_prices_item0 = [2.0 + (0.5 if w % 3 == 0 else 0.0) for w in range(n_weeks)]
-    weekly_prices_item0[57] = 50.0  # future spike in week index 57
+    weekly_prices_item0[57] = 50.0  # cú sốc giá tương lai tại tuần chỉ số 57
 
     rows: list[dict[str, Any]] = []
     for item_code in (0, 1):
         for d in range(1, n_days + 1):
             w_idx = (d - 1) // 7
             cur_date = start_date + dt.timedelta(days=d - 1)
-            # Item 1 has constant price (tests clamping >=0 before sqrt -> exact 0.0 std).
+            # Mặt hàng 1 có giá không đổi (kiểm thử chặn >=0 trước căn bậc hai -> độ lệch chuẩn đúng bằng 0.0).
             price = weekly_prices_item0[w_idx] if item_code == 0 else 5.0
             if item_code == 0 and w_idx == 10:
-                price = float("nan")  # exercises NaN -> causal forward-fill
+                price = float("nan")  # kiểm thử điền xuôi nhân quả cho giá trị NaN
             rows.append(
                 {
                     "id": f"ITEM_{item_code}_CA_1_evaluation",
@@ -385,17 +385,17 @@ def test_causal_price_expanding_std_and_momentum_finiteness_and_non_leakage() ->
     for col in PRICE_FEATURE_COLS:
         arr = df_feat[col].to_numpy()
         assert df_feat.schema[col] == pl.Float32
-        assert np.all(np.isfinite(arr)), f"Non-finite value in {col!r}"
+        assert np.all(np.isfinite(arr)), f"Có giá trị không hữu hạn ở cột {col!r}"
 
-    # Constant-price item 1 must have exact 0.0 expanding_std and exact 1.0 momentum everywhere.
+    # Mặt hàng 1 giá cố định phải có expanding_std bằng đúng 0.0 và momentum bằng đúng 1.0 ở mọi nơi.
     item1 = df_feat.filter(pl.col("item_id_code") == 1)
     assert np.allclose(item1["price_expanding_std"].to_numpy(), 0.0, atol=1e-6)
     assert np.allclose(item1["price_momentum_4w"].to_numpy(), 1.0, atol=1e-6)
     assert np.allclose(item1["price_momentum_52w"].to_numpy(), 1.0, atol=1e-6)
 
-    # Causality check: week index 55 (before the week 57 spike of 50.0) must match strictly past weeks 0..55.
+    # Kiểm tra nhân quả: tuần chỉ số 55 (trước cú sốc 50.0 ở tuần 57) phải khớp đúng lịch sử các tuần 0..55.
     eff_prices = list(weekly_prices_item0)
-    eff_prices[10] = eff_prices[9]  # causal forward-fill at week 10
+    eff_prices[10] = eff_prices[9]  # điền xuôi nhân quả tại tuần 10
     p_hist_55 = np.array(eff_prices[:56], dtype=np.float64)
     expected_std_55 = float(np.std(p_hist_55, ddof=1))
     expected_mom4_55 = float(p_hist_55[-1] / np.mean(p_hist_55[-4:]))
@@ -413,13 +413,13 @@ def test_causal_price_expanding_std_and_momentum_finiteness_and_non_leakage() ->
         float(row_w55["price_momentum_52w"][0]), expected_mom52_55, rtol=1e-5, atol=1e-5
     )
 
-    # First week has count=1 -> price_expanding_std must be 0.0 (no NaN from ddof=1).
+    # Tuần đầu tiên có count=1 -> price_expanding_std phải bằng 0.0 (không NaN do ddof=1).
     row_w0 = df_feat.filter((pl.col("item_id_code") == 0) & (pl.col("wm_yr_wk") == 11101))
     assert float(row_w0["price_expanding_std"][0]) == 0.0
 
 
 def test_locked_test_no_early_stopping() -> None:
-    """Confirm train_lgbm.py rejects valid_sets/early_stopping when split.is_locked_test is True."""
+    """Xác nhận train_lgbm.py từ chối valid_sets/early_stopping khi split.is_locked_test là True."""
     np = pytest.importorskip("numpy")
     pl = pytest.importorskip("polars")
     pytest.importorskip("pyarrow")
@@ -442,7 +442,7 @@ def test_locked_test_no_early_stopping() -> None:
         base_df, cutoff_d=cutoff_d, horizon_shift=28, feature_set="full"
     )
 
-    # 1) Direct policy guard rejections.
+    # 1) Từ chối trực tiếp tại hàm kiểm tra chính sách.
     with pytest.raises(ValueError, match="use_early_stopping"):
         validate_locked_test_policy(
             locked_split, store_id="CA_1", use_early_stopping=True, num_boost_round=5
@@ -458,7 +458,7 @@ def test_locked_test_no_early_stopping() -> None:
     with pytest.raises(ValueError, match="num_boost_round|frozen_iterations"):
         validate_locked_test_policy(locked_split, store_id="CA_1")
 
-    # 2) Full train_store_lgbm rejections on locked_test.
+    # 2) Từ chối trên toàn luồng train_store_lgbm đối với locked_test.
     with pytest.raises(ValueError, match="use_early_stopping"):
         train_store_lgbm(
             store_id="CA_1",
@@ -490,8 +490,8 @@ def test_locked_test_no_early_stopping() -> None:
             num_boost_round=5,
         )
 
-    # 3) Allowed locked_test path: valid_sets=None, no early stopping, explicit frozen_iterations.
-    # Also corrupt locked_test eval sales to verify training NEVER reads locked_test labels.
+    # 3) Nhánh locked_test hợp lệ: valid_sets=None, không early stopping, truyền rõ frozen_iterations.
+    # Đồng thời làm nhiễu doanh số đánh giá locked_test để xác minh huấn luyện KHÔNG BAO GIỜ đọc nhãn locked_test.
     corrupted_eval_feat = feat_df.with_columns(
         pl.when(pl.col("d") > cutoff_d)
         .then(pl.lit(float("nan"), dtype=pl.Float32))

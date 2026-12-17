@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint and end-to-end Phase 1 smoke pipeline."""
+"""Điểm vào CLI thống nhất và pipeline smoke kiểm thử đầu-cuối cho Giai đoạn 1."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def _generate_synthetic_m5_data(
     seed: int = 42,
     n_days: int = 420,
 ) -> dict[str, Any]:
-    """Generate deterministic M5-schema CSVs in an isolated directory."""
+    """Sinh các tệp CSV theo đúng lược đồ M5 một cách tất định trong thư mục cô lập."""
     output_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
 
@@ -158,7 +158,7 @@ def _generate_synthetic_m5_data(
         )
         writer.writerows(cal_rows)
 
-    # Order categories non-lexicographically (HOBBIES -> HOUSEHOLD -> FOODS) like real M5
+    # Sắp xếp danh mục không theo thứ tự từ điển (HOBBIES -> HOUSEHOLD -> FOODS) giống dữ liệu M5 thật
     catalog = [
         ("HOBBIES_1_001", "HOBBIES_1", "HOBBIES"),
         ("HOBBIES_1_002", "HOBBIES_1", "HOBBIES"),
@@ -182,7 +182,7 @@ def _generate_synthetic_m5_data(
     for store_id in stores:
         state_id = store_id.split("_")[0]
         for idx, (item_id, dept_id, cat_id) in enumerate(catalog):
-            # Give the last item a slightly later release week to exercise pre-release trimming
+            # Đặt tuần mở bán muộn hơn cho sản phẩm cuối để kiểm thử cắt bỏ giai đoạn trước mở bán
             release_wk = unique_wks[2] if idx == len(catalog) - 1 else unique_wks[0]
             base_rate = 1.5 + 0.4 * (idx % 5)
             weekly_pattern = 1.0 + 0.25 * np.sin(2.0 * np.pi * np.arange(n_days) / 7.0)
@@ -236,7 +236,7 @@ def run_smoke(
     seed: int = 42,
     num_boost_round: int = 20,
 ) -> dict[str, Any]:
-    """Execute end-to-end Phase 1 smoke verification across ETL, FE, CV, baselines, and LGBM."""
+    """Thực thi kiểm thử smoke đầu-cuối Giai đoạn 1 xuyên suốt ETL, FE, CV, các mô hình baseline và LightGBM."""
     t_start = time.perf_counter()
     timings_sec: dict[str, float] = {}
 
@@ -270,12 +270,10 @@ def run_smoke(
             Path(output_dir) if output_dir is not None else (isolated_root / "outputs")
         )
         if effective_data_raw.resolve() == (repo_root / "data_raw").resolve():
-            raise RuntimeError(
-                "Refusing to write synthetic data into repository data_raw directory"
-            )
+            raise RuntimeError("Từ chối ghi dữ liệu tổng hợp vào thư mục data_raw của kho mã nguồn")
         if effective_data_processed.resolve() == (repo_root / "data_processed").resolve():
             raise RuntimeError(
-                "Refusing to write synthetic processed data into repository data_processed directory"
+                "Từ chối ghi dữ liệu tổng hợp đã xử lý vào thư mục data_processed của kho mã nguồn"
             )
     else:
         effective_data_raw = candidate_raw_dir
@@ -298,7 +296,7 @@ def run_smoke(
         )
         timings_sec["synthetic_gen"] = round(time.perf_counter() - t0, 4)
 
-    # 1. Day 1 probe checks
+    # 1. Kiểm tra thăm dò dữ liệu ngày đầu (Day 1 probe)
     t0 = time.perf_counter()
     check_raw_files(effective_data_raw, strict_full_m5=not use_synthetic)
     check_calendar(effective_data_raw / "calendar.csv")
@@ -306,7 +304,7 @@ def run_smoke(
     timings_sec["day1_probe"] = round(time.perf_counter() - t0, 4)
     monitor.snapshot("after_day1_probe")
 
-    # 2. Polars .unpivot() ETL -> base_by_store/*.parquet
+    # 2. ETL dùng Polars .unpivot() -> base_by_store/*.parquet
     t0 = time.perf_counter()
     prep_summary = prepare_base_by_store(
         data_raw_dir=effective_data_raw,
@@ -324,7 +322,7 @@ def run_smoke(
     category_maps = load_category_maps(Path(prep_summary["category_maps_path"]))
     item_to_code: dict[str, int] = {str(k): int(v) for k, v in category_maps["item_id"].items()}
 
-    # 3. Determine temporal split
+    # 3. Xác định phân chia theo thời gian (temporal split)
     sales_store_df = (
         pl.scan_csv(effective_data_raw / "sales_train_evaluation.csv")
         .filter(pl.col("store_id").is_in(store_list))
@@ -349,7 +347,7 @@ def run_smoke(
             label="Smoke-Custom",
         )
 
-    # 4. Build horizontal evaluation matrices & run baselines
+    # 4. Xây dựng ma trận đánh giá dạng ngang và chạy các mô hình baseline
     t0 = time.perf_counter()
     meta_cols = ["id", "item_id", "dept_id", "cat_id", "store_id", "state_id"]
     meta_df = sales_store_df.select(meta_cols)
@@ -380,7 +378,7 @@ def run_smoke(
     timings_sec["baselines"] = round(time.perf_counter() - t0, 4)
     monitor.snapshot("after_baselines")
 
-    # 5. Per-store FE + LightGBM 4.x PA 3 smoke training with 4-level feval
+    # 5. Trích xuất đặc trưng theo từng cửa hàng + huấn luyện smoke LightGBM 4.x PA 3 với feval 4 cấp
     t0 = time.perf_counter()
     lgbm_params = dict(lgbm_cfg["shared_invariants"])
     lgbm_params["learning_rate"] = float(lgbm_cfg["cv_sweep_tier"]["learning_rate"])
@@ -402,7 +400,7 @@ def run_smoke(
             feature_set="full",
         )
         if "lag_365" in feature_cols:
-            raise AssertionError("Forbidden feature lag_365 found in feature_cols")
+            raise AssertionError("Phát hiện đặc trưng bị cấm lag_365 trong feature_cols")
 
         train_df = feat_df.filter(pl.col("d") <= split.train_end_d)
         val_df = feat_df.filter(
@@ -477,7 +475,7 @@ def run_smoke(
         _, store_score, _ = feval(val_preds, dval)
         store_wrmsse[store_id] = float(store_score)
 
-        # Scatter predictions into global bottom matrix aligned with meta_df
+        # Phân tán dự báo vào ma trận cấp đáy toàn cục khớp đúng thứ tự meta_df
         code_to_global_idx = {
             int(code): int(global_idx)
             for code, global_idx in zip(store_item_codes, store_indices, strict=True)
@@ -531,17 +529,17 @@ def _add_smoke_arguments(parser: argparse.ArgumentParser) -> None:
         "--stores",
         nargs="+",
         default=["CA_1"],
-        help="Store IDs (space or comma-separated), e.g. --stores CA_1",
+        help="Danh sách mã cửa hàng (cách nhau bằng dấu cách hoặc dấu phẩy), ví dụ: --stores CA_1",
     )
     parser.add_argument(
         "--synthetic",
         action="store_true",
-        help="Generate isolated synthetic M5 data in outputs/smoke_synthetic (or --work-dir).",
+        help="Sinh dữ liệu M5 tổng hợp cô lập trong outputs/smoke_synthetic (hoặc --work-dir).",
     )
     parser.add_argument(
         "--isolate-stores",
         action="store_true",
-        help="Spawn an isolated subprocess per store during LightGBM PA 3 stages.",
+        help="Khởi chạy tiến trình con cô lập cho từng cửa hàng trong các giai đoạn LightGBM PA 3.",
     )
     parser.add_argument("--data-raw-dir", type=Path, default=None)
     parser.add_argument("--work-dir", type=Path, default=None)
@@ -567,20 +565,20 @@ _CLI_STAGES: tuple[str, ...] = (
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="m5_forecasting",
-        description="M5 Forecasting (PA 3 Store-Partitioned Pipeline) CLI",
+        description="CLI Dự báo M5 (Pipeline phân vùng theo cửa hàng PA 3)",
     )
     parser.add_argument(
         "--stage",
         choices=list(_CLI_STAGES),
         default=None,
-        help="Optional pipeline stage (probe|prep|eda|smoke|baselines|dryrun|cv|test|m4|eval)",
+        help="Giai đoạn pipeline tùy chọn (probe|prep|eda|smoke|baselines|dryrun|cv|test|m4|eval)",
     )
     _add_smoke_arguments(parser)
 
     subparsers = parser.add_subparsers(dest="command")
     smoke_parser = subparsers.add_parser(
         "smoke",
-        help="Run Phase 1 end-to-end smoke check.",
+        help="Chạy kiểm thử smoke đầu-cuối cho Giai đoạn 1.",
     )
     _add_smoke_arguments(smoke_parser)
     return parser

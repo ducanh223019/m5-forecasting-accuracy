@@ -1,4 +1,4 @@
-"""M5 Forecasting – Accuracy (PA 3 Store-Partitioned Colab Pipeline)."""
+"""M5 Forecasting – Accuracy (Pipeline Colab PA 3 phân vùng theo cửa hàng)."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def __getattr__(name: str) -> Any:
         value = getattr(module, attr_name)
         globals()[name] = value
         return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    raise AttributeError(f"Module {__name__!r} không có thuộc tính {name!r}")
 
 
 def __dir__() -> list[str]:

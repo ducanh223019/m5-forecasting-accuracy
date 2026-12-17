@@ -1,4 +1,4 @@
-"""Unified multi-stage M5 pipeline CLI orchestrator (probe|prep|eda|smoke|baselines|dryrun|cv|test|m4|eval)."""
+"""Bộ điều phối CLI thống nhất cho pipeline M5 đa giai đoạn (probe|prep|eda|smoke|baselines|dryrun|cv|test|m4|eval)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def parse_stores_arg(
     stores: Sequence[str] | str | None,
     default_stores: Sequence[str],
 ) -> list[str]:
-    """Normalize space- or comma-separated store tokens, falling back to default_stores."""
+    """Chuẩn hóa danh sách mã cửa hàng cách nhau bằng dấu cách hoặc dấu phẩy, mặc định dùng default_stores."""
     if stores is None:
         return [str(s) for s in default_stores]
     raw_tokens = [stores] if isinstance(stores, str) else list(stores)
@@ -52,7 +52,7 @@ def parse_stores_arg(
 
 
 def _call_compatible(func: Callable[..., Any], **kwargs: Any) -> Any:
-    """Invoke a stage callable passing only keyword arguments accepted by its signature."""
+    """Gọi hàm thực thi giai đoạn và chỉ truyền các tham số từ khóa mà chữ ký hàm chấp nhận."""
     sig = inspect.signature(func)
     accepts_var_kw = any(
         param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
@@ -99,10 +99,12 @@ def _resolve_execution_dirs(
         eff_out = Path(output_dir) if output_dir is not None else (isolated_root / "outputs")
 
         if eff_raw.resolve() == (repo_root / "data_raw").resolve():
-            raise RuntimeError("Refusing to write synthetic raw data into repository data_raw/")
+            raise RuntimeError(
+                "Từ chối ghi dữ liệu thô tổng hợp vào thư mục data_raw/ của kho mã nguồn"
+            )
         if eff_proc.resolve() == (repo_root / "data_processed").resolve():
             raise RuntimeError(
-                "Refusing to write synthetic processed data into repository data_processed/"
+                "Từ chối ghi dữ liệu tổng hợp đã xử lý vào thư mục data_processed/ của kho mã nguồn"
             )
 
         if generate_if_synthetic and not all(
@@ -136,7 +138,7 @@ def _maybe_prepare_synthetic_stores(
     use_synthetic: bool,
     max_d: int,
 ) -> Path:
-    """Ensure store Parquet partitions exist in isolated processed dirs for synthetic/small-max_d runs."""
+    """Đảm bảo các phân vùng Parquet theo cửa hàng đã tồn tại trong thư mục xử lý cô lập cho lần chạy tổng hợp/max_d nhỏ."""
     from m5_forecasting.prep import get_store_parquet_path, prepare_base_by_store
 
     base_store_dir = eff_proc / "base_by_store"
@@ -162,7 +164,7 @@ def _resolve_lgbm_split(
     *,
     is_locked_test: bool = False,
 ) -> Any:
-    """Return a custom SplitSpec when max_d cannot satisfy hardcoded d_1913/d_1941 boundaries."""
+    """Trả về SplitSpec tùy chỉnh khi max_d không đáp ứng được các mốc cố định d_1913/d_1941."""
     from m5_forecasting.metrics import _resolve_splits_for_max_d
     from m5_forecasting.splits import HORIZON_DAYS, make_custom_split
 
@@ -217,10 +219,10 @@ def run_pipeline(
     exp_id: str | None = None,
     objective: str = "tweedie",
 ) -> dict[str, Any]:
-    """Execute a named pipeline stage with consistent Colab/local and synthetic isolation."""
+    """Thực thi một giai đoạn pipeline theo tên với cơ chế cô lập nhất quán giữa Colab/cục bộ và dữ liệu tổng hợp."""
     stage_key = str(stage).strip().lower()
     if stage_key not in STAGE_CHOICES:
-        raise ValueError(f"Unknown pipeline stage {stage!r}; expected one of {STAGE_CHOICES}")
+        raise ValueError(f"Giai đoạn pipeline không hợp lệ {stage!r}; phải thuộc {STAGE_CHOICES}")
 
     t_start = time.perf_counter()
     repo_root = get_repo_root()
@@ -313,7 +315,7 @@ def run_pipeline(
 
         eda_fn = getattr(eda_plots, "run_eda_plots", None)
         if eda_fn is None:
-            raise AttributeError("m5_forecasting.eda_plots must define run_eda_plots")
+            raise AttributeError("m5_forecasting.eda_plots phải định nghĩa hàm run_eda_plots")
 
         eda_res = _call_compatible(
             eda_fn,
@@ -430,7 +432,7 @@ def run_pipeline(
 
         pa3_fn = getattr(train_lgbm, "run_pa3_lgbm", None)
         if pa3_fn is None:
-            raise AttributeError("m5_forecasting.train_lgbm must define run_pa3_lgbm")
+            raise AttributeError("m5_forecasting.train_lgbm phải định nghĩa hàm run_pa3_lgbm")
 
         if stage_key == "dryrun":
             eff_split = split_name or ("fold_2" if max_d >= 1913 else "smoke_fold")
@@ -511,7 +513,7 @@ def run_pipeline(
                 "runtime_sec": round(time.perf_counter() - t_start, 4),
             }
 
-        # stage_key == "test": Locked Test guard enforcing valid_sets=None & frozen iterations
+        # stage_key == "test": Chốt bảo vệ Locked Test bắt buộc valid_sets=None và số vòng lặp đã đóng băng (frozen_iterations)
         frozen_rel = lgbm_cfg.get("locked_test_policy", {}).get(
             "frozen_iterations_path",
             "outputs/metrics/frozen_test_iterations.json",
@@ -537,8 +539,8 @@ def run_pipeline(
                 }
         if frozen_iters is None and num_boost_round is None:
             raise FileNotFoundError(
-                f"Locked Test stage requires frozen iterations file at {frozen_path} "
-                "or explicit --num-boost-round (early stopping on locked_test is forbidden)."
+                f"Giai đoạn Locked Test yêu cầu tệp frozen_iterations tại {frozen_path} "
+                "hoặc tham số tường minh --num-boost-round (cấm early stopping trên locked_test)."
             )
 
         custom_test_sp = _resolve_lgbm_split("locked_test", max_d, is_locked_test=True)
@@ -586,7 +588,7 @@ def run_pipeline(
         except ModuleNotFoundError as exc:
             if not use_synthetic:
                 raise NotImplementedError(
-                    "Stage 'm4' (train_m4_upgrade) is gated on Phase 3 / Gate 2 GO decision."
+                    "Giai đoạn 'm4' (train_m4_upgrade) chỉ được mở sau quyết định GO ở Giai đoạn 3 / Gate 2."
                 ) from exc
 
         if m4_mod is not None:
@@ -642,7 +644,7 @@ def run_pipeline(
                     "result": m4_res,
                 }
 
-        # Synthetic Direct-4-Week feature readiness check across horizon_shift in {7, 14, 21, 28}
+        # Kiểm tra độ sẵn sàng đặc trưng Direct-4-Week trên dữ liệu tổng hợp với horizon_shift thuộc {7, 14, 21, 28}
         import polars as pl
 
         from m5_forecasting.features import build_store_features
@@ -676,7 +678,7 @@ def run_pipeline(
             "runtime_sec": round(time.perf_counter() - t_start, 4),
         }
 
-    # stage_key == "eval"
+    # stage_key == "eval": Đánh giá tổng hợp các baseline CV và kiểm thử tồn kho
     import numpy as np
     import polars as pl
 
@@ -741,7 +743,7 @@ def run_pipeline(
         seed=seed,
     )
 
-    # Inventory smoke on M0a sNaive (Fold 2 using Fold 1 + Fold 3 OOF sigma)
+    # Kiểm thử smoke tồn kho trên M0a sNaive (Fold 2 dùng OOF sigma từ Fold 1 + Fold 3)
     split_by_name = {sp.name: sp for sp in cv_splits}
     f2_sp = split_by_name["fold_2"]
     oof_sps = [sp for name, sp in split_by_name.items() if name != "fold_2"]
@@ -806,32 +808,32 @@ def run_pipeline(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the multi-stage CLI argument parser for m5_forecasting.run_pipeline."""
+    """Xây dựng bộ phân tích tham số CLI đa giai đoạn cho m5_forecasting.run_pipeline."""
     parser = argparse.ArgumentParser(
         prog="m5_forecasting.run_pipeline",
-        description="Unified M5 Forecasting PA 3 Pipeline CLI",
+        description="CLI Pipeline Dự báo M5 PA 3 thống nhất",
     )
     parser.add_argument(
         "--stage",
         choices=list(STAGE_CHOICES),
         default="smoke",
-        help="Pipeline stage to execute.",
+        help="Giai đoạn pipeline cần thực thi.",
     )
     parser.add_argument(
         "--stores",
         nargs="+",
         default=None,
-        help="Target store IDs (space or comma-separated), e.g. --stores CA_1 TX_1",
+        help="Danh sách mã cửa hàng mục tiêu (cách nhau bằng dấu cách hoặc dấu phẩy), ví dụ: --stores CA_1 TX_1",
     )
     parser.add_argument(
         "--isolate-stores",
         action="store_true",
-        help="Spawn an isolated subprocess per store during LightGBM PA 3 runs.",
+        help="Khởi chạy tiến trình con cô lập cho từng cửa hàng trong các lần chạy LightGBM PA 3.",
     )
     parser.add_argument(
         "--synthetic",
         action="store_true",
-        help="Execute on deterministic synthetic M5 data in an isolated work directory.",
+        help="Chạy trên dữ liệu M5 tổng hợp tất định trong một thư mục làm việc cô lập.",
     )
     parser.add_argument("--data-raw-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=None)

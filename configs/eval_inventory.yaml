@@ -1,3 +1,7 @@
+# Cấu hình đánh giá WRMSSE, giải thích SHAP, phân loại SBC và mô phỏng tồn kho (TV3)
+# KHÔNG thay đổi tên khóa hoặc giá trị bất biến đã khóa bởi tests/test_smoke.py
+
+# Cấu hình thước đo WRMSSE 12 tầng và feval 4 tầng nội bộ theo cửa hàng
 wrmsse_levels: 12
 wrmsse_series_total: 42840
 store_feval_levels:
@@ -7,6 +11,7 @@ store_feval_levels:
   - "L12"
 store_feval_series: 3060
 
+# Cấu hình lấy mẫu và tính toán giá trị SHAP trong không gian log-link Tweedie
 shap:
   sample_size: 20000
   rows_per_store: 2000
@@ -14,10 +19,12 @@ shap:
   use_native_pred_contrib: true
   random_state: 42
 
+# Ngưỡng phân loại nhu cầu Syntetos-Boylan (SBC)
 sbc_thresholds:
   adi: 1.32
   cv2: 0.49
 
+# Tham số mô phỏng chính sách tồn kho 6 kịch bản (ADR-003)
 inventory_simulation:
   lead_times_days:
     - 3

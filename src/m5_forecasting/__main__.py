@@ -1,4 +1,4 @@
-"""Module entrypoint for `python -m m5_forecasting`."""
+"""Điểm vào (entrypoint) của module cho lệnh `python -m m5_forecasting`."""
 
 from __future__ import annotations
 

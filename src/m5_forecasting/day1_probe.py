@@ -1,4 +1,4 @@
-"""Day 1 Kaggle raw data verification probes (UNV-01, UNV-04, UNV-05, UNV-07)."""
+"""Các phép kiểm tra xác minh dữ liệu thô Kaggle Ngày 1 (UNV-01, UNV-04, UNV-05, UNV-07)."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def build_kaggle_download_command(
     output_dir: Path,
     competition: str = "m5-forecasting-accuracy",
 ) -> list[str]:
-    """Build the Kaggle CLI command to download competition data."""
+    """Tạo lệnh Kaggle CLI để tải dữ liệu cuộc thi."""
     return [
         "kaggle",
         "competitions",
@@ -80,7 +80,7 @@ def download_m5_data(
     force: bool = False,
     unzip: bool = True,
 ) -> Path:
-    """Download and optionally unzip M5 CSVs using the kaggle CLI."""
+    """Tải xuống và tùy chọn giải nén các tệp CSV M5 bằng kaggle CLI."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -94,7 +94,7 @@ def download_m5_data(
 
     if shutil.which("kaggle") is None:
         raise FileNotFoundError(
-            "The 'kaggle' CLI executable was not found in PATH. Install kaggle and configure credentials."
+            "Không tìm thấy tệp thực thi CLI 'kaggle' trong PATH. Hãy cài đặt kaggle và cấu hình thông tin xác thực."
         )
 
     cmd = build_kaggle_download_command(out_dir, competition=competition)
@@ -116,7 +116,7 @@ def _read_csv_header(csv_path: Path) -> list[str]:
         try:
             return next(reader)
         except StopIteration as exc:
-            raise ValueError(f"CSV file is empty: {csv_path}") from exc
+            raise ValueError(f"Tệp CSV rỗng: {csv_path}") from exc
 
 
 def _load_canonical_stores() -> list[str]:
@@ -132,7 +132,7 @@ def _load_canonical_stores() -> list[str]:
 
 
 def check_raw_files(data_raw_dir: Path, strict_full_m5: bool = True) -> dict[str, Any]:
-    """UNV-01: Validate required M5 raw CSV schemas, shapes, unique ids, and store coverage."""
+    """UNV-01: Kiểm tra lược đồ, kích thước, tính duy nhất của id và độ phủ cửa hàng cho các tệp CSV thô M5."""
     raw_dir = Path(data_raw_dir)
     sales_path = raw_dir / SALES_FILENAME
     calendar_path = raw_dir / CALENDAR_FILENAME
@@ -140,30 +140,32 @@ def check_raw_files(data_raw_dir: Path, strict_full_m5: bool = True) -> dict[str
 
     for path in (sales_path, calendar_path, prices_path):
         if not path.is_file():
-            raise FileNotFoundError(f"Required M5 raw file missing: {path}")
+            raise FileNotFoundError(f"Thiếu tệp dữ liệu thô M5 bắt buộc: {path}")
 
     sales_header = _read_csv_header(sales_path)
     if sales_header[:6] != SALES_ID_COLUMNS:
         raise ValueError(
-            f"{SALES_FILENAME} prefix columns mismatch: expected {SALES_ID_COLUMNS}, got {sales_header[:6]}"
+            f"Các cột tiền tố của {SALES_FILENAME} không khớp: kỳ vọng {SALES_ID_COLUMNS}, nhận được {sales_header[:6]}"
         )
     d_cols = sales_header[6:]
     if not d_cols:
-        raise ValueError(f"{SALES_FILENAME} has no daily 'd_*' columns")
+        raise ValueError(f"{SALES_FILENAME} không có cột ngày 'd_*' nào")
     expected_d_cols = [f"d_{i}" for i in range(1, len(d_cols) + 1)]
     if d_cols != expected_d_cols:
-        raise ValueError(f"{SALES_FILENAME} daily columns must be contiguous d_1..d_{len(d_cols)}")
+        raise ValueError(
+            f"Các cột ngày trong {SALES_FILENAME} phải liên tục từ d_1..d_{len(d_cols)}"
+        )
 
     calendar_header = _read_csv_header(calendar_path)
     if calendar_header != CALENDAR_COLUMNS:
         raise ValueError(
-            f"{CALENDAR_FILENAME} columns mismatch: expected {CALENDAR_COLUMNS}, got {calendar_header}"
+            f"Các cột của {CALENDAR_FILENAME} không khớp: kỳ vọng {CALENDAR_COLUMNS}, nhận được {calendar_header}"
         )
 
     prices_header = _read_csv_header(prices_path)
     if prices_header != SELL_PRICES_COLUMNS:
         raise ValueError(
-            f"{SELL_PRICES_FILENAME} columns mismatch: expected {SELL_PRICES_COLUMNS}, got {prices_header}"
+            f"Các cột của {SELL_PRICES_FILENAME} không khớp: kỳ vọng {SELL_PRICES_COLUMNS}, nhận được {prices_header}"
         )
 
     sales_meta_df = pl.scan_csv(sales_path).select(["id", "store_id"]).collect()
@@ -172,7 +174,7 @@ def check_raw_files(data_raw_dir: Path, strict_full_m5: bool = True) -> dict[str
     unique_ids = int(sales_meta_df.get_column("id").n_unique())
     duplicate_ids = sales_rows - unique_ids
     if duplicate_ids != 0:
-        raise ValueError(f"{SALES_FILENAME} contains {duplicate_ids} duplicate id values")
+        raise ValueError(f"{SALES_FILENAME} chứa {duplicate_ids} giá trị id trùng lặp")
 
     stores_found = sorted(str(s) for s in sales_meta_df.get_column("store_id").unique().to_list())
     calendar_rows = int(pl.scan_csv(calendar_path).select(pl.len()).collect().item())
@@ -181,26 +183,26 @@ def check_raw_files(data_raw_dir: Path, strict_full_m5: bool = True) -> dict[str
     if strict_full_m5:
         if (sales_rows, sales_cols) != FULL_M5_SALES_SHAPE:
             raise ValueError(
-                f"{SALES_FILENAME} shape mismatch: expected {FULL_M5_SALES_SHAPE}, got {(sales_rows, sales_cols)}"
+                f"Kích thước {SALES_FILENAME} không khớp: kỳ vọng {FULL_M5_SALES_SHAPE}, nhận được {(sales_rows, sales_cols)}"
             )
         if (calendar_rows, len(calendar_header)) != FULL_M5_CALENDAR_SHAPE:
             raise ValueError(
-                f"{CALENDAR_FILENAME} shape mismatch: expected {FULL_M5_CALENDAR_SHAPE}, "
-                f"got {(calendar_rows, len(calendar_header))}"
+                f"Kích thước {CALENDAR_FILENAME} không khớp: kỳ vọng {FULL_M5_CALENDAR_SHAPE}, "
+                f"nhận được {(calendar_rows, len(calendar_header))}"
             )
         if (prices_rows, len(prices_header)) != FULL_M5_PRICES_SHAPE:
             raise ValueError(
-                f"{SELL_PRICES_FILENAME} shape mismatch: expected {FULL_M5_PRICES_SHAPE}, "
-                f"got {(prices_rows, len(prices_header))}"
+                f"Kích thước {SELL_PRICES_FILENAME} không khớp: kỳ vọng {FULL_M5_PRICES_SHAPE}, "
+                f"nhận được {(prices_rows, len(prices_header))}"
             )
         canonical_stores = sorted(_load_canonical_stores())
         if stores_found != canonical_stores:
             raise ValueError(
-                f"{SALES_FILENAME} store set mismatch: expected {canonical_stores}, got {stores_found}"
+                f"Tập cửa hàng trong {SALES_FILENAME} không khớp: kỳ vọng {canonical_stores}, nhận được {stores_found}"
             )
     else:
         if sales_rows <= 0 or calendar_rows <= 0 or prices_rows <= 0:
-            raise ValueError("All M5 CSV files must contain at least 1 row")
+            raise ValueError("Tất cả các tệp CSV M5 phải có ít nhất 1 dòng")
 
     return {
         "check": "UNV-01",
@@ -227,14 +229,14 @@ def check_raw_files(data_raw_dir: Path, strict_full_m5: bool = True) -> dict[str
 
 
 def check_calendar(calendar_path: Path) -> dict[str, Any]:
-    """UNV-04: Inspect calendar range, SNAP active counts/days, and key anchor dates."""
+    """UNV-04: Kiểm tra khoảng thời gian lịch, số ngày/ngày trong tháng áp dụng SNAP và các ngày mốc quan trọng."""
     cal_path = Path(calendar_path)
     if not cal_path.is_file():
-        raise FileNotFoundError(f"Calendar CSV not found: {cal_path}")
+        raise FileNotFoundError(f"Không tìm thấy tệp CSV lịch: {cal_path}")
 
     df = pl.read_csv(cal_path, null_values=["NA", ""])
     if df.height == 0:
-        raise ValueError(f"Calendar CSV is empty: {cal_path}")
+        raise ValueError(f"Tệp CSV lịch rỗng: {cal_path}")
 
     df = df.with_columns(pl.col("date").str.to_date("%Y-%m-%d").alias("_date_parsed"))
     date_min = str(df.get_column("_date_parsed").min())
@@ -294,10 +296,10 @@ def check_calendar(calendar_path: Path) -> dict[str, Any]:
 
 
 def check_prices(sell_prices_path: Path) -> dict[str, Any]:
-    """UNV-07: Validate sell_price finiteness, non-negativity, and summary statistics."""
+    """UNV-07: Kiểm tra tính hữu hạn, không âm và thống kê tóm tắt của sell_price."""
     prices_path = Path(sell_prices_path)
     if not prices_path.is_file():
-        raise FileNotFoundError(f"Sell prices CSV not found: {prices_path}")
+        raise FileNotFoundError(f"Không tìm thấy tệp CSV giá bán: {prices_path}")
 
     stats_df = (
         pl.scan_csv(prices_path)
@@ -323,9 +325,11 @@ def check_prices(sell_prices_path: Path) -> dict[str, Any]:
     non_finite_count = int(row["non_finite_count"])
     negative_count = int(row["negative_count"])
     if non_finite_count > 0:
-        raise ValueError(f"Found {non_finite_count} non-finite sell_price entries")
+        raise ValueError(
+            f"Phát hiện {non_finite_count} giá trị sell_price không hữu hạn (non-finite)"
+        )
     if negative_count > 0:
-        raise ValueError(f"Found {negative_count} negative sell_price entries")
+        raise ValueError(f"Phát hiện {negative_count} giá trị sell_price âm (negative)")
 
     return {
         "check": "UNV-07",
@@ -365,12 +369,12 @@ def collect_env_snapshot(
     output_path: Path | None = None,
     timings_sec: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """UNV-05: Collect runtime hardware, memory, and package version snapshot."""
+    """UNV-05: Thu thập ảnh chụp thông tin phần cứng, bộ nhớ và phiên bản gói thư viện khi chạy."""
     mem_stats = get_memory_stats()
     total_ram_gb = 0.0
     available_ram_gb = 0.0
     try:
-        import psutil  # lazy import
+        import psutil  # import trễ
 
         vm = psutil.virtual_memory()
         total_ram_gb = float(vm.total) / (1024.0 * 1024.0 * 1024.0)
@@ -421,7 +425,7 @@ def run_day1_probe(
     strict_full_m5: bool = True,
     timings_sec: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Run UNV-01, UNV-04, UNV-07, UNV-05 probes and write JSON reports."""
+    """Chạy các phép kiểm tra UNV-01, UNV-04, UNV-07, UNV-05 và ghi báo cáo JSON."""
     raw_dir = Path(data_raw_dir)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
