@@ -31,7 +31,11 @@ from m5_forecasting.day1_probe import (
     collect_env_snapshot,
 )
 from m5_forecasting.features import build_store_features
-from m5_forecasting.metrics import WRMSSEEvaluator, make_store_wrmsse_feval
+from m5_forecasting.metrics import (
+    WRMSSEEvaluator,
+    build_prices_weight_window,
+    make_store_wrmsse_feval,
+)
 from m5_forecasting.prep import (
     get_store_parquet_path,
     load_category_maps,
@@ -220,40 +224,7 @@ def _generate_synthetic_m5_data(
     }
 
 
-def _build_prices_weight_window(
-    meta_df: pl.DataFrame,
-    calendar_df: pl.DataFrame,
-    sell_prices_df: pl.DataFrame,
-    weight_start_d: int,
-    weight_end_d: int,
-) -> np.ndarray:
-    """Build (N_bottom, 28) sell_price matrix aligned to meta_df row order."""
-    n_items = meta_df.height
-    horizon = weight_end_d - weight_start_d + 1
-    cal_w = (
-        calendar_df.with_columns(
-            pl.col("d").str.strip_prefix("d_").cast(pl.Int32).alias("d_int"),
-            pl.col("wm_yr_wk").cast(pl.Int32),
-        )
-        .filter((pl.col("d_int") >= weight_start_d) & (pl.col("d_int") <= weight_end_d))
-        .select(["d_int", "wm_yr_wk"])
-        .sort("d_int")
-    )
-    items_idx = meta_df.with_row_index("_row_idx").select(["_row_idx", "store_id", "item_id"])
-    joined = (
-        items_idx.join(cal_w, how="cross")
-        .join(
-            sell_prices_df.with_columns(
-                pl.col("wm_yr_wk").cast(pl.Int32),
-                pl.col("sell_price").cast(pl.Float64),
-            ),
-            on=["store_id", "item_id", "wm_yr_wk"],
-            how="left",
-        )
-        .with_columns(pl.col("sell_price").fill_null(0.0))
-        .sort(["_row_idx", "d_int"])
-    )
-    return joined["sell_price"].to_numpy().reshape(n_items, horizon)
+_build_prices_weight_window = build_prices_weight_window
 
 
 def run_smoke(
@@ -567,11 +538,30 @@ def _add_smoke_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Generate isolated synthetic M5 data in outputs/smoke_synthetic (or --work-dir).",
     )
+    parser.add_argument(
+        "--isolate-stores",
+        action="store_true",
+        help="Spawn an isolated subprocess per store during LightGBM PA 3 stages.",
+    )
     parser.add_argument("--data-raw-dir", type=Path, default=None)
     parser.add_argument("--work-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-boost-round", type=int, default=20)
+
+
+_CLI_STAGES: tuple[str, ...] = (
+    "probe",
+    "prep",
+    "eda",
+    "smoke",
+    "baselines",
+    "dryrun",
+    "cv",
+    "test",
+    "m4",
+    "eval",
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -581,9 +571,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--stage",
-        choices=["smoke"],
+        choices=list(_CLI_STAGES),
         default=None,
-        help="Optional stage alias (e.g. --stage smoke)",
+        help="Optional pipeline stage (probe|prep|eda|smoke|baselines|dryrun|cv|test|m4|eval)",
     )
     _add_smoke_arguments(parser)
 
@@ -611,6 +601,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             num_boost_round=args.num_boost_round,
         )
         print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+
+    if args.stage is not None:
+        from m5_forecasting.run_pipeline import run_pipeline
+
+        report = run_pipeline(
+            stage=args.stage,
+            stores=args.stores,
+            isolate_stores=args.isolate_stores,
+            synthetic=args.synthetic,
+            data_raw_dir=args.data_raw_dir,
+            work_dir=args.work_dir,
+            output_dir=args.output_dir,
+            seed=args.seed,
+            num_boost_round=args.num_boost_round,
+        )
+        print(json.dumps(report, indent=2, sort_keys=True, default=str))
         return 0
 
     parser.print_help()
