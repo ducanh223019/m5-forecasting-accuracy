@@ -1,8 +1,14 @@
-"""Hierarchical M5 WRMSSE metrics, asset persistence, and LightGBM 4.x feval."""
+"""Hierarchical M5 WRMSSE metrics, asset persistence, CV baseline suite, and LightGBM 4.x feval."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import argparse
+import csv
+import json
+import subprocess
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -13,7 +19,51 @@ from scipy.sparse import csr_matrix
 if TYPE_CHECKING:
     import pandas as pd
 
+    from m5_forecasting.splits import SplitSpec
+
 _REQUIRED_META_COLS = ("id", "item_id", "dept_id", "cat_id", "store_id", "state_id")
+
+EXPERIMENTS_LEDGER_COLUMNS: tuple[str, ...] = (
+    "run_id",
+    "timestamp_utc",
+    "exp_id",
+    "model_family",
+    "scope",
+    "fold",
+    "git_sha",
+    "seed",
+    "wrmsse_12lv",
+    "rmse",
+    "wape",
+    "bias_pct",
+    "peak_rss_gb",
+    "runtime_sec",
+    "config_path",
+    "notes",
+)
+
+DEFAULT_BASELINE_SPECS: dict[str, dict[str, str]] = {
+    "m0a_snaive": {
+        "baseline_key": "snaive",
+        "model_family": "statistical_snaive",
+        "label": "M0a sNaive (m=7)",
+    },
+    "m0b_ma28": {
+        "baseline_key": "ma28",
+        "model_family": "statistical_ma28",
+        "label": "M0b MA-28",
+    },
+    "m1a_croston_sba": {
+        "baseline_key": "croston_sba",
+        "model_family": "statistical_croston_sba",
+        "label": "M1a Croston/SBA (alpha=0.1)",
+    },
+    "m1b_ridge": {
+        "baseline_key": "",
+        "model_family": "linear_ridge_direct28",
+        "label": "M1b Ridge Direct-28",
+    },
+}
 
 
 def _extract_meta_columns(
@@ -618,3 +668,937 @@ def make_store_wrmsse_feval(
         return ("store_wrmsse", float(score), False)
 
     return _store_wrmsse_feval
+
+
+def _as_polars_df(df: pl.DataFrame | pd.DataFrame, name: str) -> pl.DataFrame:
+    if isinstance(df, pl.DataFrame):
+        return df
+    return pl.from_pandas(df)
+
+
+def _portable_path(path: Path, repo_root: Path | None = None) -> str:
+    from m5_forecasting.config import get_repo_root
+
+    root = get_repo_root() if repo_root is None else Path(repo_root)
+    try:
+        return Path(path).resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return Path(path).name
+
+
+def _resolve_git_sha(repo_root: Path | None = None) -> str:
+    from m5_forecasting.config import get_repo_root
+
+    root = get_repo_root() if repo_root is None else Path(repo_root)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def build_prices_weight_window(
+    meta_df: pl.DataFrame | pd.DataFrame,
+    calendar_df: pl.DataFrame | pd.DataFrame,
+    sell_prices_df: pl.DataFrame | pd.DataFrame,
+    weight_start_d: int,
+    weight_end_d: int,
+) -> np.ndarray:
+    """Build (N_bottom, W) sell_price matrix aligned to meta_df row order over d_{start}..d_{end}."""
+    start_d = int(weight_start_d)
+    end_d = int(weight_end_d)
+    if end_d < start_d:
+        raise ValueError(f"weight_end_d ({end_d}) must be >= weight_start_d ({start_d})")
+
+    meta_pl = _as_polars_df(meta_df, "meta_df")
+    cal_pl = _as_polars_df(calendar_df, "calendar_df")
+    prices_pl = _as_polars_df(sell_prices_df, "sell_prices_df")
+
+    for req_col in ("store_id", "item_id"):
+        if req_col not in meta_pl.columns:
+            raise ValueError(f"meta_df missing required column {req_col!r}")
+    for req_col in ("d", "wm_yr_wk"):
+        if req_col not in cal_pl.columns:
+            raise ValueError(f"calendar_df missing required column {req_col!r}")
+    for req_col in ("store_id", "item_id", "wm_yr_wk", "sell_price"):
+        if req_col not in prices_pl.columns:
+            raise ValueError(f"sell_prices_df missing required column {req_col!r}")
+
+    n_items = int(meta_pl.height)
+    window_len = end_d - start_d + 1
+    if n_items == 0:
+        return np.zeros((0, window_len), dtype=np.float64)
+
+    d_dtype = cal_pl.schema["d"]
+    if d_dtype == pl.String or d_dtype == pl.Utf8:
+        d_int_expr = pl.col("d").str.strip_prefix("d_").cast(pl.Int32).alias("d_int")
+    else:
+        d_int_expr = pl.col("d").cast(pl.Int32).alias("d_int")
+
+    cal_w = (
+        cal_pl.with_columns(
+            d_int_expr,
+            pl.col("wm_yr_wk").cast(pl.Int32),
+        )
+        .filter((pl.col("d_int") >= start_d) & (pl.col("d_int") <= end_d))
+        .select(["d_int", "wm_yr_wk"])
+        .sort("d_int")
+    )
+    if cal_w.height != window_len:
+        raise ValueError(
+            f"calendar_df has {cal_w.height} days in [{start_d}, {end_d}], expected {window_len}"
+        )
+
+    unique_wks = cal_w["wm_yr_wk"].unique().to_list()
+    prices_filtered = (
+        prices_pl.with_columns(
+            pl.col("store_id").cast(pl.String),
+            pl.col("item_id").cast(pl.String),
+            pl.col("wm_yr_wk").cast(pl.Int32),
+            pl.col("sell_price").cast(pl.Float64),
+        )
+        .filter(pl.col("wm_yr_wk").is_in(unique_wks))
+        .unique(subset=["store_id", "item_id", "wm_yr_wk"], keep="first")
+    )
+
+    items_idx = (
+        meta_pl.select(
+            [
+                pl.col("store_id").cast(pl.String),
+                pl.col("item_id").cast(pl.String),
+            ]
+        )
+        .with_row_index("_row_idx")
+        .select(["_row_idx", "store_id", "item_id"])
+    )
+
+    joined = (
+        items_idx.join(cal_w, how="cross")
+        .join(
+            prices_filtered,
+            on=["store_id", "item_id", "wm_yr_wk"],
+            how="left",
+        )
+        .with_columns(pl.col("sell_price").fill_null(0.0))
+        .sort(["_row_idx", "d_int"])
+    )
+    arr = (
+        joined["sell_price"].to_numpy().reshape(n_items, window_len).astype(np.float64, copy=False)
+    )
+    return np.where(np.isfinite(arr), arr, 0.0)
+
+
+def validate_prediction_frame(
+    pred_df: pl.DataFrame | pd.DataFrame,
+    canonical_ids: Sequence[str] | pl.Series | np.ndarray,
+    horizon: int = 28,
+) -> np.ndarray:
+    """Verify prediction DataFrame shape, exact id order, F1..F{horizon} Float32, >= 0.0, 0 NaN/Inf."""
+    if int(horizon) < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+
+    pred_pl = _as_polars_df(pred_df, "pred_df")
+    if isinstance(canonical_ids, pl.Series):
+        expected_ids = [str(v) for v in canonical_ids.to_list()]
+    elif isinstance(canonical_ids, np.ndarray):
+        expected_ids = [str(v) for v in canonical_ids.ravel().tolist()]
+    else:
+        expected_ids = [str(v) for v in canonical_ids]
+
+    f_cols = [f"F{h}" for h in range(1, int(horizon) + 1)]
+    expected_cols = ["id", *f_cols]
+    if list(pred_pl.columns) != expected_cols:
+        raise ValueError(
+            f"Prediction frame columns mismatch: expected {expected_cols}, got {list(pred_pl.columns)}"
+        )
+
+    expected_rows = len(expected_ids)
+    if pred_pl.height != expected_rows:
+        raise ValueError(
+            f"Prediction frame row count mismatch: expected {expected_rows}, got {pred_pl.height}"
+        )
+
+    if pred_pl["id"].null_count() > 0:
+        raise ValueError("Prediction frame 'id' column contains null values")
+
+    actual_ids = [str(v) for v in pred_pl["id"].to_list()]
+    if actual_ids != expected_ids:
+        mismatch_idx = next(
+            (i for i, (a, b) in enumerate(zip(actual_ids, expected_ids, strict=True)) if a != b),
+            0,
+        )
+        raise ValueError(
+            f"Prediction frame 'id' order mismatch at row {mismatch_idx}: "
+            f"got {actual_ids[mismatch_idx]!r}, expected {expected_ids[mismatch_idx]!r}"
+        )
+
+    for col in f_cols:
+        col_dtype = pred_pl.schema[col]
+        if col_dtype != pl.Float32:
+            raise ValueError(f"Column {col!r} must have dtype Float32, got {col_dtype!r}")
+        if pred_pl[col].null_count() > 0:
+            raise ValueError(f"Column {col!r} contains {pred_pl[col].null_count()} null values")
+
+    arr = np.asarray(pred_pl.select(f_cols).to_numpy(), dtype=np.float32)
+    if arr.shape != (expected_rows, int(horizon)):
+        raise ValueError(
+            f"Prediction matrix shape {arr.shape} != expected ({expected_rows}, {int(horizon)})"
+        )
+    if not np.all(np.isfinite(arr)):
+        bad_count = int(np.sum(~np.isfinite(arr)))
+        raise ValueError(f"Prediction matrix contains {bad_count} NaN or Inf values")
+    if np.any(arr < 0.0):
+        neg_count = int(np.sum(arr < 0.0))
+        min_val = float(np.min(arr))
+        raise ValueError(
+            f"Prediction matrix contains {neg_count} negative values (min={min_val:.6g})"
+        )
+    return arr
+
+
+def _edge_counts_by_level(
+    level_ids: np.ndarray,
+    scales: np.ndarray,
+    weights: np.ndarray,
+) -> dict[str, int]:
+    edge_mask = (scales == 0.0) & (weights > 0.0)
+    return {
+        f"L{int(lvl)}": int(np.sum(edge_mask & (level_ids == int(lvl))))
+        for lvl in sorted(int(v) for v in np.unique(level_ids))
+    }
+
+
+def _resolve_splits_for_max_d(
+    max_d: int,
+    cv_splits: Sequence[SplitSpec] | None,
+    locked_test_split: SplitSpec | None,
+) -> tuple[list[SplitSpec], SplitSpec | None]:
+    from m5_forecasting.splits import get_cv_splits, get_split, make_custom_split
+
+    horizon = 28
+    if cv_splits is None and max_d < 2 * horizon:
+        raise ValueError(
+            f"Dataset max_d={max_d} is too short for {horizon}-day train + {horizon}-day eval "
+            f"(minimum required max_d={2 * horizon})."
+        )
+
+    if cv_splits is not None:
+        resolved_cv = list(cv_splits)
+    elif max_d >= 1913:
+        resolved_cv = get_cv_splits()
+    elif max_d >= 3 * horizon:
+        # Synthetic dataset fallback preserving locked tail untouched
+        lt_train_end = max_d - horizon
+        resolved_cv = [
+            make_custom_split(
+                "fold_1",
+                train_end_d=max(horizon, lt_train_end - 2 * horizon),
+                horizon=horizon,
+            ),
+            make_custom_split(
+                "fold_2",
+                train_end_d=max(horizon, lt_train_end - horizon),
+                horizon=horizon,
+            ),
+            make_custom_split(
+                "fold_3_yoy",
+                train_end_d=max(horizon, lt_train_end - 3 * horizon),
+                horizon=horizon,
+            ),
+        ]
+    else:
+        # Minimal 2-window synthetic dataset (56 <= max_d < 84): no room for separate locked tail
+        cv_train_end = max_d - horizon
+        resolved_cv = [
+            make_custom_split("fold_1", train_end_d=cv_train_end, horizon=horizon),
+            make_custom_split("fold_2", train_end_d=cv_train_end, horizon=horizon),
+            make_custom_split("fold_3_yoy", train_end_d=cv_train_end, horizon=horizon),
+        ]
+
+    if locked_test_split is not None:
+        resolved_lt: SplitSpec | None = locked_test_split
+    elif max_d >= 1913:
+        resolved_lt = get_split("locked_test")
+    elif max_d >= 3 * horizon:
+        resolved_lt = make_custom_split(
+            "locked_test",
+            train_end_d=max_d - horizon,
+            horizon=horizon,
+            is_locked_test=True,
+            label="Synthetic-Locked-Test",
+        )
+    else:
+        resolved_lt = None
+
+    return resolved_cv, resolved_lt
+
+
+def _load_bounded_raw_frames(
+    sales_df: pl.DataFrame | None,
+    calendar_df: pl.DataFrame | None,
+    sell_prices_df: pl.DataFrame | None,
+    data_raw_dir: Path | None,
+    cv_splits: Sequence[SplitSpec] | None,
+    locked_test_split: SplitSpec | None,
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, list[SplitSpec], SplitSpec | None]:
+    from m5_forecasting.config import get_repo_root, load_configs, resolve_work_paths
+    from m5_forecasting.day1_probe import (
+        CALENDAR_FILENAME,
+        SALES_FILENAME,
+        SELL_PRICES_FILENAME,
+    )
+
+    repo_root = get_repo_root()
+    project_cfg = load_configs(repo_root=repo_root)["project"]
+    wp = resolve_work_paths(project_cfg=project_cfg, repo_root=repo_root)
+    raw_dir = Path(data_raw_dir) if data_raw_dir is not None else wp.data_raw_dir
+
+    cal_pl = calendar_df if calendar_df is not None else pl.read_csv(raw_dir / CALENDAR_FILENAME)
+    prices_pl = (
+        sell_prices_df
+        if sell_prices_df is not None
+        else pl.read_csv(raw_dir / SELL_PRICES_FILENAME)
+    )
+
+    if sales_df is not None:
+        d_nums = [int(c[2:]) for c in sales_df.columns if c.startswith("d_") and c[2:].isdigit()]
+        if not d_nums:
+            raise ValueError("sales_df contains no daily 'd_*' columns")
+        max_d = max(d_nums)
+        resolved_cv, resolved_lt = _resolve_splits_for_max_d(
+            max_d=max_d,
+            cv_splits=cv_splits,
+            locked_test_split=locked_test_split,
+        )
+        max_allowed_d = max(int(sp.eval_end_d) for sp in resolved_cv)
+        if resolved_lt is not None:
+            max_allowed_d = max(max_allowed_d, int(resolved_lt.train_end_d))
+            if resolved_lt.is_locked_test and max_allowed_d >= resolved_lt.eval_start_d:
+                raise ValueError(
+                    f"CV split leaks into locked_test window starting at d_{resolved_lt.eval_start_d}"
+                )
+        bounded_cols = [
+            *list(_REQUIRED_META_COLS),
+            *[f"d_{d}" for d in range(1, max_allowed_d + 1)],
+        ]
+        sales_pl = sales_df.select(bounded_cols)
+        return sales_pl, cal_pl, prices_pl, resolved_cv, resolved_lt
+
+    sales_path = raw_dir / SALES_FILENAME
+    header_cols = pl.read_csv(sales_path, n_rows=0).columns
+    d_nums = [int(c[2:]) for c in header_cols if c.startswith("d_") and c[2:].isdigit()]
+    if not d_nums:
+        raise ValueError(f"No daily 'd_*' columns found in {sales_path}")
+    max_d = max(d_nums)
+    resolved_cv, resolved_lt = _resolve_splits_for_max_d(
+        max_d=max_d,
+        cv_splits=cv_splits,
+        locked_test_split=locked_test_split,
+    )
+    max_allowed_d = max(int(sp.eval_end_d) for sp in resolved_cv)
+    if resolved_lt is not None:
+        max_allowed_d = max(max_allowed_d, int(resolved_lt.train_end_d))
+        if resolved_lt.is_locked_test and max_allowed_d >= resolved_lt.eval_start_d:
+            raise ValueError(
+                f"CV split leaks into locked_test window starting at d_{resolved_lt.eval_start_d}"
+            )
+
+    # Strict anti-leakage scan: never project d_1914..1941 from disk
+    bounded_cols = [
+        *list(_REQUIRED_META_COLS),
+        *[f"d_{d}" for d in range(1, max_allowed_d + 1)],
+    ]
+    sales_pl = pl.scan_csv(sales_path).select(bounded_cols).collect()
+    return sales_pl, cal_pl, prices_pl, resolved_cv, resolved_lt
+
+
+def audit_unv06_snaive_and_edges(
+    sales_df: pl.DataFrame | None = None,
+    calendar_df: pl.DataFrame | None = None,
+    sell_prices_df: pl.DataFrame | None = None,
+    *,
+    data_raw_dir: Path | None = None,
+    cv_splits: Sequence[SplitSpec] | None = None,
+    locked_test_split: SplitSpec | None = None,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    """UNV-06: Score sNaive 12-level WRMSSE across 3 CV folds and audit n_edge (including locked_test train-only)."""
+    from m5_forecasting.baselines import predict_snaive
+
+    t0 = time.perf_counter()
+    sales_pl, cal_pl, prices_pl, resolved_cv, resolved_lt = _load_bounded_raw_frames(
+        sales_df=sales_df,
+        calendar_df=calendar_df,
+        sell_prices_df=sell_prices_df,
+        data_raw_dir=data_raw_dir,
+        cv_splits=cv_splits,
+        locked_test_split=locked_test_split,
+    )
+
+    meta_df = sales_pl.select(list(_REQUIRED_META_COLS))
+    s_csr, level_ids, series_ids = build_hierarchy_matrix(meta_df)
+
+    fold_reports: dict[str, dict[str, Any]] = {}
+    n_edge_summary: dict[str, int] = {}
+
+    for sp in resolved_cv:
+        if sp.is_locked_test:
+            raise ValueError(f"CV split {sp.name!r} must not have is_locked_test=True")
+        horizon = sp.eval_end_d - sp.eval_start_d + 1
+        train_cols = [f"d_{d}" for d in range(sp.train_start_d, sp.train_end_d + 1)]
+        eval_cols = [f"d_{d}" for d in range(sp.eval_start_d, sp.eval_end_d + 1)]
+
+        y_train = sales_pl.select(train_cols).to_numpy().astype(np.float64)
+        y_true = sales_pl.select(eval_cols).to_numpy().astype(np.float64)
+        prices_w = build_prices_weight_window(
+            meta_df=meta_df,
+            calendar_df=cal_pl,
+            sell_prices_df=prices_pl,
+            weight_start_d=sp.weight_start_d,
+            weight_end_d=sp.weight_end_d,
+        )
+        scales, weights, n_edge = compute_scales_and_weights(
+            S=s_csr,
+            level_ids=level_ids,
+            y_train=y_train,
+            prices_weight_window=prices_w,
+        )
+        edge_by_lvl = _edge_counts_by_level(level_ids, scales, weights)
+        evaluator = WRMSSEEvaluator(
+            S=s_csr,
+            level_ids=level_ids,
+            scales=scales,
+            weights=weights,
+            n_edge=n_edge,
+            series_ids=series_ids,
+        )
+        y_pred = predict_snaive(y_train, horizon=horizon).astype(np.float64)
+        detailed = evaluator.evaluate_detailed(y_true, y_pred)
+
+        fold_reports[sp.name] = {
+            "label": sp.label,
+            "train_window_d": [int(sp.train_start_d), int(sp.train_end_d)],
+            "weight_window_d": [int(sp.weight_start_d), int(sp.weight_end_d)],
+            "eval_window_d": [int(sp.eval_start_d), int(sp.eval_end_d)],
+            "wrmsse": float(detailed["wrmsse"]),
+            "level_wrmsse": {
+                f"L{int(k)}": float(v) for k, v in sorted(detailed["level_wrmsse"].items())
+            },
+            "rmse": float(detailed["rmse"]),
+            "wape": float(detailed["wape"]),
+            "bias_pct": float(detailed["bias_pct"]),
+            "n_edge": int(n_edge),
+            "edge_by_level": edge_by_lvl,
+        }
+        n_edge_summary[sp.name] = int(n_edge)
+
+    locked_test_audit: dict[str, Any] | None = None
+    if resolved_lt is not None:
+        # Strict train-only scale & weight audit: ONLY d_1..train_end_d (d_1..1913) and d_1886..1913 weights
+        lt_train_cols = [
+            f"d_{d}" for d in range(resolved_lt.train_start_d, resolved_lt.train_end_d + 1)
+        ]
+        if any(int(col[2:]) >= resolved_lt.eval_start_d for col in lt_train_cols):
+            raise AssertionError("Forbidden locked_test evaluation columns selected")
+        y_train_lt = sales_pl.select(lt_train_cols).to_numpy().astype(np.float64)
+        prices_w_lt = build_prices_weight_window(
+            meta_df=meta_df,
+            calendar_df=cal_pl,
+            sell_prices_df=prices_pl,
+            weight_start_d=resolved_lt.weight_start_d,
+            weight_end_d=resolved_lt.weight_end_d,
+        )
+        scales_lt, weights_lt, n_edge_lt = compute_scales_and_weights(
+            S=s_csr,
+            level_ids=level_ids,
+            y_train=y_train_lt,
+            prices_weight_window=prices_w_lt,
+        )
+        locked_test_audit = {
+            "label": resolved_lt.label,
+            "train_window_d": [int(resolved_lt.train_start_d), int(resolved_lt.train_end_d)],
+            "weight_window_d": [int(resolved_lt.weight_start_d), int(resolved_lt.weight_end_d)],
+            "locked_eval_window_d": [int(resolved_lt.eval_start_d), int(resolved_lt.eval_end_d)],
+            "locked_eval_touched": False,
+            "n_edge": int(n_edge_lt),
+            "edge_by_level": _edge_counts_by_level(level_ids, scales_lt, weights_lt),
+        }
+        n_edge_summary[resolved_lt.name] = int(n_edge_lt)
+
+    cv_scores = [rep["wrmsse"] for rep in fold_reports.values()]
+    f2_easter_delta = (
+        float(fold_reports["fold_2"]["wrmsse"] - fold_reports["fold_1"]["wrmsse"])
+        if ("fold_1" in fold_reports and "fold_2" in fold_reports)
+        else None
+    )
+
+    audit_result: dict[str, Any] = {
+        "check": "UNV-06",
+        "n_bottom_series": int(s_csr.shape[1]),
+        "n_total_hierarchy_series": int(s_csr.shape[0]),
+        "snaive_cv_mean_wrmsse": float(np.mean(cv_scores)) if cv_scores else 0.0,
+        "snaive_cv_std_wrmsse": float(np.std(cv_scores, ddof=0)) if cv_scores else 0.0,
+        "fold_2_minus_fold_1_easter_spike": f2_easter_delta,
+        "n_edge_summary": n_edge_summary,
+        "folds": fold_reports,
+        "locked_test": locked_test_audit,
+        "runtime_sec": round(time.perf_counter() - t0, 4),
+    }
+
+    if output_path is not None:
+        out_file = Path(output_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(json.dumps(audit_result, indent=2), encoding="utf-8")
+
+    return audit_result
+
+
+def append_experiments_ledger(
+    ledger_path: Path,
+    rows: Sequence[Mapping[str, Any]],
+) -> Path:
+    """Upsert experiment rows by (exp_id, fold, scope) into experiments.csv preserving canonical header."""
+    out_path = Path(ledger_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing_rows: list[dict[str, str]] = []
+    if out_path.is_file():
+        with out_path.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if (
+                reader.fieldnames is not None
+                and tuple(reader.fieldnames) != EXPERIMENTS_LEDGER_COLUMNS
+            ):
+                raise ValueError(
+                    f"Existing {out_path} header {reader.fieldnames} != canonical {list(EXPERIMENTS_LEDGER_COLUMNS)}"
+                )
+            for row in reader:
+                existing_rows.append(
+                    {col: str(row.get(col, "")) for col in EXPERIMENTS_LEDGER_COLUMNS}
+                )
+
+    index_by_key: dict[tuple[str, str, str], int] = {
+        (r["exp_id"], r["fold"], r["scope"]): idx for idx, r in enumerate(existing_rows)
+    }
+    for raw_row in rows:
+        formatted = {col: str(raw_row.get(col, "")) for col in EXPERIMENTS_LEDGER_COLUMNS}
+        key = (formatted["exp_id"], formatted["fold"], formatted["scope"])
+        if key in index_by_key:
+            existing_rows[index_by_key[key]] = formatted
+        else:
+            index_by_key[key] = len(existing_rows)
+            existing_rows.append(formatted)
+
+    with out_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(EXPERIMENTS_LEDGER_COLUMNS))
+        writer.writeheader()
+        writer.writerows(existing_rows)
+
+    return out_path
+
+
+def evaluate_baseline_cv_suite(
+    *,
+    data_raw_dir: Path | None = None,
+    predictions_dir: Path | None = None,
+    output_path: Path | None = None,
+    experiments_csv_path: Path | None = None,
+    sales_df: pl.DataFrame | None = None,
+    calendar_df: pl.DataFrame | None = None,
+    sell_prices_df: pl.DataFrame | None = None,
+    prediction_frames: Mapping[str, Mapping[str, pl.DataFrame]] | None = None,
+    model_ids: Sequence[str] = ("m0a_snaive", "m0b_ma28", "m1a_croston_sba", "m1b_ridge"),
+    cv_splits: Sequence[SplitSpec] | None = None,
+    locked_test_split: SplitSpec | None = None,
+    compute_missing_stat_baselines: bool = True,
+    require_saved_predictions: bool = False,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Score M0/M1 baselines across 3 CV folds on 12-level WRMSSE + UNV-06 n_edge audit."""
+    from m5_forecasting.baselines import predict_from_horizontal_df
+    from m5_forecasting.config import (
+        get_memory_stats,
+        get_repo_root,
+        load_configs,
+        resolve_work_paths,
+    )
+
+    t_start = time.perf_counter()
+    repo_root = get_repo_root()
+    project_cfg = load_configs(repo_root=repo_root)["project"]
+    wp = resolve_work_paths(project_cfg=project_cfg, repo_root=repo_root)
+
+    preds_dir = (
+        Path(predictions_dir) if predictions_dir is not None else (wp.outputs_dir / "predictions")
+    )
+
+    sales_pl, cal_pl, prices_pl, resolved_cv, resolved_lt = _load_bounded_raw_frames(
+        sales_df=sales_df,
+        calendar_df=calendar_df,
+        sell_prices_df=sell_prices_df,
+        data_raw_dir=data_raw_dir,
+        cv_splits=cv_splits,
+        locked_test_split=locked_test_split,
+    )
+
+    meta_df = sales_pl.select(list(_REQUIRED_META_COLS))
+    canonical_ids = [str(v) for v in meta_df["id"].to_list()]
+    n_stores = int(meta_df["store_id"].n_unique())
+    scope_label = "all_10_stores" if n_stores == 10 else f"{n_stores}_stores"
+
+    s_csr, level_ids, series_ids = build_hierarchy_matrix(meta_df)
+
+    # Precompute fold evaluators & ground-truth matrices once across all models
+    fold_evaluators: dict[str, WRMSSEEvaluator] = {}
+    fold_y_true: dict[str, np.ndarray] = {}
+    fold_edge_by_level: dict[str, dict[str, int]] = {}
+    n_edge_summary: dict[str, int] = {}
+
+    for sp in resolved_cv:
+        if sp.is_locked_test:
+            raise ValueError(f"CV split {sp.name!r} must not have is_locked_test=True")
+        train_cols = [f"d_{d}" for d in range(sp.train_start_d, sp.train_end_d + 1)]
+        eval_cols = [f"d_{d}" for d in range(sp.eval_start_d, sp.eval_end_d + 1)]
+        y_train = sales_pl.select(train_cols).to_numpy().astype(np.float64)
+        y_true = sales_pl.select(eval_cols).to_numpy().astype(np.float64)
+        prices_w = build_prices_weight_window(
+            meta_df=meta_df,
+            calendar_df=cal_pl,
+            sell_prices_df=prices_pl,
+            weight_start_d=sp.weight_start_d,
+            weight_end_d=sp.weight_end_d,
+        )
+        scales, weights, n_edge = compute_scales_and_weights(
+            S=s_csr,
+            level_ids=level_ids,
+            y_train=y_train,
+            prices_weight_window=prices_w,
+        )
+        fold_evaluators[sp.name] = WRMSSEEvaluator(
+            S=s_csr,
+            level_ids=level_ids,
+            scales=scales,
+            weights=weights,
+            n_edge=n_edge,
+            series_ids=series_ids,
+        )
+        fold_y_true[sp.name] = y_true
+        fold_edge_by_level[sp.name] = _edge_counts_by_level(level_ids, scales, weights)
+        n_edge_summary[sp.name] = int(n_edge)
+
+    locked_test_audit: dict[str, Any] | None = None
+    if resolved_lt is not None:
+        lt_train_cols = [
+            f"d_{d}" for d in range(resolved_lt.train_start_d, resolved_lt.train_end_d + 1)
+        ]
+        if any(int(c[2:]) >= resolved_lt.eval_start_d for c in lt_train_cols):
+            raise AssertionError("Forbidden locked_test evaluation columns selected")
+        y_train_lt = sales_pl.select(lt_train_cols).to_numpy().astype(np.float64)
+        prices_w_lt = build_prices_weight_window(
+            meta_df=meta_df,
+            calendar_df=cal_pl,
+            sell_prices_df=prices_pl,
+            weight_start_d=resolved_lt.weight_start_d,
+            weight_end_d=resolved_lt.weight_end_d,
+        )
+        scales_lt, weights_lt, n_edge_lt = compute_scales_and_weights(
+            S=s_csr,
+            level_ids=level_ids,
+            y_train=y_train_lt,
+            prices_weight_window=prices_w_lt,
+        )
+        locked_test_audit = {
+            "label": resolved_lt.label,
+            "train_window_d": [int(resolved_lt.train_start_d), int(resolved_lt.train_end_d)],
+            "weight_window_d": [int(resolved_lt.weight_start_d), int(resolved_lt.weight_end_d)],
+            "locked_eval_window_d": [int(resolved_lt.eval_start_d), int(resolved_lt.eval_end_d)],
+            "locked_eval_touched": False,
+            "n_edge": int(n_edge_lt),
+            "edge_by_level": _edge_counts_by_level(level_ids, scales_lt, weights_lt),
+        }
+        n_edge_summary[resolved_lt.name] = int(n_edge_lt)
+
+    models_summary: dict[str, dict[str, Any]] = {}
+    ledger_rows: list[dict[str, Any]] = []
+    git_sha = _resolve_git_sha(repo_root)
+    ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    for exp_id in model_ids:
+        spec = DEFAULT_BASELINE_SPECS.get(
+            exp_id,
+            {"baseline_key": exp_id, "model_family": exp_id, "label": exp_id},
+        )
+        model_t0 = time.perf_counter()
+        per_fold_results: dict[str, dict[str, Any]] = {}
+
+        for sp in resolved_cv:
+            fold_t0 = time.perf_counter()
+            horizon = sp.eval_end_d - sp.eval_start_d + 1
+            pred_source = ""
+            pred_frame: pl.DataFrame | None = None
+
+            if prediction_frames is not None and exp_id in prediction_frames:
+                pred_frame = prediction_frames[exp_id].get(sp.name)
+                if pred_frame is not None:
+                    pred_source = f"in_memory:{exp_id}_{sp.name}"
+
+            if pred_frame is None:
+                candidate_pq = preds_dir / f"{exp_id}_{sp.name}.parquet"
+                if candidate_pq.is_file():
+                    pred_frame = pl.read_parquet(candidate_pq)
+                    pred_source = _portable_path(candidate_pq, repo_root=repo_root)
+                elif (
+                    not require_saved_predictions
+                    and compute_missing_stat_baselines
+                    and spec["baseline_key"]
+                ):
+                    pred_frame = predict_from_horizontal_df(
+                        sales_pl, split=sp, model_name=spec["baseline_key"]
+                    )
+                    pred_source = f"computed_in_memory:{spec['baseline_key']}"
+                else:
+                    raise FileNotFoundError(
+                        f"Required stitched prediction file missing for {exp_id!r} on {sp.name!r}: {candidate_pq}"
+                    )
+
+            pred_arr_f32 = validate_prediction_frame(pred_frame, canonical_ids, horizon=horizon)
+            evaluator = fold_evaluators[sp.name]
+            detailed = evaluator.evaluate_detailed(
+                fold_y_true[sp.name], pred_arr_f32.astype(np.float64)
+            )
+            fold_elapsed = round(time.perf_counter() - fold_t0, 4)
+            peak_rss = float(get_memory_stats().get("peak_rss_gb") or 0.0)
+
+            level_map = {
+                f"L{int(k)}": float(v) for k, v in sorted(detailed["level_wrmsse"].items())
+            }
+            per_fold_results[sp.name] = {
+                "prediction_source": pred_source,
+                "wrmsse": float(detailed["wrmsse"]),
+                "level_wrmsse": level_map,
+                "rmse": float(detailed["rmse"]),
+                "wape": float(detailed["wape"]),
+                "bias_pct": float(detailed["bias_pct"]),
+                "n_edge": int(detailed["n_edge"]),
+                "runtime_sec": fold_elapsed,
+            }
+
+            ledger_rows.append(
+                {
+                    "run_id": f"{exp_id}_{sp.name}_s{int(seed)}",
+                    "timestamp_utc": ts_utc,
+                    "exp_id": exp_id,
+                    "model_family": spec["model_family"],
+                    "scope": scope_label,
+                    "fold": sp.name,
+                    "git_sha": git_sha,
+                    "seed": int(seed),
+                    "wrmsse_12lv": f"{float(detailed['wrmsse']):.6f}",
+                    "rmse": f"{float(detailed['rmse']):.6f}",
+                    "wape": f"{float(detailed['wape']):.6f}",
+                    "bias_pct": f"{float(detailed['bias_pct']):.6f}",
+                    "peak_rss_gb": f"{peak_rss:.4f}",
+                    "runtime_sec": f"{fold_elapsed:.4f}",
+                    "config_path": "configs/project.yaml",
+                    "notes": f"Gate1 12-level WRMSSE ({spec['label']}, n_edge={int(detailed['n_edge'])})",
+                }
+            )
+
+        wrmsse_vals = [r["wrmsse"] for r in per_fold_results.values()]
+        rmse_vals = [r["rmse"] for r in per_fold_results.values()]
+        wape_vals = [r["wape"] for r in per_fold_results.values()]
+        bias_vals = [r["bias_pct"] for r in per_fold_results.values()]
+
+        all_level_keys = [f"L{lvl}" for lvl in sorted(int(v) for v in np.unique(level_ids))]
+        cv_mean_levels = {
+            lk: float(np.mean([r["level_wrmsse"][lk] for r in per_fold_results.values()]))
+            for lk in all_level_keys
+        }
+        model_elapsed = round(time.perf_counter() - model_t0, 4)
+        peak_rss = float(get_memory_stats().get("peak_rss_gb") or 0.0)
+
+        cv_mean_wrmsse = float(np.mean(wrmsse_vals))
+        cv_std_wrmsse = float(np.std(wrmsse_vals, ddof=0))
+        cv_mean_rmse = float(np.mean(rmse_vals))
+        cv_mean_wape = float(np.mean(wape_vals))
+        cv_mean_bias = float(np.mean(bias_vals))
+
+        models_summary[exp_id] = {
+            "label": spec["label"],
+            "model_family": spec["model_family"],
+            "cv_mean_wrmsse": cv_mean_wrmsse,
+            "cv_std_wrmsse": cv_std_wrmsse,
+            "cv_mean_rmse": cv_mean_rmse,
+            "cv_mean_wape": cv_mean_wape,
+            "cv_mean_bias_pct": cv_mean_bias,
+            "cv_mean_level_wrmsse": cv_mean_levels,
+            "folds": per_fold_results,
+        }
+
+        ledger_rows.append(
+            {
+                "run_id": f"{exp_id}_cv_mean_3f_s{int(seed)}",
+                "timestamp_utc": ts_utc,
+                "exp_id": exp_id,
+                "model_family": spec["model_family"],
+                "scope": scope_label,
+                "fold": "cv_mean_3f",
+                "git_sha": git_sha,
+                "seed": int(seed),
+                "wrmsse_12lv": f"{cv_mean_wrmsse:.6f}",
+                "rmse": f"{cv_mean_rmse:.6f}",
+                "wape": f"{cv_mean_wape:.6f}",
+                "bias_pct": f"{cv_mean_bias:.6f}",
+                "peak_rss_gb": f"{peak_rss:.4f}",
+                "runtime_sec": f"{model_elapsed:.4f}",
+                "config_path": "configs/project.yaml",
+                "notes": f"3-fold CV mean +- {cv_std_wrmsse:.6f} ({spec['label']})",
+            }
+        )
+
+    snaive_entry = models_summary.get("m0a_snaive")
+    f2_easter_spike = None
+    if snaive_entry and "fold_1" in snaive_entry["folds"] and "fold_2" in snaive_entry["folds"]:
+        f2_easter_spike = float(
+            snaive_entry["folds"]["fold_2"]["wrmsse"] - snaive_entry["folds"]["fold_1"]["wrmsse"]
+        )
+
+    ranking = sorted(
+        (
+            {
+                "exp_id": eid,
+                "cv_mean_wrmsse": info["cv_mean_wrmsse"],
+                "cv_std_wrmsse": info["cv_std_wrmsse"],
+            }
+            for eid, info in models_summary.items()
+        ),
+        key=lambda item: item["cv_mean_wrmsse"],
+    )
+
+    summary_payload: dict[str, Any] = {
+        "timestamp_utc": ts_utc,
+        "git_sha": git_sha,
+        "seed": int(seed),
+        "scope": scope_label,
+        "n_bottom_series": int(s_csr.shape[1]),
+        "n_total_hierarchy_series": int(s_csr.shape[0]),
+        "cv_folds": [sp.name for sp in resolved_cv],
+        "ranking_by_cv_mean_wrmsse": ranking,
+        "models": models_summary,
+        "unv_06_audit": {
+            "check": "UNV-06",
+            "n_edge_summary": n_edge_summary,
+            "edge_by_level": fold_edge_by_level,
+            "fold_2_minus_fold_1_snaive_easter_spike": f2_easter_spike,
+            "locked_test": locked_test_audit,
+        },
+        "peak_rss_gb": float(get_memory_stats().get("peak_rss_gb") or 0.0),
+        "runtime_sec": round(time.perf_counter() - t_start, 4),
+    }
+
+    if output_path is not None:
+        out_json = Path(output_path)
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+
+    if experiments_csv_path is not None:
+        append_experiments_ledger(Path(experiments_csv_path), ledger_rows)
+
+    return summary_payload
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="m5_forecasting.metrics",
+        description="12-level M5 WRMSSE baseline CV evaluator and UNV-06 audit CLI.",
+    )
+    parser.add_argument(
+        "--audit-snaive-cv",
+        action="store_true",
+        help="Run UNV-06 sNaive 3-fold CV & n_edge audit (including train-only locked_test).",
+    )
+    parser.add_argument(
+        "--eval-baselines",
+        action="store_true",
+        help="Evaluate M0a, M0b, M1a, M1b across all 3 CV folds and write summary JSON + experiments.csv.",
+    )
+    parser.add_argument("--data-raw-dir", type=Path, default=None)
+    parser.add_argument("--predictions-dir", type=Path, default=None)
+    parser.add_argument("--output-path", type=Path, default=None)
+    parser.add_argument("--experiments-csv", type=Path, default=None)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=["m0a_snaive", "m0b_ma28", "m1a_croston_sba", "m1b_ridge"],
+    )
+    parser.add_argument("--require-saved-predictions", action="store_true")
+    parser.add_argument("--seed", type=int, default=42)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from m5_forecasting.config import get_repo_root, load_configs, resolve_work_paths
+
+    parser = _build_cli_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    repo_root = get_repo_root()
+    wp = resolve_work_paths(
+        project_cfg=load_configs(repo_root=repo_root)["project"],
+        repo_root=repo_root,
+    )
+
+    if args.audit_snaive_cv:
+        report = audit_unv06_snaive_and_edges(
+            data_raw_dir=args.data_raw_dir,
+            output_path=args.output_path,
+        )
+        print(json.dumps(report, indent=2))
+        return 0
+
+    if args.eval_baselines:
+        out_json = (
+            args.output_path
+            if args.output_path is not None
+            else (wp.outputs_dir / "metrics" / "summary_cv_baselines.json")
+        )
+        exp_csv = (
+            args.experiments_csv
+            if args.experiments_csv is not None
+            else (wp.outputs_dir / "metrics" / "experiments.csv")
+        )
+        summary = evaluate_baseline_cv_suite(
+            data_raw_dir=args.data_raw_dir,
+            predictions_dir=args.predictions_dir,
+            output_path=out_json,
+            experiments_csv_path=exp_csv,
+            model_ids=args.models,
+            require_saved_predictions=args.require_saved_predictions,
+            seed=args.seed,
+        )
+        print(
+            json.dumps(
+                {
+                    "ranking_by_cv_mean_wrmsse": summary["ranking_by_cv_mean_wrmsse"],
+                    "n_edge_summary": summary["unv_06_audit"]["n_edge_summary"],
+                    "runtime_sec": summary["runtime_sec"],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
