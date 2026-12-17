@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import polars as pl
 
 ROLLING_WINDOWS: tuple[int, ...] = (7, 14, 28, 56)
@@ -22,12 +24,36 @@ PRICE_FEATURE_COLS: tuple[str, ...] = (
     "price_expanding_max",
     "price_expanding_min",
     "price_expanding_mean",
+    "price_expanding_std",
     "price_norm_expanding",
     "price_momentum_4w",
     "price_momentum_52w",
     "price_change_1w",
 )
+ENC_FEATURE_COLS: tuple[str, ...] = (
+    "enc_item_mean",
+    "enc_item_std",
+    "enc_dept_mean",
+    "enc_cat_mean",
+    "enc_item_wday_mean",
+)
+SPARSITY_FEATURE_COLS: tuple[str, ...] = (
+    "zero_rate_28",
+    "zero_rate_56",
+    "weeks_since_release",
+)
+DEFAULT_ABLATION_FLAGS: dict[str, bool] = {
+    "use_lags": True,
+    "use_rolling": True,
+    "use_calendar_events": True,
+    "use_price": True,
+    "use_enc": True,
+    "use_sparsity": True,
+}
 VALID_FEATURE_SETS: frozenset[str] = frozenset({"full", "minimal"})
+ALLOWED_FEATURE_DTYPES: frozenset[pl.DataType] = frozenset(
+    {pl.Int8, pl.Int16, pl.Int32, pl.Float32}
+)
 
 
 def _polars_version_tuple() -> tuple[int, int]:
@@ -58,6 +84,59 @@ def _compute_lag_list(horizon_shift: int) -> list[int]:
     return sorted({lag for lag in candidates if lag >= horizon_shift and lag != 365})
 
 
+def _is_forbidden_categorical_or_float16(dtype: pl.DataType) -> tuple[bool, bool]:
+    is_cat = (
+        dtype == pl.Categorical
+        or isinstance(dtype, pl.Categorical)
+        or dtype == pl.Enum
+        or isinstance(dtype, pl.Enum)
+    )
+    is_f16 = dtype == pl.Float16 or isinstance(dtype, pl.Float16)
+    return is_cat, is_f16
+
+
+def validate_feature_frame(
+    df: pl.DataFrame,
+    feature_cols: Sequence[str],
+    cat_cols: Sequence[str],
+) -> None:
+    """Validate FeatureContract v1 schema, asserting zero pl.Categorical and zero pl.Float16."""
+    for col_name, dtype in df.schema.items():
+        is_cat, is_f16 = _is_forbidden_categorical_or_float16(dtype)
+        if is_cat:
+            raise TypeError(
+                f"Forbidden pl.Categorical/Enum column {col_name!r} ({dtype!r}); "
+                "use Int8/Int16 integer codes before LightGBM Dataset ingest"
+            )
+        if is_f16:
+            raise TypeError(f"Forbidden pl.Float16 column {col_name!r} ({dtype!r}); use Float32")
+
+    if "lag_365" in feature_cols or "lag_365" in df.schema:
+        raise ValueError("Forbidden feature 'lag_365' detected; use 'lag_364' for weekday parity")
+
+    missing_features = [c for c in feature_cols if c not in df.schema]
+    if missing_features:
+        raise ValueError(f"Missing feature columns in DataFrame: {missing_features}")
+
+    missing_cats = [c for c in cat_cols if c not in df.schema]
+    if missing_cats:
+        raise ValueError(f"Missing categorical columns in DataFrame: {missing_cats}")
+
+    if not set(cat_cols).issubset(set(feature_cols)):
+        extra_cats = sorted(set(cat_cols) - set(feature_cols))
+        raise ValueError(f"cat_cols must be a subset of feature_cols; unexpected: {extra_cats}")
+
+    for col in feature_cols:
+        dtype = df.schema[col]
+        if dtype not in ALLOWED_FEATURE_DTYPES:
+            raise TypeError(f"Feature column {col!r} has disallowed dtype {dtype!r}")
+
+    for col in cat_cols:
+        dtype = df.schema[col]
+        if dtype not in (pl.Int8, pl.Int16):
+            raise TypeError(f"Categorical column {col!r} must be Int8/Int16, got {dtype!r}")
+
+
 def build_store_features(
     base_df: pl.DataFrame,
     cutoff_d: int,
@@ -74,6 +153,8 @@ def build_store_features(
         )
 
     flags = dict(ablation_flags or {})
+    use_lags = bool(flags.get("use_lags", True))
+    use_rolling = bool(flags.get("use_rolling", True))
     if feature_set == "minimal":
         use_calendar_events = False
         use_price = False
@@ -97,67 +178,73 @@ def build_store_features(
     )
 
     # Group 1 — Sales lags (Float32, lag >= horizon_shift, lag_365 forbidden).
-    lags = _compute_lag_list(horizon_shift)
-    lag_cols = [f"lag_{lag}" for lag in lags]
-    lag_exprs = [
-        pl.col("_sales_causal").shift(lag).over("item_id_code").cast(pl.Float32).alias(f"lag_{lag}")
-        for lag in lags
+    lag_cols: list[str] = []
+    lag_and_shift_exprs: list[pl.Expr] = [
+        pl.col("_sales_causal")
+        .shift(horizon_shift)
+        .over("item_id_code")
+        .cast(pl.Float32)
+        .alias("_shifted_sales"),
     ]
-    df = df.with_columns(
-        [
-            *lag_exprs,
+    if use_lags:
+        lags = _compute_lag_list(horizon_shift)
+        lag_cols = [f"lag_{lag}" for lag in lags]
+        lag_and_shift_exprs.extend(
             pl.col("_sales_causal")
-            .shift(horizon_shift)
-            .over("item_id_code")
-            .alias("_shifted_sales"),
-        ]
-    )
-
-    # Group 2 — Shifted rolling stats (Float32).
-    roll_cols: list[str] = []
-    roll_exprs: list[pl.Expr] = []
-    for window in ROLLING_WINDOWS:
-        mean_col = f"roll_mean_{window}"
-        std_col = f"roll_std_{window}"
-        roll_cols.extend([mean_col, std_col])
-        rkw = _rolling_kwargs(window)
-        roll_exprs.append(
-            pl.col("_shifted_sales")
-            .rolling_mean(**rkw)
+            .shift(lag)
             .over("item_id_code")
             .cast(pl.Float32)
-            .alias(mean_col)
+            .alias(f"lag_{lag}")
+            for lag in lags
         )
-        roll_exprs.append(
-            pl.col("_shifted_sales")
-            .rolling_std(**rkw)
-            .over("item_id_code")
+    df = df.with_columns(lag_and_shift_exprs)
+
+    # Group 2 — Shifted rolling stats & short/long ratio (Float32).
+    roll_cols: list[str] = []
+    if use_rolling:
+        roll_exprs: list[pl.Expr] = []
+        for window in ROLLING_WINDOWS:
+            mean_col = f"roll_mean_{window}"
+            std_col = f"roll_std_{window}"
+            roll_cols.extend([mean_col, std_col])
+            rkw = _rolling_kwargs(window)
+            roll_exprs.append(
+                pl.col("_shifted_sales")
+                .rolling_mean(**rkw)
+                .over("item_id_code")
+                .cast(pl.Float32)
+                .alias(mean_col)
+            )
+            roll_exprs.append(
+                pl.col("_shifted_sales")
+                .rolling_std(**rkw)
+                .over("item_id_code")
+                .fill_null(0.0)
+                .cast(pl.Float32)
+                .alias(std_col)
+            )
+        df = df.with_columns(roll_exprs).with_columns(
+            pl.when(pl.col("roll_mean_28").is_not_null() & (pl.col("roll_mean_28") > 0.0))
+            .then(pl.col("roll_mean_7") / pl.col("roll_mean_28"))
+            .otherwise(0.0)
+            .fill_nan(0.0)
             .fill_null(0.0)
             .cast(pl.Float32)
-            .alias(std_col)
+            .alias("roll_mean_ratio_7_28")
         )
-    df = df.with_columns(roll_exprs)
+        roll_cols.append("roll_mean_ratio_7_28")
 
     # Group 3 — Calendar, SNAP & Events.
     if "date" in df.columns:
         if df.schema["date"] == pl.Date:
-            dom_expr = pl.col("date").dt.day().cast(pl.Int8).alias("day_of_month")
+            date_expr = pl.col("date")
         else:
-            dom_expr = (
-                pl.col("date")
-                .cast(pl.String)
-                .str.to_date()
-                .dt.day()
-                .cast(pl.Int8)
-                .alias("day_of_month")
-            )
+            date_expr = pl.col("date").cast(pl.String).str.to_date()
     else:
-        dom_expr = (
-            (pl.date(2011, 1, 29) + pl.duration(days=pl.col("d").cast(pl.Int64) - 1))
-            .dt.day()
-            .cast(pl.Int8)
-            .alias("day_of_month")
-        )
+        date_expr = pl.date(2011, 1, 29) + pl.duration(days=pl.col("d").cast(pl.Int64) - 1)
+
+    dom_expr = date_expr.dt.day().cast(pl.Int8).alias("day_of_month")
+    woy_expr = date_expr.dt.week().cast(pl.Int8).alias("week_of_year")
 
     df = df.with_columns(
         [
@@ -168,6 +255,7 @@ def build_store_features(
             pl.col("month").cast(pl.Int8),
             pl.col("wday").is_in([1, 2]).cast(pl.Int8).alias("is_weekend"),
             dom_expr,
+            woy_expr,
         ]
     ).with_columns(
         ((pl.col("month") == 12) & (pl.col("day_of_month") == 25))
@@ -176,19 +264,23 @@ def build_store_features(
     )
 
     cat_cols: list[str] = list(CORE_CAT_COLS)
-    calendar_num_cols: list[str] = ["is_weekend", "day_of_month", "is_christmas"]
+    calendar_num_cols: list[str] = ["is_weekend", "day_of_month", "week_of_year", "is_christmas"]
 
     if use_calendar_events:
-        df = df.with_columns(
-            [
-                pl.col("event_name_1_code").cast(pl.Int8),
-                pl.col("event_type_1_code").cast(pl.Int8),
-                pl.col("snap_active").cast(pl.Int8),
-                (pl.col("event_name_1_code") > 0).cast(pl.Int8).alias("has_event"),
-            ]
-        )
+        event_exprs: list[pl.Expr] = [
+            pl.col("event_name_1_code").fill_null(0).cast(pl.Int8).alias("event_name_1_code"),
+            pl.col("event_type_1_code").fill_null(0).cast(pl.Int8).alias("event_type_1_code"),
+            pl.col("snap_active").fill_null(0).cast(pl.Int8).alias("snap_active"),
+            (pl.col("event_name_1_code").fill_null(0) > 0).cast(pl.Int8).alias("has_event"),
+        ]
         cat_cols.extend(EVENT_CAT_COLS)
         calendar_num_cols.append("has_event")
+        if "event_name_2_code" in df.columns:
+            event_exprs.append(
+                (pl.col("event_name_2_code").fill_null(0) > 0).cast(pl.Int8).alias("has_event_2")
+            )
+            calendar_num_cols.append("has_event_2")
+        df = df.with_columns(event_exprs)
 
     # Group 4 — Causal price features (Float32) at (item_id_code, wm_yr_wk) granularity.
     price_cols: list[str] = []
@@ -209,11 +301,13 @@ def build_store_features(
             .with_columns(pl.col("_wk_price").forward_fill().over("item_id_code"))
         )
 
+        wk_p_zero = pl.col("_wk_price").fill_null(0.0)
         price_weekly = price_weekly.with_columns(
             [
                 pl.col("_wk_price").cum_max().over("item_id_code").alias("_exp_max"),
                 pl.col("_wk_price").cum_min().over("item_id_code").alias("_exp_min"),
-                pl.col("_wk_price").fill_null(0.0).cum_sum().over("item_id_code").alias("_exp_sum"),
+                wk_p_zero.cum_sum().over("item_id_code").alias("_exp_sum"),
+                (wk_p_zero * wk_p_zero).cum_sum().over("item_id_code").alias("_exp_sq_sum"),
                 pl.col("_wk_price")
                 .is_not_null()
                 .cast(pl.Float64)
@@ -239,30 +333,52 @@ def build_store_features(
                 pl.when(pl.col("_exp_cnt") > 0)
                 .then(pl.col("_exp_sum") / pl.col("_exp_cnt"))
                 .otherwise(0.0)
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .cast(pl.Float32)
                 .alias("price_expanding_mean"),
+                pl.when(pl.col("_exp_cnt") > 1.0)
+                .then(
+                    (
+                        (
+                            pl.col("_exp_sq_sum")
+                            - (pl.col("_exp_sum") * pl.col("_exp_sum")) / pl.col("_exp_cnt")
+                        )
+                        / (pl.col("_exp_cnt") - 1.0)
+                    )
+                    .clip(lower_bound=0.0)
+                    .sqrt()
+                )
+                .otherwise(0.0)
+                .fill_nan(0.0)
+                .fill_null(0.0)
+                .cast(pl.Float32)
+                .alias("price_expanding_std"),
                 pl.when(pl.col("_exp_max") > 0)
                 .then(pl.col("_wk_price") / pl.col("_exp_max"))
                 .otherwise(0.0)
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .cast(pl.Float32)
                 .alias("price_norm_expanding"),
                 pl.when(pl.col("_roll_4w") > 0)
                 .then(pl.col("_wk_price") / pl.col("_roll_4w"))
                 .otherwise(0.0)
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .cast(pl.Float32)
                 .alias("price_momentum_4w"),
                 pl.when(pl.col("_roll_52w") > 0)
                 .then(pl.col("_wk_price") / pl.col("_roll_52w"))
                 .otherwise(0.0)
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .cast(pl.Float32)
                 .alias("price_momentum_52w"),
                 pl.when(pl.col("_prev_wk").is_not_null() & (pl.col("_prev_wk") > 0))
                 .then((pl.col("_wk_price") - pl.col("_prev_wk")) / pl.col("_prev_wk"))
                 .otherwise(0.0)
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .cast(pl.Float32)
                 .alias("price_change_1w"),
@@ -270,7 +386,10 @@ def build_store_features(
         )
 
         df = df.join(price_weekly, on=["item_id_code", "wm_yr_wk"], how="left").with_columns(
-            pl.col("sell_price").fill_null(0.0).cast(pl.Float32)
+            [
+                pl.col(col).fill_nan(0.0).fill_null(0.0).cast(pl.Float32).alias(col)
+                for col in PRICE_FEATURE_COLS
+            ]
         )
         price_cols = list(PRICE_FEATURE_COLS)
 
@@ -292,36 +411,50 @@ def build_store_features(
         dept_enc = causal_rows.group_by("dept_id_code").agg(
             pl.col("sales").cast(pl.Float64).mean().cast(pl.Float32).alias("enc_dept_mean")
         )
+        cat_enc = causal_rows.group_by("cat_id_code").agg(
+            pl.col("sales").cast(pl.Float64).mean().cast(pl.Float32).alias("enc_cat_mean")
+        )
+        item_wday_enc = causal_rows.group_by(["item_id_code", "wday"]).agg(
+            pl.col("sales").cast(pl.Float64).mean().cast(pl.Float32).alias("enc_item_wday_mean")
+        )
         df = (
             df.join(item_enc, on="item_id_code", how="left")
             .join(dept_enc, on="dept_id_code", how="left")
+            .join(cat_enc, on="cat_id_code", how="left")
+            .join(item_wday_enc, on=["item_id_code", "wday"], how="left")
             .with_columns(
                 [
-                    pl.col("enc_item_mean").fill_null(0.0).cast(pl.Float32),
-                    pl.col("enc_item_std").fill_null(0.0).cast(pl.Float32),
-                    pl.col("enc_dept_mean").fill_null(0.0).cast(pl.Float32),
+                    pl.col(col).fill_nan(0.0).fill_null(0.0).cast(pl.Float32).alias(col)
+                    for col in ENC_FEATURE_COLS
                 ]
             )
         )
-        group5_cols.extend(["enc_item_mean", "enc_item_std", "enc_dept_mean"])
+        group5_cols.extend(ENC_FEATURE_COLS)
 
     if use_sparsity:
+        zero_ind = (pl.col("_shifted_sales") == 0).cast(pl.Float32)
         df = df.with_columns(
             [
-                (pl.col("_shifted_sales") == 0)
-                .cast(pl.Float32)
-                .rolling_mean(**_rolling_kwargs(28))
+                zero_ind.rolling_mean(**_rolling_kwargs(28))
                 .over("item_id_code")
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .cast(pl.Float32)
                 .alias("zero_rate_28"),
+                zero_ind.rolling_mean(**_rolling_kwargs(56))
+                .over("item_id_code")
+                .fill_nan(0.0)
+                .fill_null(0.0)
+                .cast(pl.Float32)
+                .alias("zero_rate_56"),
                 (pl.col("wm_yr_wk") - pl.col("release_wm_yr_wk"))
                 .cast(pl.Float32)
+                .fill_nan(0.0)
                 .fill_null(0.0)
                 .alias("weeks_since_release"),
             ]
         )
-        group5_cols.extend(["zero_rate_28", "weeks_since_release"])
+        group5_cols.extend(SPARSITY_FEATURE_COLS)
 
     df = df.drop(["_sales_causal", "_shifted_sales"]).sort(["item_id_code", "d"])
 
@@ -333,16 +466,6 @@ def build_store_features(
         *price_cols,
         *group5_cols,
     ]
-    assert "lag_365" not in feature_cols
-
-    allowed_feature_dtypes = {pl.Int8, pl.Int16, pl.Int32, pl.Float32}
-    for col in feature_cols:
-        dtype = df.schema[col]
-        if dtype not in allowed_feature_dtypes:
-            raise TypeError(f"Feature column {col!r} has disallowed dtype {dtype!r}")
-    for col in cat_cols:
-        dtype = df.schema[col]
-        if dtype not in (pl.Int8, pl.Int16):
-            raise TypeError(f"Categorical column {col!r} must be Int8/Int16, got {dtype!r}")
+    validate_feature_frame(df, feature_cols, cat_cols)
 
     return df, feature_cols, cat_cols
