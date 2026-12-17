@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Stage](https://img.shields.io/badge/stage-Day%200%20Blueprint%20%26%20Plan-informational)
+
 
 > **Tóm tắt điều hành:** Đồ án nhóm 3 thành viên (14 ngày) giải bài toán dự báo nhu cầu bán lẻ đa cấp **Kaggle M5 Forecasting – Accuracy** (`30,490` chuỗi đáy / `42,840` chuỗi qua `12` tầng phân cấp dưới thước đo **WRMSSE**), thiết kế chuyên biệt để chạy mượt trên **Google Colab Free (`~12.7 GB` RAM, `2 vCPU`, `GPU T4 15 GB`)** với kiến trúc **PA 3 (phân mảnh 10 cửa hàng, Polars `>=1.0` + LightGBM `4.x` + Google Drive Per-Store Checkpoint)** và **Hybrid `A6 HOBBIES` Cross-Store Pooling Ablation**. Tài liệu này ở trạng thái **Day 0 (Planning & Architecture First)** — toàn bộ khung kỹ thuật, ADRs, bản kiểm toán chéo 19 điểm và Smoke CI đã khóa trước khi bắt đầu code Ngày 1.
 
