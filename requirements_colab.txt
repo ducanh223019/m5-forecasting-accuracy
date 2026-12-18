@@ -1,7 +1,0 @@
-# Delta packages ONLY for Google Colab (DO NOT pin numpy/pandas/scipy/sklearn/torch)
-# Preserves Colab's pre-installed CUDA & compiled wheels with zero runtime restarts.
-polars>=1.0
-lightgbm>=4.3
-shap>=0.45
-pyyaml>=6.0
-psutil>=5.9

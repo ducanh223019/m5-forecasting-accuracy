@@ -1,87 +1,139 @@
-# M5 Forecasting – Accuracy: Dự báo Nhu cầu LightGBM Phân mảnh Cửa hàng & Mô phỏng Tồn kho
+# M5 Forecasting Accuracy — Thiết Kế Lại Theo Chuẩn CCDS v2 & Quy Trình Khoa Học 8 Giai Đoạn
 
-[![CI](https://github.com/ducanh223019/m5-forecasting-accuracy/actions/workflows/ci.yml/badge.svg)](https://github.com/ducanh223019/m5-forecasting-accuracy/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Stage](https://img.shields.io/badge/stage-Day%200%20Blueprint%20%26%20Plan-informational)
+Dự án dự báo nhu cầu bán lẻ phân cấp đa cấp độ (**M5 Walmart Hierarchical Retail Demand Forecasting**) được tái thiết kế hoàn toàn từ nguyên lý gốc (*first-principles*) theo cấu trúc **Cookiecutter Data Science v2 (CCDS v2)** và **Quy trình ML End-to-End 8 Giai đoạn (Cổng kiểm soát 0–5)**, bảo đảm chống rò rỉ dữ liệu 8 lớp (Kapoor & Narayanan, 2023), tái lập tất định và bám sát thang chấm đồ án ML.
 
-> **Tóm tắt điều hành:** Đồ án nhóm 3 thành viên (14 ngày) giải bài toán dự báo nhu cầu bán lẻ đa cấp **Kaggle M5 Forecasting – Accuracy** (`30,490` chuỗi đáy / `42,840` chuỗi qua `12` tầng phân cấp dưới thước đo **WRMSSE**), thiết kế chuyên biệt để chạy mượt trên **Google Colab Free (`~12.7 GB` RAM, `2 vCPU`, `GPU T4 15 GB`)** với kiến trúc **PA 3 (phân mảnh 10 cửa hàng, Polars `>=1.0` + LightGBM `4.x` + Checkpoint từng cửa hàng trên Google Drive)** và **Thử nghiệm Bóc tách gộp liên cửa hàng `A6 HOBBIES` (Hybrid Cross-Store Pooling Ablation)**. Tài liệu này ở trạng thái **Ngày 0 (Thiết kế & Kiến trúc trước khi lập trình)** — toàn bộ khung kỹ thuật, ADRs, bản kiểm toán chéo 19 điểm và Smoke CI đã khóa trước khi bắt đầu triển khai Ngày 1.
+> **Tài liệu liên quan:**
+> - Kế hoạch kỹ thuật 8 giai đoạn & Cổng chất lượng 0–5: [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md)
+> - Bảng quy đổi Phiếu chấm điểm, phân công 3 thành viên & chuẩn bị Vấn đáp: [`docs/RUBRIC_AND_TEAM_PLAN.md`](docs/RUBRIC_AND_TEAM_PLAN.md)
+> - Hồ sơ dữ liệu (Gebru et al., 2021): [`references/DATASHEET.md`](references/DATASHEET.md)
+> - Thẻ mô hình (Mitchell et al., 2019): [`models/MODEL_CARD.md`](models/MODEL_CARD.md)
 
 ---
 
-## 1. Kiến trúc Hệ thống (PA 3 trên Google Colab)
+## 1. Stage 0 — Project Charter (Tuyên Ngôn Bài Toán)
 
-```mermaid
-flowchart LR
-    Raw["CSV Kaggle (~325 MB, /content/work_cache/)"] -->|"Polars .unpivot() [TV1]"| Base["base_by_store/*.parquet + category_maps.json (Int16/Int8)"]
-    Raw -->|"Khởi tạo Sparse CSR [TV3]"| Assets["wrmsse_assets.npz (42,840 x 30,490) + feval 4 tầng theo Cửa hàng"]
-    Base -->|"Polars FE tại chỗ (d <= cutoff)"| Train["Vòng lặp PA 3 10 Cửa hàng + Checkpoint Drive [TV2]"]
-    Assets -->|"feval 4 tầng theo Cửa hàng (L3+L8+L9+L12)"| Train
-    Train -->|"Ghép 10 cửa hàng (30,490 x 28, Float32 >= 0)"| Stitch["outputs/predictions/{exp}_{fold}.parquet"]
-    Stitch -->|"WRMSSE 12 tầng + 20k SHAP + Tồn kho 6 kịch bản [TV3]"| Truth["outputs/summary.json + outputs/figures/*.png"]
+### 1.1 Mục tiêu & Tính cần thiết của Machine Learning
+- **Mục tiêu:** Dự báo chính xác doanh số đơn vị hàng ngày trong chân trời **28 ngày tiếp theo** ($h = 28$, tương ứng `d_1914..d_1941`) cho **30.490 chuỗi thời gian cấp đáy** (`item_id × store_id`) và tổng cộng **42.840 chuỗi** trên toàn bộ **12 cấp độ phân cấp** của Walmart tại 3 bang (`CA`, `TX`, `WI`) và 10 cửa hàng.
+- **Vì sao cần Machine Learning (Quality Gate 0):** Các chuỗi bán lẻ M5 có độ thưa cao (*zero-inflation / intermittent demand*), chịu tác động phi tuyến của lịch sự kiện (SuperBowl, Tết/lễ), chương trình trợ cấp **SNAP** theo từng bang, co giãn giá bán (`sell_price`) và hiệu ứng chéo giữa `cat_id`/`dept_id`/`store_id`. Các quy tắc `if-else` thủ công không thể mô hình hóa đồng thời tương tác đa chiều trên 30.490 SKU và liên kết phân cấp 12 tầng.
+
+### 1.2 Đặc tả Toán học (`Input → Output`) & Ràng buộc Suy luận (`Inference-Time Constraints`)
+- **Đầu vào ($X_{i,t}$):**
+  - Định danh phân cấp: `id`, `item_id`, `dept_id`, `cat_id`, `store_id`, `state_id`.
+  - Lịch đã biết trước tại thời điểm dự báo: `wday`, `month`, `year`, sự kiện (`event_name_*`, `event_type_*`), cờ trợ cấp `snap_CA`, `snap_TX`, `snap_WI`.
+  - Giá bán niêm yết hợp lệ theo tuần (`sell_price` theo `(store_id, item_id, wm_yr_wk)`) và biến động giá nhân quả so với quá khứ.
+  - Đặc trưng trễ nhân quả của chuỗi bán hàng lịch sử: $\text{lag} \ge 28$ (`28, 35, 42, 56`) và thống kê trượt dịch chuyển tối thiểu $28$ ngày (`roll_mean_{7,28}`, `roll_std_{7,28}`).
+- **Đầu ra ($\hat{y}_{i, t+1:t+28}$):** Doanh số dự báo không âm ($\hat{y} \ge 0$) cho 28 ngày liên tiếp.
+- **Ràng buộc tại thời điểm suy luận (*Anti-Leakage L2 & L3.1*):**
+  - Tuyệt đối **không** sử dụng giá trị `sales` trong khoảng $[t-27, t+28]$ khi dự báo trực tiếp chân trời 28 ngày.
+  - Trọng số đô-la doanh thu của WRMSSE **chỉ** được tính trên cửa sổ 28 ngày cuối của **tập huấn luyện** thuộc từng fold CV (`L2`).
+  - Tập kiểm thử cuối cùng `d_1914..d_1941` bị khóa hoàn toàn trong suốt Giai đoạn 2–4 (`L1.1`), chỉ mở đúng **1 lần** ở Giai đoạn 5.
+
+### 1.3 Hệ chỉ số Đánh giá (`1 Optimizing + 4 Satisficing` — Andrew Ng)
+
+| Vai trò | Chỉ số | Công thức / Ngưỡng yêu cầu |
+| :--- | :--- | :--- |
+| **Optimizing (1)** | **Hierarchical WRMSSE (12 levels)** | Trung bình có trọng số doanh thu (chuẩn hóa mỗi cấp tổng $= 1/12$, tổng 12 cấp $= 1.0$) của $\text{RMSSE} = \sqrt{\frac{\frac{1}{h}\sum_{t=1}^{h}(y_t - \hat{y}_t)^2}{\frac{1}{n-1}\sum_{t=2}^{n}(y_{\text{train},t} - y_{\text{train},t-1})^2}}$ |
+| **Satisficing #1** | Thời gian huấn luyện CV (5 folds) | `< 45 phút` (`<= 2700s`) trên cấu hình chuẩn |
+| **Satisficing #2** | Bộ nhớ RAM đỉnh (`Peak RAM`) | `< 12 GB` (`<= 12288 MB`, ép kiểu `float32`/`int8..int32`) |
+| **Satisficing #3** | Độ trễ API suy luận (`p95 latency`) | `< 100 ms` cho mỗi yêu cầu `/predict` đơn chuỗi |
+| **Satisficing #4** | Ràng buộc vật lý & Cold-start | Dự đoán không âm ($\hat{y} \ge 0$) và sai số ổn định trên SKU mới phát hành |
+
+### 1.4 Benchmark Proxy (HLP / Heuristic Floor)
+- **Tier-1 Non-ML Proxy:** `SeasonalNaiveBaseline` chu kỳ 7 ngày ($\hat{y}_{i, t+h} = y_{i, t+h-7}$ lặp theo tuần gần nhất, hoặc 28 ngày). Mọi mô hình ML (Tier-2 LightGBM Tweedie trở lên) bắt buộc phải vượt qua mốc này có ý nghĩa thống kê trên 5-fold CV.
+
+---
+
+## 2. Cấu Trúc Dự Án Chuẩn CCDS v2
+
+```text
+m5-forecasting-accuracy/
+├── README.md                 # Tổng quan bài toán, kết quả chính & lệnh chạy tái lập
+├── pyproject.toml            # Khai báo gói `m5_forecasting` & thư viện (uv / pip)
+├── requirements.txt          # Danh sách thư viện chuẩn (`pip install -r requirements.txt`)
+├── configs/                  # Cấu hình YAML (tham số chung, chia CV 5-fold, baseline)
+├── data_raw/                 # Dữ liệu gốc M5 bất biến (chỉ đọc, cấm chỉnh sửa thủ công)
+├── data/
+│   ├── interim/              # Dữ liệu trung gian sau làm sạch & ép kiểu
+│   └── processed/            # Tập đặc trưng & file `folds.csv` cố định
+├── docs/                     # Kế hoạch 8 giai đoạn, đối chiếu Phiếu chấm điểm & phân công 3 SV
+├── notebooks/                # `01-eda.ipynb` (khám phá) & `02-error-analysis.ipynb` (phân tích lỗi)
+├── models/                   # Trọng số mô hình, dự đoán OOF & `MODEL_CARD.md`
+├── references/               # `DATASHEET.md` (hồ sơ dữ liệu & kiểm toán 8 loại Leakage)
+├── reports/figures/          # Biểu đồ sắc nét phục vụ báo cáo & slide thuyết trình
+├── tests/                    # Kiểm thử dữ liệu, chống rò rỉ pipeline & hành vi mô hình (`pytest`)
+└── m5_forecasting/           # Package Python chính (notebook & CLI cùng gọi lại)
+    ├── __main__.py           # Chạy trọn chuỗi DAG 1 lệnh (`python -m m5_forecasting`)
+    ├── config.py             # Đường dẫn, nạp YAML & `seed_everything(42)`
+    ├── dataset.py            # Đọc dữ liệu, ép kiểu & sinh `folds.csv` theo thời gian
+    ├── features.py           # Tạo đặc trưng nhân quả (lag >= 28, LOO target encoding)
+    ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm
+    ├── evaluate.py           # Tính WRMSSE 12 cấp, kiểm định thống kê & Error Analysis
+    └── serve.py              # Demo sản phẩm (FastAPI / Gradio)
 ```
 
 ---
 
-## 2. Khởi chạy nhanh (Google Colab & Phát triển Cục bộ)
+## 3. Cài Đặt & Tái Lập (Setup & Reproducibility)
 
-### Chạy trên Google Colab (Bảo toàn các gói biên dịch CUDA/NumPy sẵn có)
-Cell 1 trong các notebook Colab dùng cờ `--no-deps --no-build-isolation` để cài gói `m5_forecasting` mà không ghi đè wheel hệ thống của Colab:
-
-```python
-!git clone https://github.com/ducanh223019/m5-forecasting-accuracy.git
-%cd m5-forecasting-accuracy
-!git checkout feat/tv1-data-fe  # Đổi sang feat/tv2-modeling hoặc feat/tv3-eval-qa tùy thành viên
-!pip install -q -r requirements_colab.txt
-!pip install -q --no-deps --no-build-isolation -e .
-```
-
-### Phát triển & Kiểm thử Cục bộ (Bản sao CI không cần dữ liệu)
-
+### Cách 1: Dùng `pip` & `requirements.txt` (Khuyến nghị — Chuẩn Rubric đồ án)
 ```bash
-pip install -e ".[dev]"
-pre-commit install
-ruff check .
-ruff format --check .
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e . --no-deps --no-build-isolation
+ruff check m5_forecasting tests
 pytest -q
 ```
 
----
+### Cách 2: Dùng `uv` (Tùy chọn — cài nhanh qua `pyproject.toml`)
+```bash
+uv sync
+uv run ruff check m5_forecasting tests
+uv run pytest -q
+```
 
-## 3. Cấu trúc Repository & Điều hướng Tài liệu
+### Chạy trọn chuỗi DAG bằng 1 lệnh (Clean-Slate Reproducibility)
+```bash
+python -m m5_forecasting                   # Chạy trọn DAG: data -> train -> evaluate
+python -m m5_forecasting --stage data      # Hoặc chạy từng bước: data | train | evaluate
+```
+> *Lưu ý điểm dừng hiện tại (GĐ 1):* Cả 3 entrypoint vẫn bị khóa bằng `NotImplementedError` cho tới khi nghiệm thu Cổng 0–2 và mở triển khai GĐ 2+.
 
-| Đường dẫn | Vai trò | Tài liệu liên kết |
-| :--- | :--- | :--- |
-| **`docs/plan/`** | Khung kiến trúc dự án, 6 quy tắc API/hiệu năng Colab, đặc tả WRMSSE/CV/Model Ladder/SHAP/Inventory, lịch 14 ngày, 6 Step Cards, `UNV-01..08`, Rubric & 10 câu Vấn đáp | [m5_project_framework_and_2week_plan.md](docs/plan/m5_project_framework_and_2week_plan.md) |
-| **`docs/audit/`** | Biên bản phân bổ 2-Wave 6-Subagent & Sổ đối chiếu kiểm định chéo 19 điểm (`XREF-T01..T08`, `XREF-G01..G08`, `XREF-C01..C03`) | [m5_subagent_cross_verification_audit.md](docs/audit/m5_subagent_cross_verification_audit.md) |
-| **`docs/adr/`** | Nhật ký Quyết định Kiến trúc (MADR): PA 3 vs PA 2 trên Colab, LightGBM `4.x` + Polars `Int16/Int8`, CV theo thời gian + WRMSSE + vá lỗi Tồn kho | [docs/adr/README.md](docs/adr/README.md) |
-| **`configs/`** | 4 tệp YAML tách rời chủ sở hữu (`project.yaml`, `features.yaml`, `lgbm_params.yaml`, `eval_inventory.yaml`) | [configs/lgbm_params.yaml](configs/lgbm_params.yaml) |
-| **`src/m5_forecasting/`** | Gói Python cài đặt chuẩn PEP 621 (khởi tạo khung từ Ngày 0 cho lộ trình triển khai Ngày 1–14) | [src/m5_forecasting/__init__.py](src/m5_forecasting/__init__.py) |
-| **`tests/`** | Kiểm thử `pytest` không cần dữ liệu thật (`test_smoke.py` Ngày 0 xanh CI ngay từ Commit #1) | [tests/test_smoke.py](tests/test_smoke.py) |
-| **`data_raw/`** | Hướng dẫn tải 3 tệp CSV M5 từ Kaggle (bỏ qua hoàn toàn trong Git) | [data_raw/README.md](data_raw/README.md) |
-| **`CONTRIBUTING.md`** | Quy trình Git 3 nhánh (`feat/tv1-data-fe`, `feat/tv2-modeling`, `feat/tv3-eval-qa` → `main`), chuẩn Conventional Commits & danh mục kiểm tra PR | [CONTRIBUTING.md](CONTRIBUTING.md) |
+**4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
+1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).
+2. **Khóa phiên bản (`==`):** `requirements.txt` pin chính xác 12 thư viện lõi (đã kiểm chứng trên Python `3.12.2`); `mlflow` và `gradio` tùy chọn sẽ khóa thêm khi cài ở GĐ 4/6.
+3. **Tính tất định thuật toán:** `configs/baseline.yaml` khóa đủ 4 seed LightGBM + `deterministic: true` + `force_col_wise: true`; sắp xếp dữ liệu dùng `kind="mergesort"`; Optuna dùng `TPESampler(seed=42)`.
+4. **Dấu vết môi trường & ngưỡng đối chiếu:** `get_reproducibility_metadata()` ghi nhận phiên bản Python/OS/CPU/thư viện; cùng CPU+OS khớp **bit-for-bit** (`0.0`), khác máy cho phép sai số dấu phẩy động `<= 1e-4` trên WRMSSE.
 
----
-
-## 4. Lộ trình 14 Ngày & Phân công Đều 3 Thành viên (`33.3% / 33.3% / 33.3%`)
-
-| Mốc | Thời điểm | Trạng thái | Mục tiêu & Cổng Nghiệm thu |
-| :--- | :---: | :---: | :--- |
-| **Ngày 0** | Ngày 0 | ✅ Hoàn tất | Khởi tạo repo chuẩn ML, tài liệu Kế hoạch Colab, Kiểm toán 20 XREF, 3 ADRs, 4 YAML khóa, 3 nhánh thành viên & Smoke CI xanh |
-| **Gate 0** | Tối Ngày 2 | ⬜ Chờ triển khai | Tải 3 CSV chuẩn, đóng `UNV-01,04,05,07,08` (`colab_env_snapshot.json`), 10 `base_by_store/`, `wrmsse_assets.npz`, `feval` (`<2 ms`) |
-| **Gate 1** | Tối Ngày 5 | ⬜ Chờ triển khai | Hoàn thiện `features.py` + `test_future_sentinel` đạt 100%, 4 biểu đồ EDA, chấm đủ `M0` & `M1` trên 3 Fold CV |
-| **Gate 2** | Tối Ngày 9 | ⬜ Chờ triển khai | Hoàn tất `M2` (L2) vs `M3` (Tweedie) + Bóc tách `A0..A4, A6` + `M4c` ETS + khóa `frozen_test_iterations.json` + chốt GO/NO-GO `M4a` |
-| **Gate 3** | Tối Ngày 13–14 | ⬜ Chờ triển khai | Locked Test `d_1914..1941` chạy **1 lần** (`valid_sets=None`), `20k` SHAP, phân tích sai số đa chiều 4D, Mô phỏng tồn kho 6 kịch bản, `summary.json`, diễn tập vấn đáp |
-
-- **TV1 — `feat/tv1-data-fe` (`33.3%` / `39.0h` = `19.5h` Tuần 1 + `19.5h` Tuần 2):** Dữ liệu, tiện ích đồng bộ Colab Drive↔`/content/work_cache/` (`config.py`), ETL Polars `.unpivot()`, tạo đặc trưng nhân quả tại chỗ (On-the-Fly Causal FE), chuẩn bị lát cắt `A6 HOBBIES`, 4 biểu đồ EDA, phân mảnh Colab `CA_1..CA_3` & điều tra thiếu hàng Top-10 SKU.
-- **TV2 — `feat/tv2-modeling` (`33.3%` / `39.0h` = `19.5h` Tuần 1 + `19.5h` Tuần 2):** Chia tập CV theo thời gian (`splits.py`), các mô hình nền (`sNaive`, `MA-28`, `Croston/SBA`, `Ridge`), LightGBM Tweedie PA 3 (`train_lgbm.py`), hiệu chỉnh Ngày 9 (`frozen_test_iterations.json`), M4 Direct-4-Week, phân mảnh Colab `CA_4, TX_1..TX_3` & huấn luyện lại 1 lần cho Locked Test.
-- **TV3 — `feat/tv3-eval-qa` (`33.3%` / `39.0h` = `19.5h` Tuần 1 + `19.5h` Tuần 2):** Bộ tính WRMSSE 12 tầng + `feval` 4 tầng theo cửa hàng, toàn bộ `pytest` chống rò rỉ, `run_pipeline.py`, `M4c` `statsmodels` L1–L5 ETS, phân mảnh Colab `WI_1..WI_3`, `20k` SHAP, Mô phỏng tồn kho 6 kịch bản & tích hợp báo cáo/diễn tập vấn đáp.
+### Chạy dịch vụ API dự báo (Stage 6 Skeleton)
+```bash
+uvicorn m5_forecasting.serve:app --host 0.0.0.0 --port 8000
+# Kiểm tra: GET http://127.0.0.1:8000/health | Swagger UI: http://127.0.0.1:8000/docs
+```
 
 ---
 
-## 5. Nguồn Tham khảo & Bản quyền
+## 4. Bảng Tổng Kết Thí Nghiệm (Experiment Results Summary Template)
 
-- **Chuẩn mực cuộc thi & Benchmark chính thức:** [Mcompetitions/M5-methods](https://github.com/Mcompetitions/M5-methods), Hạng 1 `YJ_STU` ([Kaggle #163684](https://www.kaggle.com/competitions/m5-forecasting-accuracy/discussion/163684)), Hạng 2 `Matthias` ([matthiasanderer/m5-accuracy-competition](https://github.com/matthiasanderer/m5-accuracy-competition), [Kaggle #164599](https://www.kaggle.com/competitions/m5-forecasting-accuracy/discussion/164599)), `kyakovlev` kernels ([Simple FE](https://www.kaggle.com/code/kyakovlev/m5-simple-fe)), và evaluator `m5a_eval.py` / `sibmike`.
-- **Chuẩn cấu trúc Repo:** Tham khảo từ `drivendataorg/cookiecutter-data-science` (v2), `GokuMohandas/Made-With-ML`, `ashleve/lightning-hydra-template`, `microsoft/forecasting`, `Nixtla/statsforecast` & `unit8co/darts`.
-- **Giấy phép:** Mã nguồn phát hành theo [MIT License](LICENSE). Dữ liệu Walmart M5 thuộc bản quyền cuộc thi Kaggle và tuân theo điều khoản sử dụng của Kaggle (không lưu trữ trong repository).
+> Trạng thái hiện tại: **Khung hạ tầng Stage 1 hoàn tất (Gate 0–1)** — chưa chạy huấn luyện trên dữ liệu thực trước khi hoàn tất Gate 2 EDA & Leakage Audit.
+
+| Exp ID | Giả thuyết & Thay đổi (chỉ 1 biến) | Mô hình | Val WRMSSE (mean ± std) | Train Time (s) | Peak RAM (MB) | Quyết định | Ghi chú |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `E00` | Sàn tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | *TBD (Stage 3)* | *TBD* | *TBD* | `baseline` | Tier-1 Non-ML Proxy |
+| `E01` | Baseline ML đầu tiên trên `folds.csv` cố định | `LightGBM Tweedie (v1.1)` | *TBD (Stage 3)* | *TBD* | *TBD* | *TBD* | Tier-2 End-to-End Baseline |
+| `E02` | Bổ sung `CausalLagRollingTransformer` ($\text{lag} \ge 28$) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 Tabular FE |
+| `E03` | Bổ sung `InFoldTargetEncoder` (LOO in-fold) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Kiểm định chống `L1.2` |
+| `E04..En` | Đa dạng mô hình (CatBoost/XGBoost/Ridge) & OOF Blend | `Ensemble` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Chỉ chọn trên OOF CV |
+
+---
+
+## 5. Phân Công Vai Trò 3 Thành Viên (`TV1`, `TV2`, `TV3`)
+
+Chi tiết ánh xạ theo Phiếu chấm điểm (`8.0` điểm nhóm + `2.0` điểm vấn đáp cá nhân, tổng quỹ nhóm tối đa `24.0`), nhật ký Task Log và ngân hàng câu hỏi bảo vệ xem tại [`docs/RUBRIC_AND_TEAM_PLAN.md`](docs/RUBRIC_AND_TEAM_PLAN.md).
+
+| Thành viên | Vai trò chính | Module & Tài liệu phụ trách | Giai đoạn chủ trì |
+| :--- | :--- | :--- | :--- |
+| **TV1** | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) |
+| **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) |
+| **TV3** | **Evaluation, XAI, Serving & Deployment Lead** | `evaluate.py`, `serve.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, FastAPI/Gradio Demo) |

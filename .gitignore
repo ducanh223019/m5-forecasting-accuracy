@@ -1,98 +1,44 @@
-# === 1. Raw & Interim Data (Never Track) ===
-data_raw/*
-!data_raw/.gitkeep
-!data_raw/README.md
-data/raw/
-data/interim/
-
-# === 2. Processed Data (Ignore all EXCEPT tiny JSON contracts/maps) ===
-data_processed/*
-!data_processed/.gitkeep
-!data_processed/category_maps.json
-!data_processed/schema_contract.json
-
-# === 3. Outputs (Ignore heavy preds/models; track summaries, metrics, figures) ===
-outputs/*
-!outputs/.gitkeep
-!outputs/summary.json
-!outputs/colab_env_snapshot.json
-!outputs/unv_probe_report.json
-!outputs/metrics/
-outputs/metrics/*
-!outputs/metrics/.gitkeep
-!outputs/metrics/*.json
-!outputs/metrics/experiments.csv
-!outputs/figures/
-outputs/figures/*
-!outputs/figures/.gitkeep
-!outputs/figures/*.png
-!outputs/figures/*.svg
-!outputs/preds_test_frozen/
-outputs/preds_test_frozen/*
-!outputs/preds_test_frozen/.gitkeep
-!outputs/preds_test_frozen/run_manifest.json
-!outputs/models/
-outputs/models/*
-!outputs/models/.gitkeep
-!outputs/predictions/
-outputs/predictions/*
-!outputs/predictions/.gitkeep
-
-# === 4. Global ML Data, Binary & Model Weight Safeguards ===
-*.csv
-*.tsv
-*.parquet
-*.feather
-*.arrow
-*.ipc
-*.sqlite
-*.sqlite3
-*.db
-*.h5
-*.hdf5
-*.pkl
-*.pickle
-*.joblib
-*.pt
-*.pth
-*.ckpt
-*.onnx
-*.safetensors
-*.lgb
-*.cbm
-*.ubj
-*.zip
-*.tar.gz
-*.7z
-models/*
-!models/.gitkeep
-!outputs/metrics/experiments.csv
-
-# === 5. Secrets & Credentials (CRITICAL) ===
-kaggle.json
-.kaggle/
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-secrets/
-
-# === 6. Python, Jupyter, Experiment Trackers & OS ===
+# Virtual environments & Python caches
+.venv/
+venv/
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
 .eggs/
 build/
 dist/
-.venv/
-venv/
+
+# Test, lint & type-check caches
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# Experiment tracking & local databases
 mlruns/
-wandb/
-catboost_info/
+mlflow.db
+reports/experiments.csv
+
+# Raw data (immutable — keep 5 large M5 CSVs ignored while tracking .gitkeep and README.md)
+data_raw/*
+!data_raw/.gitkeep
+!data_raw/README.md
+data_raw/*.csv
+
+# CCDS v2 data & model artifacts (keep .gitkeep & MODEL_CARD.md)
+data/interim/*
+!data/interim/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+models/*
+!models/.gitkeep
+!models/MODEL_CARD.md
+reports/figures/*
+!reports/figures/.gitkeep
+
+# Local environment & OS artifacts
+.env
 .DS_Store
 Thumbs.db

@@ -1,0 +1,68 @@
+project:
+  name: m5-forecasting
+  seed: 42
+  horizon: 28
+  num_hierarchy_levels: 12
+  optimizing_metric: WRMSSE
+
+paths:
+  raw_data_dir: data_raw
+  interim_dir: data/interim
+  processed_dir: data/processed
+  models_dir: models
+  reports_dir: reports
+  figures_dir: reports/figures
+
+data:
+  files:
+    - calendar.csv
+    - sales_train_validation.csv
+    - sales_train_evaluation.csv
+    - sell_prices.csv
+    - sample_submission.csv
+  valid_end_day: 1913
+  test_start_day: 1914
+  test_end_day: 1941
+  id_cols:
+    - id
+    - item_id
+    - dept_id
+    - cat_id
+    - store_id
+    - state_id
+  group_cols:
+    - id
+  time_col: d_num
+  target_col: sales
+
+features:
+  lags:
+    - 28
+    - 35
+    - 42
+    - 56
+  rolling_windows:
+    - 7
+    - 28
+  min_lag: 28
+  target_encoding:
+    group_cols:
+      - item_id
+      - store_id
+    smoothing: 10.0
+    output_col: te_sales
+
+satisficing_thresholds:
+  max_train_time_sec: 2700.0
+  max_ram_mb: 12288.0
+  max_latency_ms: 100.0
+  min_pred: 0.0
+
+reproducibility:
+  seed: 42
+  deterministic: true
+  force_col_wise: true
+  sort_kind: mergesort
+  optuna_sampler: TPESampler
+  same_machine_max_abs_diff: 0.0
+  cross_platform_wrmsse_tol: 1.0e-4

@@ -1,0 +1,9 @@
+cv:
+  strategy: expanding_origin
+  n_splits: 5
+  horizon: 28
+  embargo_days: 0
+  mode: expanding
+  rolling_window_days: null
+  folds_filename: folds.csv
+  weight_window_days: 28
