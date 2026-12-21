@@ -1,4 +1,9 @@
-"""Configuration loading, path resolution, and reproducibility utilities."""
+"""Nạp cấu hình YAML, phân giải đường dẫn chuẩn CCDS v2 và cố định tái lập.
+
+Cung cấp nền tảng dùng chung cho mọi nút của DAG `data -> train -> evaluate` (GĐ 0–7).
+Thuộc phạm vi hạ tầng do TV2 chủ trì cùng TV1/TV3 (hạng mục `T01` trong kế hoạch nhóm).
+Cố định `M5_FORECAST_HORIZON=28`, `seed` xác định và tách biệt thư mục dữ liệu thô/xử lý.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ from typing import Any
 import numpy as np
 import yaml
 
+# Các hằng số bất biến theo luật cuộc thi M5: dự báo 28 ngày, 12 cấp phân cấp, WRMSSE.
 M5_FORECAST_HORIZON: int = 28
 M5_NUM_HIERARCHY_LEVELS: int = 12
 M5_OPTIMIZING_METRIC: str = "WRMSSE"
@@ -21,23 +27,21 @@ DEFAULT_SEED: int = 42
 
 
 def _default_project_root() -> Path:
-    """Return repository root inferred relative to this module."""
+    """Trả về đường dẫn thư mục gốc repository suy ra từ vị trí module hiện tại."""
     return Path(__file__).resolve().parent.parent
 
 
 def resolve_raw_data_dir(project_root: Path | None = None) -> Path:
-    """Resolve the raw data directory, preferring ``data_raw/`` over ``data/raw/``.
+    """Xác định thư mục dữ liệu thô, ưu tiên `data_raw/` hơn `data/raw/`.
 
-    Parameters
-    ----------
-    project_root:
-        Optional repository root directory. Defaults to the parent of ``m5_forecasting/``.
+    Giữ tương thích ngược với cấu trúc `data_raw/` sẵn có của dự án.
 
-    Returns
-    -------
-    Path
-        Path to ``<root>/data_raw`` if it exists and contains at least one ``.csv`` or
-        ``.gitkeep`` file; otherwise ``<root>/data/raw``.
+    Tham số:
+        project_root: Thư mục gốc tùy chọn; mặc định lấy thư mục cha của `m5_forecasting/`.
+
+    Trả về:
+        Đường dẫn `<root>/data_raw` nếu tồn tại và chứa `.csv` hoặc `.gitkeep`;
+        ngược lại trả về `<root>/data/raw`.
     """
     root = Path(project_root) if project_root is not None else _default_project_root()
     legacy_raw = root / "data_raw"
@@ -50,7 +54,7 @@ def resolve_raw_data_dir(project_root: Path | None = None) -> Path:
 
 @dataclass(frozen=True)
 class M5Paths:
-    """Immutable container of canonical CCDS v2 project paths."""
+    """Tập hợp đường dẫn bất biến chuẩn CCDS v2 để tránh ghi đè chéo dữ liệu."""
 
     root: Path
     raw_data_dir: Path
@@ -63,7 +67,7 @@ class M5Paths:
 
     @classmethod
     def from_root(cls, project_root: Path | None = None) -> M5Paths:
-        """Construct ``M5Paths`` anchored at ``project_root`` (or repository root)."""
+        """Khởi tạo `M5Paths` neo theo `project_root` (hoặc gốc repository)."""
         root = (
             Path(project_root).resolve()
             if project_root is not None
@@ -82,7 +86,15 @@ class M5Paths:
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Recursively merge ``override`` into a copy of ``base``."""
+    """Gộp đệ quy dict `override` vào bản sao của `base` mà không sửa tại chỗ.
+
+    Tham số:
+        base: Từ điển cấu hình nền ban đầu.
+        override: Từ điển cấu hình ghi đè các khóa tương ứng.
+
+    Trả về:
+        Từ điển mới đã kết hợp sâu giữa `base` và `override`.
+    """
     merged: dict[str, Any] = dict(base)
     for key, value in override.items():
         if key in merged and isinstance(merged[key], dict) and isinstance(value, dict):
@@ -93,7 +105,18 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def _read_yaml_dict(path: Path) -> dict[str, Any]:
-    """Load a YAML file and ensure its top-level structure is a dictionary."""
+    """Đọc file YAML và bảo đảm cấu trúc cấp cao nhất là một `dict`.
+
+    Tham số:
+        path: Đường dẫn file YAML cần đọc.
+
+    Trả về:
+        Nội dung cấu hình dạng từ điển (rỗng nếu file trống).
+
+    Ngoại lệ:
+        FileNotFoundError: Khi file không tồn tại.
+        ValueError: Khi cấu trúc cấp cao nhất không phải ánh xạ YAML.
+    """
     if not path.is_file():
         raise FileNotFoundError(f"Configuration file not found: {path}")
     with path.open("r", encoding="utf-8") as fh:
@@ -109,22 +132,22 @@ def load_config(
     config_path: Path | str | None = None,
     base_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Load ``configs/base.yaml`` and deep-merge an optional experiment config file.
+    """Nạp `configs/base.yaml` và gộp sâu file ghi đè thử nghiệm nếu có.
 
-    Parameters
-    ----------
-    config_path:
-        Optional override YAML path (absolute, relative to CWD, or relative to repo root).
-    base_path:
-        Optional base YAML path. Defaults to ``configs/base.yaml`` inside the repository.
+    Tham số:
+        config_path: Đường dẫn YAML ghi đè (tuyệt đối, theo CWD, hoặc theo gốc repo).
+        base_path: Đường dẫn YAML nền; mặc định là `configs/base.yaml`.
 
-    Returns
-    -------
-    dict[str, Any]
-        Merged configuration dictionary.
+    Trả về:
+        Từ điển cấu hình đã hợp nhất.
+
+    Ngoại lệ:
+        FileNotFoundError: Khi không tìm thấy file nền hoặc file ghi đè.
+        ValueError: Khi file YAML không phải ánh xạ hợp lệ ở cấp cao nhất.
     """
     paths = M5Paths.from_root()
     resolved_base = Path(base_path) if base_path is not None else paths.configs_dir / "base.yaml"
+    # Cho phép truyền đường dẫn tương đối theo CWD hoặc theo gốc repo để CLI linh hoạt.
     if not resolved_base.is_absolute() and not resolved_base.exists():
         resolved_base = paths.root / resolved_base
 
@@ -139,22 +162,20 @@ def load_config(
 
 
 def seed_everything(seed: int = DEFAULT_SEED) -> int:
-    """Seed Python, NumPy, and (if installed) PyTorch RNGs deterministically.
+    """Cố định seed xác định cho Python, NumPy và PyTorch (nếu đã cài đặt).
 
-    Parameters
-    ----------
-    seed:
-        Non-negative integer random seed.
+    Tham số:
+        seed: Số nguyên không âm dùng làm hạt giống ngẫu nhiên.
 
-    Returns
-    -------
-    int
-        The seed value applied.
+    Trả về:
+        Giá trị `seed` đã áp dụng.
     """
+    # Đặt biến môi trường xác định cho bảng băm Python và kernel ma trận cuBLAS.
     os.environ["PYTHONHASHSEED"] = str(seed)
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(seed)
     np.random.seed(seed)
+    # PyTorch là tùy chọn vì nhánh baseline/chính dùng GBDT dạng bảng.
     try:
         import torch
 
@@ -172,7 +193,14 @@ def seed_everything(seed: int = DEFAULT_SEED) -> int:
 
 
 def get_reproducibility_metadata(seed: int = DEFAULT_SEED) -> dict[str, Any]:
-    """Capture Python, platform, hardware, and core package versions for run provenance."""
+    """Thu thập phiên bản Python, nền tảng, phần cứng và gói lõi để truy vết lần chạy.
+
+    Tham số:
+        seed: Giá trị seed đã dùng cho lần chạy cần ghi nhận.
+
+    Trả về:
+        Từ điển metadata gồm `seed`, `python_version`, `platform`, `machine`, `packages`.
+    """
     tracked_packages = ("numpy", "pandas", "scikit-learn", "scipy", "lightgbm", "pandera")
     pkg_versions: dict[str, str] = {}
     for pkg in tracked_packages:

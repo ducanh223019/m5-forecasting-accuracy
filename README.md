@@ -98,7 +98,7 @@ uv run pytest -q
 python -m m5_forecasting                   # Chạy trọn DAG: data -> train -> evaluate
 python -m m5_forecasting --stage data      # Hoặc chạy từng bước: data | train | evaluate
 ```
-> *Lưu ý điểm dừng hiện tại (GĐ 1):* Cả 3 entrypoint vẫn bị khóa bằng `NotImplementedError` cho tới khi nghiệm thu Cổng 0–2 và mở triển khai GĐ 2+.
+> *Lưu ý điểm dừng hiện tại (Hoàn tất GĐ 2 / Gate 2 PASS & sẵn sàng `T03`):* Các helper EDA, kiểm toán rò rỉ 8 lớp (`L1.1–L3.3`), `StructuralZeroTransformer` và `data/processed/folds.csv` đã hoàn tất kiểm chứng (`72/72 pytest`, `ruff` sạch). Ba entrypoint DAG (`prepare_dataset()`, `run_training()`, `run_evaluation()`) vẫn được khóa an toàn bằng `NotImplementedError` cho tới khi tích hợp GĐ 3 (`T04` Baseline của TV2); tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).
@@ -114,9 +114,17 @@ uvicorn m5_forecasting.serve:app --host 0.0.0.0 --port 8000
 
 ---
 
-## 4. Bảng Tổng Kết Thí Nghiệm (Experiment Results Summary Template)
+## 4. Tiến Độ Hiện Tại & Bảng Tổng Kết Thí Nghiệm
 
-> Trạng thái hiện tại: **Khung hạ tầng Stage 1 hoàn tất (Gate 0–1)** — chưa chạy huấn luyện trên dữ liệu thực trước khi hoàn tất Gate 2 EDA & Leakage Audit.
+> **Trạng thái hiện tại:** **Hoàn tất Giai đoạn 0–2 (`Gate 0–2 PASS`) & sẵn sàng Giai đoạn 3 của TV1 (`T03`)** — đã hoàn thiện EDA 5 câu hỏi (`d_1..d_1913`), 4 biểu đồ 300 DPI (`reports/figures/eda_*.png`), hồ sơ [`references/DATASHEET.md`](references/DATASHEET.md) + kiểm toán **8/8 loại Data Leakage (`L1.1–L3.3` PASS)**, `data/processed/folds.csv` (5-fold Expanding Origin, `9.285` dòng, `max_d = 1913`), `StructuralZeroTransformer`, chú thích tiếng Việt cho 12/12 file `.py`, và `72/72` kiểm thử `pytest` pass (`Peak RSS ~6,51 GB < 12 GB`). Tập `d_1914..d_1941` niêm phong tuyệt đối; sẵn sàng chuyển tiếp sang **GĐ 3 (`T04` — TV2 Baseline Tầng 1–2 & 3 Sanity Checks)**.
+
+### Tóm tắt Phát hiện Chính Giai đoạn 2 (EDA & Leakage Audit — `d_1..d_1913`)
+- **Thừa số 0 & Gián đoạn (SBC):** `68,20%` ô bằng `0` toàn tập (`59,70%` vùng đang bán), `skewness = 17,21`, **`91,08%`** chuỗi đang bán thuộc nhóm `Intermittent` (`72,83%`) + `Lumpy` (`18,25%`) $\rightarrow$ cơ sở trực tiếp chọn hàm mất mát **Tweedie/Poisson** và **WRMSSE 12 cấp**.
+- **Số 0 cấu trúc:** `12.299.413` ô (`21,09%` toàn tập, `30,92%` tổng số ô `0`) nằm trước tuần `wm_yr_wk` có giá bán đầu tiên với **`0` giao dịch dương** $\rightarrow$ tách nhân quả bằng `StructuralZeroTransformer`.
+- **Phân cấp, Lịch & SNAP:** Cộng tính 12 cấp (`42.840` chuỗi) có sai số `0.0`; cuối tuần tăng ~36–38%; ngày SNAP tăng mạnh theo bang (**`WI +21,78%`**, **`TX +11,49%`**, **`CA +7,98%`**); `FOODS` đổi giá tuần `1,65%` (gấp đôi `HOBBIES`/`HOUSEHOLD`).
+- **Dịch chuyển phân bố & Lệch mùa vụ (`L3.3`):** Adversarial Validation (`d_1886..d_1913` vs `d_1830..d_1885`) đạt `ROC-AUC = 0,9962` (có `month`) và `0,8570` (bỏ `month`); **`22/28` ngày (`78,57%`)** của tập Test `d_1914..d_1941` rơi vào tháng 5 (ngoài cửa sổ Val tháng 12–4).
+
+### Bảng Tổng Kết Thí Nghiệm (Experiment Results Summary Template)
 
 | Exp ID | Giả thuyết & Thay đổi (chỉ 1 biến) | Mô hình | Val WRMSSE (mean ± std) | Train Time (s) | Peak RAM (MB) | Quyết định | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -134,6 +142,6 @@ Chi tiết ánh xạ theo Phiếu chấm điểm (`8.0` điểm nhóm + `2.0` đ
 
 | Thành viên | Vai trò chính | Module & Tài liệu phụ trách | Giai đoạn chủ trì |
 | :--- | :--- | :--- | :--- |
-| **TV1** | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) |
+| **TV1** — **Lê Nguyễn Đức Anh** (`2451060001`) | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) — **Hoàn tất `T02–T03` (Gate 2 PASS)** |
 | **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) |
 | **TV3** | **Evaluation, XAI, Serving & Deployment Lead** | `evaluate.py`, `serve.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, FastAPI/Gradio Demo) |

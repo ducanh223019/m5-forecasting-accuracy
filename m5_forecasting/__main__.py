@@ -1,4 +1,10 @@
-"""Single-command acyclic DAG entrypoint for the M5 Forecasting pipeline."""
+"""Điểm vào dòng lệnh (CLI) đơn nhất cho DAG không chu trình của pipeline M5.
+
+Thực thi các bước `data -> train -> evaluate` theo đúng thứ tự tô-pô (GĐ 0–7).
+Hạ tầng điều phối chung do TV1, TV2 và TV3 phối hợp theo từng chặng phụ trách.
+Cố định `seed` trước khi chạy; chặn thực thi trước Gate 0–2 (`data`/`train`) và
+Gate 0–4 (`evaluate`).
+"""
 
 from __future__ import annotations
 
@@ -12,6 +18,7 @@ from m5_forecasting.dataset import prepare_dataset
 from m5_forecasting.evaluate import run_evaluation
 from m5_forecasting.train import run_training
 
+# Thứ tự tô-pô bắt buộc: chuẩn bị dữ liệu trước khi huấn luyện và đánh giá.
 DAG_STAGES: tuple[str, ...] = ("data", "train", "evaluate")
 StageChoice = Literal["all", "data", "train", "evaluate"]
 
@@ -21,10 +28,22 @@ def run_pipeline(
     config_path: Path | str | None = None,
     project_root: Path | None = None,
 ) -> list[str]:
-    """Execute one or all stages of the M5 DAG in strict topological order.
+    """Chạy một hoặc toàn bộ giai đoạn của DAG M5 theo đúng thứ tự tô-pô.
 
-    Note that prior to Gate 0–2 approval, the underlying stage entrypoints raise
-    ``NotImplementedError`` so no unapproved ML execution occurs on ``data_raw/``.
+    Trước khi hoàn tất duyệt Gate 0–2 (`data`/`train`) và Gate 0–4 (`evaluate`), các hàm
+    giai đoạn bên dưới sẽ ném `NotImplementedError` để tránh chạy ML chưa được phê duyệt.
+
+    Tham số:
+        stage: Tên giai đoạn cần chạy (`"all"`, `"data"`, `"train"`, `"evaluate"`).
+        config_path: Đường dẫn file YAML ghi đè tùy chọn trên nền `configs/base.yaml`.
+        project_root: Thư mục gốc dự án; mặc định tự suy ra từ vị trí module.
+
+    Trả về:
+        Danh sách tên các giai đoạn đã thực thi theo đúng thứ tự.
+
+    Ngoại lệ:
+        ValueError: Nếu `stage` không thuộc tập giai đoạn hợp lệ của DAG.
+        NotImplementedError: Nếu giai đoạn được chọn vẫn đang bị khóa bởi Gate 0–2/0–4.
     """
     valid_stages = ("all", *DAG_STAGES)
     if stage not in valid_stages:
@@ -32,6 +51,7 @@ def run_pipeline(
 
     cfg = load_config(config_path)
     paths = M5Paths.from_root(project_root)
+    # Cố định seed trước khi chạy bất kỳ giai đoạn nào để bảo đảm tính tái lập.
     seed = int(cfg.get("project", {}).get("seed", DEFAULT_SEED))
     seed_everything(seed)
 
@@ -49,7 +69,14 @@ def run_pipeline(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Parse CLI arguments and run the requested DAG stage(s)."""
+    """Phân tích tham số dòng lệnh và kích hoạt giai đoạn DAG được yêu cầu.
+
+    Tham số:
+        argv: Danh sách đối số CLI tùy chọn (mặc định đọc từ `sys.argv`).
+
+    Trả về:
+        Mã thoát `0` khi pipeline hoàn tất thành công.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m m5_forecasting",
         description="Run the deterministic M5 Forecasting DAG (data -> train -> evaluate).",

@@ -1,4 +1,10 @@
-"""Layer 2 tests: determinism, path/config resolution, temporal CV, and anti-leakage."""
+"""Kiểm thử lớp 2: tính tất định, cấu hình/đường dẫn, `temporal CV` và chống rò rỉ dữ liệu.
+
+Vị trí trong DAG `data -> train -> evaluate`: kiểm tra cả 3 giai đoạn ở quy mô tổng hợp
+(kế hoạch GĐ 1, 3–4). Phụ trách: TV2 (`Modeling, Experimentation & Tuning Lead`).
+Quy tắc chống rò rỉ chính: bắt buộc `lag >= 28` (`L3.1`), `groupby("id")` khi dịch chuyển
+(`L3.2`), mã hóa mục tiêu `LOO` nội bộ từng `fold` (`L1.2`) và cô lập `embargo_days`.
+"""
 
 from __future__ import annotations
 
@@ -30,6 +36,7 @@ from m5_forecasting.train import run_training
 
 
 def test_seed_everything_produces_identical_sequences() -> None:
+    """Kiểm tra `seed_everything(42)` cho cùng chuỗi ngẫu nhiên Python và NumPy để tái lập."""
     returned = seed_everything(42)
     assert returned == 42
     assert os.environ["PYTHONHASHSEED"] == "42"
@@ -45,6 +52,7 @@ def test_seed_everything_produces_identical_sequences() -> None:
 
 
 def test_resolve_raw_data_dir_priority_and_fallback(tmp_path: Path) -> None:
+    """Kiểm tra thứ tự ưu tiên chọn thư mục dữ liệu thô (`data_raw` có dữ liệu hay `data/raw`)."""
     fallback = resolve_raw_data_dir(tmp_path)
     assert fallback == tmp_path / "data" / "raw"
 
@@ -61,6 +69,7 @@ def test_resolve_raw_data_dir_priority_and_fallback(tmp_path: Path) -> None:
 
 
 def test_load_config_loads_base_and_merges_overrides() -> None:
+    """Kiểm tra `load_config` nạp `base.yaml` và hợp nhất đúng tệp ghi đè `cv`/`baseline`."""
     base_cfg = load_config()
     assert base_cfg["project"]["seed"] == 42
     assert base_cfg["project"]["horizon"] == 28
@@ -78,6 +87,7 @@ def test_load_config_loads_base_and_merges_overrides() -> None:
 
 
 def test_build_temporal_folds_deduplicates_sorts_and_enforces_embargo() -> None:
+    """Kiểm tra chia `fold` mở rộng khử trùng, sắp xếp và giữ `embargo` để chống rò rỉ `L3.1`."""
     unsorted_duped = [10, 5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     folds = build_temporal_folds(
         day_indices=unsorted_duped,
@@ -99,6 +109,7 @@ def test_build_temporal_folds_deduplicates_sorts_and_enforces_embargo() -> None:
         assert len(train_d) >= 1
         assert len(val_d) == 4
         assert np.array_equal(val_d, np.arange(val_d[0], val_d[0] + 4))
+        # Khoảng cách `embargo_days=2` đảm bảo `val` không sát ngày cuối `train` (chống `L3.1`).
         assert int(train_d.max()) + 2 < int(val_d.min())
         val_windows.append(val_d.tolist())
 
@@ -109,6 +120,7 @@ def test_build_temporal_folds_deduplicates_sorts_and_enforces_embargo() -> None:
 
 
 def test_build_temporal_folds_rolling_mode_and_validation_errors() -> None:
+    """Kiểm tra chế độ `rolling` giữ cố định độ dài cửa sổ và bắt lỗi tham số không hợp lệ."""
     days = list(range(1, 51))
     rolling = build_temporal_folds(
         day_indices=days,
@@ -129,7 +141,7 @@ def test_build_temporal_folds_rolling_mode_and_validation_errors() -> None:
     with pytest.raises(ValueError, match="rolling_window_days"):
         build_temporal_folds(days, n_splits=2, horizon=7, mode="rolling", rolling_window_days=0)
 
-    # Boundary: len(unique_days) == n_splits * horizon + embargo_days must fail (strict >)
+    # Biên: `len(unique_days) == n_splits * horizon + embargo_days` phải báo lỗi (cần `>` chặt).
     with pytest.raises(ValueError, match="Insufficient unique days"):
         build_temporal_folds(list(range(1, 15)), n_splits=2, horizon=7, embargo_days=0)
 
@@ -148,11 +160,13 @@ def test_build_temporal_folds_rolling_mode_and_validation_errors() -> None:
 
 @pytest.mark.parametrize("bad_days", [[0, 1, 2, 3, 4, 5], [-2, 1, 2, 3, 4, 5]])
 def test_build_temporal_folds_rejects_non_positive_days(bad_days: list[int]) -> None:
+    """Kiểm tra `build_temporal_folds` từ chối chỉ số ngày `<= 0` để giữ thứ tự `d_num >= 1`."""
     with pytest.raises(ValueError, match=">= 1"):
         build_temporal_folds(bad_days, n_splits=1, horizon=2)
 
 
 def test_causal_lag_rolling_transformer_rejects_leaky_lags_and_prevents_future_leakage() -> None:
+    """Kiểm tra `CausalLagRollingTransformer` cấm `lag < 28` và miễn nhiễm tương lai (`L3.1`)."""
     df = pd.DataFrame(
         {
             "id": ["S1"] * 40,
@@ -170,14 +184,16 @@ def test_causal_lag_rolling_transformer_rejects_leaky_lags_and_prevents_future_l
         rolling_windows=(7,),
         min_lag=28,
     )
+    # Xáo trộn dòng trước khi `fit`/`transform` nhằm đảm bảo bộ biến đổi tự sắp xếp nội bộ
+    # theo thời gian và giữ nguyên chỉ số dòng gốc (chống xáo trộn rò rỉ `L3.2`).
     shuffled = df.sample(frac=1.0, random_state=42)
     out_1 = transformer.fit_transform(shuffled)
     out_2 = transformer.transform(shuffled)
     pd.testing.assert_frame_equal(out_1, out_2)
     assert out_1.index.equals(shuffled.index)
 
-    # Mutating future sales inside the forecast window [t-27..40] must not alter row d_num=40
-    # features, because min_lag=28 only looks at d_num <= 12.
+    # Thay đổi `sales` trong khoảng `[13..40]` không được làm đổi đặc trưng của ngày `d_num=40`,
+    # vì với `min_lag=28` mô hình chỉ được nhìn lịch sử `d_num <= 12` (chống rò rỉ `L3.1`).
     mutated = shuffled.copy()
     mutated.loc[mutated["d_num"] >= 13, "sales"] = 99999.0
     out_mutated = transformer.transform(mutated)
@@ -192,6 +208,7 @@ def test_causal_lag_rolling_transformer_rejects_leaky_lags_and_prevents_future_l
 
 
 def test_in_fold_target_encoder_loo_and_unseen_serving_behavior() -> None:
+    """Kiểm tra mã hóa mục tiêu `LOO` nội `fold` (chống `L1.2`) và nhóm lạ khi suy luận."""
     train_df = pd.DataFrame(
         {
             "item_id": ["A", "A", "A", "B"],
@@ -210,14 +227,14 @@ def test_in_fold_target_encoder_loo_and_unseen_serving_behavior() -> None:
     global_mean = 40.0  # (10 + 20 + 30 + 100) / 4
     assert enc.global_mean_ == pytest.approx(global_mean)
 
-    # Row 0 (A, S1, sales=10): LOO sum = 20+30 = 50, count-1 = 2 -> (50 + 2*40)/(2+2) = 32.5
+    # Dòng 0 (A, S1, `sales=10`): tổng LOO = 20+30 = 50, `count-1` = 2 -> (50 + 2*40)/(2+2) = 32.5.
     assert train_encoded.loc[0, "te_sales"] == pytest.approx(32.5)
-    # Row 2 (A, S1, sales=30): LOO sum = 10+20 = 30, count-1 = 2 -> (30 + 2*40)/(2+2) = 27.5
+    # Dòng 2 (A, S1, `sales=30`): tổng LOO = 10+20 = 30, `count-1` = 2 -> (30 + 2*40)/(2+2) = 27.5.
     assert train_encoded.loc[2, "te_sales"] == pytest.approx(27.5)
-    # Row 3 (B, S1, count=1): falls back to global_mean_ = 40.0 (no self-leakage of 100.0)
+    # Dòng 3 (B, S1, `count=1`): lùi về `global_mean_=40.0` để tránh tự rò rỉ nhãn `100.0`.
     assert train_encoded.loc[3, "te_sales"] == pytest.approx(global_mean)
 
-    # Serving/inference slice without target_col and with unseen group
+    # Nhánh suy luận không có cột mục tiêu `target_col` và chứa nhóm chưa từng thấy (`UNSEEN`).
     serve_df = pd.DataFrame(
         {
             "item_id": ["A", "UNSEEN"],
@@ -225,17 +242,18 @@ def test_in_fold_target_encoder_loo_and_unseen_serving_behavior() -> None:
         }
     )
     serve_encoded = enc.transform(serve_df)
-    # Full fold group A: sum=60, count=3 -> (60 + 2*40)/(3+2) = 28.0
+    # Khi suy luận dùng thống kê đầy đủ của `train fold` A: (60 + 2*40)/(3+2) = 28.0.
     assert serve_encoded.loc[0, "te_sales"] == pytest.approx(28.0)
     assert serve_encoded.loc[1, "te_sales"] == pytest.approx(global_mean)
 
-    # Fit with explicit y array when target_col is absent from X
+    # Kiểm tra `fit` với mảng `y` truyền riêng khi `target_col` không nằm trong `X`.
     enc_y = InFoldTargetEncoder(group_cols=("item_id",), target_col="sales", smoothing=2.0)
     enc_y.fit(train_df[["item_id"]], y=train_df["sales"])
     assert enc_y.global_mean_ == pytest.approx(global_mean)
 
 
 def test_price_calendar_and_shared_feature_pipeline_consistency() -> None:
+    """Kiểm tra đặc trưng giá/lịch và tính nhất quán của `Pipeline` chung khi đánh giá/phục vụ."""
     df = pd.DataFrame(
         {
             "id": ["I1_S1"] * 35,
@@ -260,13 +278,15 @@ def test_price_calendar_and_shared_feature_pipeline_consistency() -> None:
     train_slice = df.iloc[:34].copy()
     pipeline.fit(train_slice)
 
-    # Identical historical window evaluated via full train frame vs serving frame
+    # Đánh giá cùng một cửa sổ lịch sử qua nhánh validation và nhánh serving phải khớp từng bit
+    # nhằm ngăn chặn `training-serving skew`.
     val_out = pipeline.transform(df)
     serve_out = pipeline.transform(df.copy())
     pd.testing.assert_frame_equal(val_out, serve_out)
 
 
 def test_stage_gate_entrypoints_raise_not_implemented() -> None:
+    """Kiểm tra các điểm vào `stage` chưa triển khai ném `NotImplementedError` rõ ràng."""
     with pytest.raises(NotImplementedError):
         prepare_dataset()
     with pytest.raises(NotImplementedError):
@@ -278,6 +298,7 @@ def test_stage_gate_entrypoints_raise_not_implemented() -> None:
 def test_dag_entrypoint_enforces_order_and_stage_gates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Kiểm tra CLI thực thi đúng thứ tự DAG `data -> train -> evaluate` và chặn `stage` lạ."""
     assert cli_main.DAG_STAGES == ("data", "train", "evaluate")
     with pytest.raises(NotImplementedError):
         cli_main.run_pipeline()
@@ -302,6 +323,7 @@ def test_dag_entrypoint_enforces_order_and_stage_gates(
 
 
 def test_reproducibility_config_and_metadata() -> None:
+    """Kiểm tra cấu hình tái lập (`seed=42`, `mergesort`, `force_col_wise`) và metadata gói."""
     repro_cfg = load_config()["reproducibility"]
     assert repro_cfg["seed"] == 42
     assert repro_cfg["deterministic"] is True
@@ -317,6 +339,7 @@ def test_reproducibility_config_and_metadata() -> None:
 
 
 def test_lightgbm_baseline_config_bit_for_bit_deterministic() -> None:
+    """Kiểm tra cấu hình `LightGBM Tweedie` cho dự báo trùng khớp từng bit qua 2 lần huấn luyện."""
     import lightgbm as lgb
 
     lgb_cfg = load_config("configs/baseline.yaml")["baseline"]["tier2_lightgbm_tweedie"]
@@ -329,6 +352,7 @@ def test_lightgbm_baseline_config_bit_for_bit_deterministic() -> None:
     X = pd.DataFrame(rng.normal(size=(80, 4)), columns=["f1", "f2", "f3", "f4"])
     y = np.abs(rng.normal(loc=2.0, scale=1.0, size=80))
 
+    # Ghim toàn bộ seed ngẫu nhiên và `force_col_wise=True` để triệt tiêu sai số cộng dồn đa luồng.
     params = {
         "objective": lgb_cfg["objective"],
         "tweedie_variance_power": lgb_cfg["tweedie_variance_power"],

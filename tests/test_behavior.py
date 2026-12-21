@@ -1,4 +1,10 @@
-"""Layer 3 tests: metric exactness, statistical rigor, CheckList MFT/INV/DIR, and API serving."""
+"""Kiểm thử lớp 3: độ chính xác `WRMSSE`, kiểm định thống kê, CheckList và `FastAPI` phục vụ.
+
+Vị trí trong DAG `data -> train -> evaluate`: bảo đảm tính đúng đắn của nhánh `evaluate` và
+lớp phục vụ mô hình (kế hoạch GĐ 5–6). Phụ trách: TV3 (`Evaluation, XAI & Serving Lead`).
+Quy tắc chống rò rỉ chính: tính trọng số 12 cấp `WRMSSE` chỉ trên cửa sổ cuối của tập `train`
+(chống rò rỉ `L2`) và kiểm soát đầu vào/đầu ra nghiêm ngặt tại `/predict`.
+"""
 
 from __future__ import annotations
 
@@ -29,8 +35,9 @@ from m5_forecasting.train import ExperimentRecord, SeasonalNaiveBaseline, log_ex
 
 
 def test_compute_rmsse_and_wrmsse_analytical_and_zero_history_edge_cases() -> None:
-    # y_train=[1, 2, 3, 4] -> diff=[1, 1, 1] -> denom=1.0
-    # y_true=[5, 6], y_pred=[4, 5] -> sq err=[1, 1] -> num=1.0 -> RMSSE=1.0
+    """Kiểm tra công thức giải tích `RMSSE`/`WRMSSE` và biên lịch sử toàn số `0` (tránh `NaN`)."""
+    # `RMSSE = sqrt(mean((y_true - y_pred)^2) / mean(diff(y_train)^2))`.
+    # `y_train=[1,2,3,4]` -> sai phân `[1,1,1]`, mẫu số `1.0`; sai số bình phương `[1,1]`, tử `1.0`.
     rmsse = compute_rmsse(
         np.array([1.0, 2.0, 3.0, 4.0]),
         np.array([5.0, 6.0]),
@@ -38,7 +45,7 @@ def test_compute_rmsse_and_wrmsse_analytical_and_zero_history_edge_cases() -> No
     )
     assert rmsse == pytest.approx(1.0)
 
-    # Constant-zero history with exact zero prediction -> 0.0
+    # Lịch sử toàn số `0` kèm dự báo đúng bằng `0` phải trả về `0.0` chính xác.
     zero_exact = compute_rmsse(
         np.array([0.0, 0.0, 0.0]),
         np.array([0.0, 0.0]),
@@ -46,7 +53,7 @@ def test_compute_rmsse_and_wrmsse_analytical_and_zero_history_edge_cases() -> No
     )
     assert zero_exact == 0.0
 
-    # Constant-zero history with non-zero error -> finite positive float (no NaN/Inf)
+    # Lịch sử toàn số `0` nhưng dự báo sai lệch phải trả số dương hữu hạn (mẫu số kẹp `1e-12`).
     zero_err = compute_rmsse(np.array([0.0, 0.0, 0.0]), np.array([0.0, 1.0]), np.array([0.0, 0.0]))
     assert np.isfinite(zero_err)
     assert zero_err > 0.0
@@ -62,7 +69,11 @@ def test_compute_rmsse_and_wrmsse_analytical_and_zero_history_edge_cases() -> No
 
 
 def _build_synthetic_hierarchy_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Create a small multi-state/store/cat/dept/item long-format dataset."""
+    """Tạo bộ dữ liệu tổng hợp dạng dài đa cấp bang/cửa hàng/nhóm/ngành/mặt hàng.
+
+    Trả về:
+        Bộ ba `(train_df, val_true_df, val_pred_df)` phục vụ kiểm thử phân cấp 12 cấp.
+    """
     catalog = [
         ("ITEM_1", "HOBBIES_1", "HOBBIES", "CA_1", "CA", 2.0, 3.0),
         ("ITEM_2", "FOODS_1", "FOODS", "CA_2", "CA", 4.0, 1.5),
@@ -118,6 +129,7 @@ def _build_synthetic_hierarchy_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.
 
 
 def test_hierarchy_aggregation_weights_and_12_level_evaluation() -> None:
+    """Kiểm tra tổng hợp 12 cấp, trọng số `1/12` chỉ dùng `train` (`L2`) và đánh giá 2D."""
     train_df, val_true_df, val_pred_df = _build_synthetic_hierarchy_frames()
 
     bottom_wide = train_df[train_df["d_num"] == 1][
@@ -129,14 +141,14 @@ def test_hierarchy_aggregation_weights_and_12_level_evaluation() -> None:
     total_row = agg[(agg["level_id"] == 1) & (agg["series_id"] == "TOTAL")]
     assert float(total_row["sales"].iloc[0]) == pytest.approx(float(bottom_wide["sales"].sum()))
 
-    # Weights strictly use last window_days of training
+    # Trọng số doanh thu chỉ được tính trên `window_days` ngày cuối của tập `train` (chống `L2`).
     weights_df = compute_m5_hierarchy_weights(train_df, window_days=4)
     assert weights_df["weight"].sum() == pytest.approx(1.0)
     per_level_sum = weights_df.groupby("level_id")["weight"].sum()
     for lvl in range(1, 13):
         assert float(per_level_sum.loc[lvl]) == pytest.approx(1.0 / 12.0)
 
-    # Mutating days outside the last window_days must not change weights
+    # Thay đổi doanh số ngoài cửa sổ `window_days` cuối không được làm thay đổi trọng số.
     mutated_train = train_df.copy()
     mutated_train.loc[mutated_train["d_num"] <= 6, "sales"] = 9999.0
     weights_mut = compute_m5_hierarchy_weights(mutated_train, window_days=4)
@@ -148,7 +160,7 @@ def test_hierarchy_aggregation_weights_and_12_level_evaluation() -> None:
     assert set(result["level_wrmsse"].keys()) == set(range(1, 13))
     assert result["n_series"] == len(weights_df)
 
-    # Vectorized 2D evaluation consistency
+    # Kiểm tra tính nhất quán của hàm đánh giá vector hóa 2D với dự báo hoàn hảo.
     vec_metrics = evaluate_predictions(
         y_true=np.array([[2.0, 3.0], [4.0, 5.0]]),
         y_pred=np.array([[2.0, 3.0], [4.0, 5.0]]),
@@ -161,6 +173,7 @@ def test_hierarchy_aggregation_weights_and_12_level_evaluation() -> None:
 
 
 def test_statistical_rigor_satisficing_error_template_and_experiment_log(tmp_path: Path) -> None:
+    """Kiểm tra Bootstrap CI, kiểm định `5x2cv`/Wilcoxon, chỉ số phụ và nhật ký thí nghiệm."""
     a = np.array([0.50, 0.52, 0.48, 0.51, 0.49])
     b = np.array([0.68, 0.74, 0.65, 0.72, 0.71])
 
@@ -188,7 +201,7 @@ def test_statistical_rigor_satisficing_error_template_and_experiment_log(tmp_pat
     assert np.isfinite(stat_w) and 0.0 <= p_w <= 1.0
     assert np.isfinite(stat_t) and 0.0 <= p_t <= 1.0
 
-    # Zero-diff edge case
+    # Biên hai dãy giống hệt nhau: không có khác biệt có ý nghĩa (`p = 1.0`).
     assert paired_wilcoxon_or_ttest(a, a, method="wilcoxon") == (0.0, 1.0)
     assert paired_wilcoxon_or_ttest(a, a, method="ttest") == (0.0, 1.0)
 
@@ -246,6 +259,7 @@ def test_statistical_rigor_satisficing_error_template_and_experiment_log(tmp_pat
 
 
 def _make_periodic_panel() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Tạo dữ liệu bảng có chu kỳ 7 ngày cho 2 chuỗi để kiểm thử `SeasonalNaiveBaseline`."""
     weekly_pattern = np.array([2.0, 4.0, 6.0, 8.0, 10.0, 14.0, 12.0])
     train_rows: list[dict[str, object]] = []
     val_rows: list[dict[str, object]] = []
@@ -278,9 +292,10 @@ def _make_periodic_panel() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def test_seasonal_naive_checklist_mft_inv_dir() -> None:
+    """Kiểm tra hành vi `CheckList` (`MFT`/`INV`/`DIR`) của mô hình nền `SeasonalNaiveBaseline`."""
     train_df, val_df = _make_periodic_panel()
 
-    # MFT: beats constant-zero baseline on periodic 7-day data
+    # MFT: phải thắng đường cơ sở toàn `0` trên dữ liệu có chu kỳ 7 ngày hoàn hảo.
     model = SeasonalNaiveBaseline(seasonality=7, group_cols=("store_id", "item_id"))
     model.fit(train_df)
     preds = model.predict(val_df)
@@ -290,7 +305,7 @@ def test_seasonal_naive_checklist_mft_inv_dir() -> None:
     assert naive_mae == pytest.approx(0.0)
     assert naive_mae < zero_mae
 
-    # INV: permuting (store_id, item_id) row order preserves row-wise predictions identically
+    # INV: hoán vị thứ tự dòng `(store_id, item_id)` không được làm đổi giá trị dự báo.
     perm_train = train_df.sample(frac=1.0, random_state=7).reset_index(drop=True)
     perm_idx = np.random.default_rng(7).permutation(len(val_df))
     perm_val = val_df.iloc[perm_idx].reset_index(drop=True)
@@ -300,7 +315,7 @@ def test_seasonal_naive_checklist_mft_inv_dir() -> None:
     preds_perm = model_perm.predict(perm_val)
     np.testing.assert_allclose(preds_perm, preds[perm_idx])
 
-    # DIR: scaling historical sales upward increases predicted sales monotonically
+    # DIR: nhân tăng doanh số lịch sử phải làm dự báo tăng đơn điệu theo cùng hệ số.
     scaled_train = train_df.copy()
     scaled_train["sales"] = scaled_train["sales"] * 2.5
     model_scaled = SeasonalNaiveBaseline(seasonality=7, group_cols=("store_id", "item_id"))
@@ -311,6 +326,7 @@ def test_seasonal_naive_checklist_mft_inv_dir() -> None:
 
 
 def test_fastapi_health_and_predict_contract_and_latency() -> None:
+    """Kiểm tra hợp đồng JSON `/health`, `/predict` không âm và độ trễ `< 100 ms`."""
     app = create_app()
     client = TestClient(app)
 
@@ -352,6 +368,7 @@ def test_fastapi_health_and_predict_contract_and_latency() -> None:
     ],
 )
 def test_fastapi_predict_rejects_invalid_json_payloads(overrides: dict[str, object]) -> None:
+    """Kiểm tra `POST /predict` trả HTTP 422 khi `horizon`, ngày, giá hoặc chuỗi bán hàng sai."""
     client = TestClient(create_app())
     base_payload: dict[str, object] = {
         "store_id": "CA_1",
@@ -366,6 +383,7 @@ def test_fastapi_predict_rejects_invalid_json_payloads(overrides: dict[str, obje
 
 
 def test_fastapi_predict_rejects_nan_recent_sales() -> None:
+    """Kiểm tra `POST /predict` từ chối JSON chứa `NaN` trong `recent_sales` (HTTP 422)."""
     client = TestClient(create_app())
     raw_json = (
         '{"store_id": "CA_1", "item_id": "HOBBIES_1_001", '
@@ -377,6 +395,7 @@ def test_fastapi_predict_rejects_nan_recent_sales() -> None:
 
 
 def test_paired_ttest_constant_nonzero_diff_without_runtime_warning() -> None:
+    """Kiểm tra `ttest` ghép cặp với hiệu hằng khác `0` trả `±inf`, `p=0.0`, không cảnh báo."""
     x = np.array([1.0, 2.0, 3.0, 4.0])
     y = np.array([2.0, 3.0, 4.0, 5.0])
     with warnings.catch_warnings():
@@ -390,8 +409,9 @@ def test_paired_ttest_constant_nonzero_diff_without_runtime_warning() -> None:
 
 
 def test_hierarchy_weights_and_evaluation_retain_window_inactive_series() -> None:
+    """Kiểm tra trọng số và đánh giá vẫn giữ chuỗi vắng mặt ở cửa sổ cuối (trọng số `0.0`)."""
     train_df, val_true_df, val_pred_df = _build_synthetic_hierarchy_frames()
-    # Keep ITEM_4 only in d_num <= 5 so it is absent from the last window_days=4 (days 7..10)
+    # Chỉ giữ `ITEM_4` đến `d_num <= 5` để vắng mặt khỏi 4 ngày cuối (`7..10`) của tập `train`.
     filtered_train = train_df[
         ~((train_df["item_id"] == "ITEM_4") & (train_df["d_num"] > 5))
     ].copy()
@@ -420,6 +440,7 @@ def test_hierarchy_weights_and_evaluation_retain_window_inactive_series() -> Non
 def test_fastapi_predict_returns_500_for_invalid_custom_predictor_outputs(
     bad_output: list[float],
 ) -> None:
+    """Kiểm tra API trả HTTP 500 khi bộ dự báo tùy biến sinh `NaN`, `Inf` hoặc sai độ dài."""
     client = TestClient(create_app(predictor=lambda _req: bad_output))
     payload = {
         "store_id": "CA_1",

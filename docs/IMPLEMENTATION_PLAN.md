@@ -31,7 +31,7 @@ flowchart TD
     S6 -.->|"Phát hiện Data/Concept Drift"| S2
 ```
 
-> **Quy tắc bất biến hiện hành:** Tại thời điểm hoàn tất khung hạ tầng CCDS v2 (Giai đoạn 1), **chưa thực thi** bất kỳ bước đọc `data_raw/*.csv`, EDA, tiền xử lý, huấn luyện hay đánh giá trên dữ liệu thực nào cho tới khi Cổng 0–1 được nghiệm thu chính thức và bước sang Giai đoạn 2 theo lộ trình. Các điểm entrypoint `prepare_dataset()`, `run_training()`, `run_evaluation()` được khóa an toàn bằng `NotImplementedError`.
+> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–2** (EDA 5 câu hỏi trên `d_1..d_1913`, 4 biểu đồ 300 DPI, hoàn thiện `references/DATASHEET.md`, kiểm toán 8 lớp rò rỉ `L1.1–L3.3`, cùng hạng mục sẵn sàng Giai đoạn 3 của **TV1** gồm `data/processed/folds.csv` và `StructuralZeroTransformer`). Tập kiểm thử cuối `d_1914..d_1941` vẫn được niêm phong tuyệt đối, và các entrypoint tích hợp DAG (`prepare_dataset()`, `run_training()`, `run_evaluation()`) tiếp tục được khóa an toàn bằng `NotImplementedError` cho Giai đoạn 3+.
 
 ---
 
@@ -76,10 +76,10 @@ Trong đó trọng số $w_{l,j}$ được tính từ tổng doanh thu đô-la (
 - **Project Charter:** Được tóm tắt đầy đủ ngay tại `README.md` (Mục 1), liên kết trực tiếp tới cấu hình `configs/base.yaml`.
 
 ### 0.5 Cổng Kiểm Soát 0 (Quality Gate 0)
-- [ ] Đã chứng minh rõ lý do bài toán M5 đòi hỏi ML thay vì heuristic.
-- [ ] Đã khóa đặc tả `Input → Output`, ràng buộc `lag >= 28` và `Inference-Time Audit`.
-- [ ] Đã cài đặt toán học chính xác `1 Optimizing (WRMSSE 12 levels)` + `4 Satisficing Metrics` trong `configs/base.yaml` và `m5_forecasting/evaluate.py`.
-- [ ] Đã định nghĩa Proxy sàn (`SeasonalNaiveBaseline`) và Project Charter trong `README.md`.
+- [x] Đã chứng minh rõ lý do bài toán M5 đòi hỏi ML thay vì heuristic.
+- [x] Đã khóa đặc tả `Input → Output`, ràng buộc `lag >= 28` và `Inference-Time Audit`.
+- [x] Đã cài đặt toán học chính xác `1 Optimizing (WRMSSE 12 levels)` + `4 Satisficing Metrics` trong `configs/base.yaml` và `m5_forecasting/evaluate.py`.
+- [x] Đã định nghĩa Proxy sàn (`SeasonalNaiveBaseline`) và Project Charter trong `README.md`.
 
 ---
 
@@ -110,8 +110,8 @@ Dự án áp dụng **CCDS v2 dạng phẳng (`m5_forecasting/`)** cài đặt �
 4. **Chuẩn đối chiếu theo phần cứng & ghi dấu vết môi trường:** Trên **cùng CPU + OS**, kết quả khớp **100% bit-for-bit** (`max |diff| == 0.0`). Khi đổi OS/CPU hoặc GPU, cho phép sai số dấu phẩy động $\le 10^{-4}$ trên WRMSSE mà không đổi thứ hạng hay kết luận khoa học; mọi lần chạy ghi kèm `get_reproducibility_metadata()`.
 
 ### 1.4 Cổng Kiểm Soát 1 (Quality Gate 1 — Cổng Tái Lập 2 Lệnh)
-- [ ] Một thành viên/giảng viên clone repo về chạy đúng 2 bước (`uv sync` → `uv run pytest -q` hoặc `pip install -r requirements.txt && pip install -e . --no-deps && pytest -q`) đều vượt qua 100% kiểm thử tổng hợp, không lỗi đường dẫn tuyệt đối.
-- [ ] `ruff check m5_forecasting tests` đạt exit code `0`.
+- [x] Một thành viên/giảng viên clone repo về chạy đúng 2 bước (`uv sync` → `uv run pytest -q` hoặc `pip install -r requirements.txt && pip install -e . --no-deps && pytest -q`) đều vượt qua 100% kiểm thử tổng hợp, không lỗi đường dẫn tuyệt đối.
+- [x] `ruff check m5_forecasting tests` đạt exit code `0`.
 
 ---
 
@@ -148,8 +148,8 @@ Dự án áp dụng **CCDS v2 dạng phẳng (`m5_forecasting/`)** cài đặt �
 | **`L3.3`** | Thiên lệch lấy mẫu tập Test | Kỳ Test `d_1914..d_1941` rơi vào cuối tháng 4–5 (xuân/hè), nếu toàn bộ Val chỉ lấy dịp Giáng sinh/Black Friday sẽ lệch mùa vụ nghiêm trọng. | Đánh giá phân bố mùa vụ & sự kiện giữa 5 folds (`d_1774..d_1913`, gồm 140 ngày) và `d_1914..d_1941`; ghi rõ mọi giới hạn mùa vụ trong `references/DATASHEET.md`. |
 
 ### 2.3 Cổng Kiểm Soát 2 (Quality Gate 2)
-- [ ] Đã thực hiện EDA 5 câu hỏi trên `notebooks/01-eda.ipynb` (bao gồm kiểm tra $\ge 50$ dòng thô, phân tích zero-inflation/SBC, structural zeros, Adversarial Validation).
-- [ ] Đã hoàn tất điền đầy đủ minh chứng vào Bảng Kiểm toán 8 loại Leakage trong `references/DATASHEET.md`.
+- [x] Đã thực hiện EDA 5 câu hỏi trên `notebooks/01-eda.ipynb` (bao gồm kiểm tra $\ge 50$ dòng thô, phân tích zero-inflation/SBC, structural zeros, Adversarial Validation).
+- [x] Đã hoàn tất điền đầy đủ minh chứng vào Bảng Kiểm toán 8 loại Leakage trong `references/DATASHEET.md`.
 
 ---
 
@@ -183,7 +183,7 @@ Mọi bước tạo đặc trưng có trạng thái đều kế thừa `BaseEsti
   3. **Sanity Check #3 — Single-Subset Overfit Check:** Lấy một lát cắt nhỏ cố định (vd: 1 cửa hàng `CA_1` hoặc 100 SKU trong 90 ngày), tắt regularization (`min_child_samples=1`, `reg_alpha=0`, `reg_lambda=0`, `num_leaves=127`). Nếu mô hình không thể kéo Train RMSSE xuống sát `0` (giảm sâu lỗi huấn luyện), đường ống chắc chắn có lỗi ngầm về nhãn, căn chỉnh ngày hoặc mất thông tin đặc trưng.
 
 ### 3.4 Cổng Kiểm Soát 3 (Quality Gate 3)
-- [ ] File `data/processed/folds.csv` đã khóa cứng và vượt qua kiểm tra `test_data.py` + `test_pipeline.py`.
+- [x] File `data/processed/folds.csv` đã khóa cứng và vượt qua kiểm tra `test_data.py` + `test_pipeline.py`.
 - [ ] Đường ống End-to-End chạy thông cho cả Tầng 1 (`E00`) và Tầng 2 (`E01`), ghi nhận đủ `val_wrmsse_mean ± std`, `train_time_sec`, `peak_ram_mb`.
 - [ ] Pass cả 3 Sanity Checks; tập Test `d_1914..d_1941` vẫn nguyên vẹn chưa đụng tới.
 

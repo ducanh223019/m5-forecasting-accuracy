@@ -1,4 +1,10 @@
-"""Exact 12-level M5 WRMSSE evaluation, statistical testing, and error analysis utilities."""
+"""Đánh giá `WRMSSE` 12 cấp chính xác, kiểm định thống kê và phân tích lỗi cho M5.
+
+Nằm ở bước `evaluate` (Giai đoạn 5) của luồng `data -> train -> evaluate` (kế hoạch 8 giai đoạn).
+Phụ trách: TV3 (`Evaluation, XAI, Serving & Deployment Lead`, theo `docs/RUBRIC_AND_TEAM_PLAN.md`).
+Ràng buộc chống rò rỉ chính: trọng số đô-la và mẫu số `RMSSE` chỉ tính từ tập `train` (`L2`),
+không đụng tới tập kiểm thử niêm phong `d_1914..d_1941` (`L1.1`).
+"""
 
 from __future__ import annotations
 
@@ -11,6 +17,7 @@ from scipy import stats
 
 from m5_forecasting.config import DEFAULT_SEED, M5_FORECAST_HORIZON, M5Paths
 
+# 12 cấp phân cấp chuẩn của cuộc thi M5: từ tổng toàn bộ (cấp 1) đến item|store (cấp 12).
 M5_HIERARCHY_LEVEL_COLS: tuple[tuple[str, ...], ...] = (
     (),
     ("state_id",),
@@ -28,6 +35,7 @@ M5_HIERARCHY_LEVEL_COLS: tuple[tuple[str, ...], ...] = (
 
 
 def _format_series_id(key: Any, group_cols: tuple[str, ...]) -> str:
+    """Định dạng khóa nhóm thành chuỗi `series_id` chuẩn hóa cho từng cấp phân cấp."""
     if not group_cols:
         return "TOTAL"
     if len(group_cols) == 1:
@@ -40,22 +48,18 @@ def aggregate_hierarchy_levels(
     value_cols: Sequence[str],
     metadata_cols: tuple[str, ...] = ("item_id", "dept_id", "cat_id", "store_id", "state_id"),
 ) -> pd.DataFrame:
-    """Aggregate bottom-level series across all 12 M5 hierarchy levels.
+    """Cộng gộp các chuỗi cấp đáy lên đầy đủ 12 cấp phân cấp M5.
 
-    Parameters
-    ----------
-    bottom_df:
-        Bottom-level DataFrame containing ``metadata_cols`` and ``value_cols``.
-    value_cols:
-        Numeric columns to sum within each hierarchy level.
-    metadata_cols:
-        Expected hierarchy identifier columns.
+    Tham số:
+        bottom_df: DataFrame cấp đáy chứa các cột `metadata_cols` và `value_cols`.
+        value_cols: Danh sách cột số cần tính tổng trong từng cấp phân cấp.
+        metadata_cols: Bộ tên cột định danh phân cấp bắt buộc phải có.
 
-    Returns
-    -------
-    pd.DataFrame
-        Stacked DataFrame with columns ``["level_id", "series_id", *value_cols]``
-        covering levels ``1..12``.
+    Trả về:
+        DataFrame dạng chồng gồm `["level_id", "series_id", *value_cols]` cho các cấp `1..12`.
+
+    Ngoại lệ:
+        ValueError: Nếu `value_cols` rỗng hoặc thiếu cột metadata/cột giá trị.
     """
     val_cols = list(value_cols)
     if not val_cols:
@@ -74,6 +78,8 @@ def aggregate_hierarchy_levels(
             summed.insert(0, "series_id", "TOTAL")
             summed.insert(0, "level_id", level_id)
         else:
+            # Dùng `sort=True` để thứ tự chuỗi tất định giữa các lần chạy;
+            # `observed=True` bỏ qua tổ hợp category không tồn tại nhằm tiết kiệm RAM.
             grouped = (
                 bottom_df.groupby(list(group_cols), sort=True, observed=True)[val_cols]
                 .sum()
@@ -82,6 +88,7 @@ def aggregate_hierarchy_levels(
             if len(group_cols) == 1:
                 series_ids = grouped[group_cols[0]].astype(str)
             else:
+                # Ghép khóa đa cột bằng `"|"` để tạo `series_id` duy nhất trong mỗi cấp.
                 series_ids = grouped[list(group_cols)].apply(
                     lambda row: "|".join(str(v) for v in row), axis=1
                 )
@@ -99,10 +106,22 @@ def compute_m5_hierarchy_weights(
     sales_col: str = "sales",
     window_days: int = M5_FORECAST_HORIZON,
 ) -> pd.DataFrame:
-    """Compute M5 12-level dollar-sales weights strictly from training history.
+    """Tính trọng số doanh thu đô-la cho 12 cấp M5 chỉ từ dữ liệu huấn luyện.
 
-    Each level's weights sum to ``1 / 12`` so total weights across all 12 levels
-    sum to ``1.0`` (preserving ``L2`` anti-leakage by using only training rows).
+    Mỗi cấp có tổng trọng số bằng `1/12` để tổng trên cả 12 cấp đúng bằng `1.0`.
+    Việc chỉ sử dụng dữ liệu `train` giúp tuân thủ chống rò rỉ `L2`.
+
+    Tham số:
+        train_sales_dollar_df: DataFrame huấn luyện chứa cột giá bán và doanh số.
+        price_col: Tên cột giá bán đơn vị.
+        sales_col: Tên cột sản lượng bán.
+        window_days: Số ngày cuối của tập huấn luyện dùng để tính trọng số doanh thu.
+
+    Trả về:
+        DataFrame gồm các cột `["level_id", "series_id", "weight"]`.
+
+    Ngoại lệ:
+        ValueError: Nếu `window_days < 1`, thiếu cột bắt buộc, hoặc doanh thu âm.
     """
     if window_days < 1:
         raise ValueError(f"window_days must be >= 1, got {window_days}")
@@ -117,6 +136,7 @@ def compute_m5_hierarchy_weights(
     if np.any(dollar_sales < 0):
         raise ValueError("Dollar sales must be non-negative")
 
+    # Chống rò rỉ L2: chỉ lấy doanh thu `window_days` (mặc định 28) ngày cuối của tập train.
     if "d_num" in work.columns:
         unique_days = np.sort(work["d_num"].unique())
         selected_days = unique_days[-window_days:]
@@ -137,6 +157,7 @@ def compute_m5_hierarchy_weights(
         if total_dollar > 0.0:
             weights[idx_arr] = (lvl_dollars / total_dollar) * level_target
         else:
+            # Nếu cả cấp không có doanh thu trong cửa sổ, chia đều `1/12` để tránh chia cho 0.
             weights[idx_arr] = level_target / len(idx_arr)
 
     agg["weight"] = weights
@@ -148,7 +169,19 @@ def compute_rmsse(
     y_true: np.ndarray,
     y_pred: np.ndarray,
 ) -> float:
-    """Compute exact M5 Root Mean Squared Scaled Error (RMSSE) for a single series."""
+    """Tính chỉ số `RMSSE` chuẩn M5 cho một chuỗi thời gian đơn lẻ.
+
+    Tham số:
+        y_train: Lịch sử doanh số huấn luyện 1D (cần ít nhất 2 điểm để lấy sai phân bậc 1).
+        y_true: Giá trị thực tế 1D trên kỳ đánh giá.
+        y_pred: Giá trị dự báo 1D tương ứng với `y_true`.
+
+    Trả về:
+        Giá trị `RMSSE` không âm.
+
+    Ngoại lệ:
+        ValueError: Nếu sai kích thước mảng, có giá trị không hữu hạn, hoặc `y_train`/`y_true` âm.
+    """
     train_arr = np.asarray(y_train, dtype=np.float64)
     true_arr = np.asarray(y_true, dtype=np.float64)
     pred_arr = np.asarray(y_pred, dtype=np.float64)
@@ -171,9 +204,11 @@ def compute_rmsse(
     if np.any(train_arr < 0.0) or np.any(true_arr < 0.0):
         raise ValueError("y_train and y_true must be non-negative")
 
+    # Công thức M5: RMSSE = sqrt(MSE(y_true, y_pred) / mean((y_train[t] - y_train[t-1])^2)).
     numerator = float(np.mean((true_arr - pred_arr) ** 2))
     denominator = float(np.mean(np.diff(train_arr) ** 2))
     if denominator == 0.0:
+        # Chuỗi train phẳng hoàn toàn: sai số 0 trả về 0, còn lại kẹp mẫu số `1e-12` để ổn định.
         if numerator == 0.0:
             return 0.0
         denominator = 1e-12
@@ -181,7 +216,18 @@ def compute_rmsse(
 
 
 def compute_wrmsse(series_rmsse: np.ndarray, weights: np.ndarray) -> float:
-    """Compute weighted RMSSE across series given non-negative weights summing to 1.0."""
+    """Tính `WRMSSE` có trọng số trên nhiều chuỗi với trọng số không âm có tổng bằng `1.0`.
+
+    Tham số:
+        series_rmsse: Mảng 1D chứa `RMSSE` của từng chuỗi.
+        weights: Mảng 1D trọng số tương ứng, không âm và tổng xấp xỉ `1.0`.
+
+    Trả về:
+        Tổng có trọng số `WRMSSE`.
+
+    Ngoại lệ:
+        ValueError: Nếu hai mảng lệch shape, rỗng, không hữu hạn, có số âm hoặc tổng khác `1.0`.
+    """
     rmsse_arr = np.asarray(series_rmsse, dtype=np.float64)
     weight_arr = np.asarray(weights, dtype=np.float64)
 
@@ -204,6 +250,7 @@ def _pivot_long_to_wide(
     value_col: str,
     metadata_cols: tuple[str, ...],
 ) -> tuple[pd.DataFrame, list[str]]:
+    """Xoay DataFrame dạng dài sang dạng rộng theo `d_num` để bảo toàn thứ tự thời gian."""
     required = [*metadata_cols, "d_num", value_col]
     missing = [col for col in required if col not in df.columns]
     if missing:
@@ -216,6 +263,7 @@ def _pivot_long_to_wide(
         aggfunc="sum",
         fill_value=0.0,
     )
+    # Sắp xếp cột `d_num` tăng dần để sai phân bậc 1 `np.diff` trong `RMSSE` luôn đúng trình tự.
     pivoted = pivoted.sort_index(axis=1)
     day_cols = [f"d_{int(c)}" for c in pivoted.columns]
     pivoted.columns = day_cols
@@ -228,7 +276,20 @@ def evaluate_m5_hierarchy(
     val_pred_df: pd.DataFrame,
     weight_window_days: int = M5_FORECAST_HORIZON,
 ) -> dict[str, Any]:
-    """Run end-to-end 12-level M5 WRMSSE evaluation on long-format DataFrames."""
+    """Chạy đánh giá `WRMSSE` 12 cấp đầy đủ trên các DataFrame dạng dài.
+
+    Tham số:
+        train_df: Dữ liệu huấn luyện dài chứa `sales`, `sell_price`, `d_num` và cột phân cấp.
+        val_true_df: Dữ liệu thực tế kỳ đánh giá.
+        val_pred_df: Dữ liệu dự báo (dùng cột `pred` nếu có, ngược lại dùng cột `sales`).
+        weight_window_days: Số ngày cuối tập train dùng tính trọng số đô-la (`L2`).
+
+    Trả về:
+        Từ điển gồm `wrmsse` tổng, `level_wrmsse` cho từng cấp `1..12` và `n_series`.
+
+    Ngoại lệ:
+        ValueError: Nếu cột ngày lệch nhau hoặc không khớp danh sách chuỗi giữa 3 tập.
+    """
     metadata_cols = ("item_id", "dept_id", "cat_id", "store_id", "state_id")
     weights_df = compute_m5_hierarchy_weights(
         train_df,
@@ -253,6 +314,7 @@ def evaluate_m5_hierarchy(
     true_prefixed = true_agg.rename(columns={c: f"true_{c}" for c in true_days})
     pred_prefixed = pred_agg.rename(columns={c: f"pred_{c}" for c in pred_days})
 
+    # Gộp `inner` và kiểm tra độ dài để bắt sớm trường hợp thiếu/lệch chuỗi giữa 3 bảng.
     merged = (
         weights_df.merge(train_prefixed, on=["level_id", "series_id"], how="inner")
         .merge(true_prefixed, on=["level_id", "series_id"], how="inner")
@@ -279,6 +341,7 @@ def evaluate_m5_hierarchy(
     n_levels = len(M5_HIERARCHY_LEVEL_COLS)
     for level_id in range(1, n_levels + 1):
         mask = merged["level_id"].to_numpy() == level_id
+        # Nhân lại với `n_levels` (12) vì trọng số mỗi cấp vốn chỉ cộng thành `1/12`.
         level_wrmsse[level_id] = float(np.sum(rmsse_vals[mask] * weight_vals[mask]) * n_levels)
 
     return {
@@ -294,7 +357,20 @@ def evaluate_predictions(
     y_train_hist: np.ndarray,
     weights: np.ndarray,
 ) -> dict[str, float]:
-    """Compute vectorized WRMSSE, RMSSE mean/std, MAE, and RMSE for 2D arrays."""
+    """Tính `WRMSSE`, trung bình/độ lệch chuẩn `RMSSE`, `MAE` và `RMSE` trên mảng 2D.
+
+    Tham số:
+        y_true: Mảng 2D giá trị thực tế `(n_series, horizon)`.
+        y_pred: Mảng 2D giá trị dự báo cùng kích thước với `y_true`.
+        y_train_hist: Mảng 2D lịch sử huấn luyện có cùng số hàng `n_series`.
+        weights: Mảng 1D trọng số từng chuỗi.
+
+    Trả về:
+        Từ điển gồm `wrmsse`, `rmsse_mean`, `rmsse_std`, `mae` và `rmse`.
+
+    Ngoại lệ:
+        ValueError: Nếu kích thước mảng đầu vào không hợp lệ.
+    """
     true_arr = np.asarray(y_true, dtype=np.float64)
     pred_arr = np.asarray(y_pred, dtype=np.float64)
     hist_arr = np.asarray(y_train_hist, dtype=np.float64)
@@ -328,7 +404,21 @@ def bootstrap_confidence_interval(
     alpha: float = 0.05,
     seed: int = DEFAULT_SEED,
 ) -> tuple[float, float, float]:
-    """Compute deterministic percentile bootstrap confidence interval."""
+    """Tính khoảng tin cậy percentile bootstrap tất định cho trung bình hoặc hiệu cặp điểm.
+
+    Tham số:
+        scores_a: Mảng 1D điểm số của mô hình A.
+        scores_b: Mảng 1D tùy chọn của mô hình B; nếu có sẽ bootstrap trên hiệu `A - B`.
+        n_boot: Số lần lấy mẫu lặp lại có hoàn lại.
+        alpha: Mức ý nghĩa (ví dụ `0.05` tương ứng khoảng tin cậy 95%).
+        seed: Hạt giống ngẫu nhiên để đảm bảo kết quả tái lập.
+
+    Trả về:
+        Bộ ba `(point_est, ci_low, ci_high)`.
+
+    Ngoại lệ:
+        ValueError: Nếu tham số `n_boot`/`alpha` sai miền hoặc dữ liệu không hữu hạn/lệch shape.
+    """
     if n_boot < 1:
         raise ValueError(f"n_boot must be >= 1, got {n_boot}")
     if not (0.0 < alpha < 1.0):
@@ -346,6 +436,7 @@ def bootstrap_confidence_interval(
     else:
         values = arr_a
 
+    # Dùng `default_rng(seed)` riêng để kết quả bootstrap không phụ thuộc RNG toàn cục.
     rng = np.random.default_rng(seed)
     n = len(values)
     boot_indices = rng.integers(0, n, size=(n_boot, n))
@@ -358,13 +449,24 @@ def bootstrap_confidence_interval(
 
 
 def alpaydin_5x2cv_f_test(diff_matrix: np.ndarray) -> tuple[float, float]:
-    """Run Alpaydin's 5x2cv combined F-test on a (5, 2) score-difference matrix."""
+    """Chạy kiểm định F kết hợp 5×2cv của Alpaydin trên ma trận chênh lệch `(5, 2)`.
+
+    Tham số:
+        diff_matrix: Mảng 2D shape `(5, 2)` chứa hiệu điểm số giữa hai mô hình qua 5 lần chia 2.
+
+    Trả về:
+        Bộ đôi `(f_stat, p_value)` với bậc tự do `(10, 5)`.
+
+    Ngoại lệ:
+        ValueError: Nếu ma trận không có shape `(5, 2)` hoặc chứa giá trị không hữu hạn.
+    """
     mat = np.asarray(diff_matrix, dtype=np.float64)
     if mat.shape != (5, 2):
         raise ValueError(f"diff_matrix must have shape (5, 2), got {mat.shape}")
     if not np.isfinite(mat).all():
         raise ValueError("diff_matrix must contain only finite values")
 
+    # Công thức Alpaydin (1999): F = sum(p_ij^2) / (2 * sum(s_i^2)), phân phối F(10, 5).
     p_bar = mat.mean(axis=1, keepdims=True)
     variances = np.sum((mat - p_bar) ** 2, axis=1)
     denom = 2.0 * float(np.sum(variances))
@@ -385,7 +487,19 @@ def paired_wilcoxon_or_ttest(
     scores_b: np.ndarray,
     method: Literal["wilcoxon", "ttest"] = "wilcoxon",
 ) -> tuple[float, float]:
-    """Run paired Wilcoxon signed-rank test or paired t-test safely."""
+    """Chạy kiểm định cặp Wilcoxon signed-rank hoặc paired t-test an toàn.
+
+    Tham số:
+        scores_a: Mảng 1D điểm số của mô hình A.
+        scores_b: Mảng 1D điểm số của mô hình B cùng độ dài.
+        method: Phương pháp kiểm định (`"wilcoxon"` hoặc `"ttest"`).
+
+    Trả về:
+        Bộ đôi `(statistic, p_value)`.
+
+    Ngoại lệ:
+        ValueError: Nếu dữ liệu không phải mảng 1D cùng shape, ít hơn 2 cặp, hoặc sai `method`.
+    """
     arr_a = np.asarray(scores_a, dtype=np.float64)
     arr_b = np.asarray(scores_b, dtype=np.float64)
 
@@ -398,6 +512,7 @@ def paired_wilcoxon_or_ttest(
     if method not in ("wilcoxon", "ttest"):
         raise ValueError(f"method must be 'wilcoxon' or 'ttest', got {method!r}")
 
+    # Ngắt sớm khi mọi cặp hiệu bằng 0 (hoặc hằng số với t-test) để tránh lỗi suy biến/NaN.
     diff = arr_a - arr_b
     if np.allclose(diff, 0.0):
         return 0.0, 1.0
@@ -417,7 +532,18 @@ def check_satisficing_metrics(
     metrics: dict[str, float],
     thresholds: dict[str, float],
 ) -> dict[str, bool]:
-    """Evaluate Andrew Ng Satisficing Metrics against upper/lower thresholds."""
+    """Đánh giá các chỉ số thỏa mãn (Satisficing Metrics) theo ngưỡng trên/dưới.
+
+    Theo khung Andrew Ng: ngoài chỉ số tối ưu `WRMSSE`, mô hình phải vượt qua các ràng buộc
+    về thời gian huấn luyện, bộ nhớ RAM đỉnh, độ trễ `p95` và tính không âm của dự báo.
+
+    Tham số:
+        metrics: Từ điển các giá trị đo được từ lần chạy.
+        thresholds: Từ điển ngưỡng cho phép tương ứng.
+
+    Trả về:
+        Từ điển kết quả boolean cho từng ràng buộc và khóa tổng hợp `all_passed`.
+    """
     results: dict[str, bool] = {}
     if "train_time_sec" in metrics and "max_train_time_sec" in thresholds:
         results["train_time_ok"] = (
@@ -442,7 +568,19 @@ def generate_error_analysis_template(
     n_samples: int = 100,
     seed: int = DEFAULT_SEED,
 ) -> pd.DataFrame:
-    """Deterministically sample error rows and attach M5 error-taxonomy columns."""
+    """Lấy mẫu lỗi tất định và gắn 5 cột phân loại nguyên nhân lỗi chuẩn M5.
+
+    Tham số:
+        error_df: DataFrame chứa các dòng dự báo kèm sai số để rà soát thủ công.
+        n_samples: Số mẫu lỗi tối đa cần lấy (mặc định `100` mẫu cho phân tích lỗi Giai đoạn 5).
+        seed: Hạt giống ngẫu nhiên đảm bảo tái lập bộ mẫu.
+
+    Trả về:
+        Bản sao DataFrame đã lấy mẫu, kèm 5 cột boolean phân loại lỗi và cột `notes`.
+
+    Ngoại lệ:
+        ValueError: Nếu `n_samples < 1`.
+    """
     if n_samples < 1:
         raise ValueError(f"n_samples must be >= 1, got {n_samples}")
 
@@ -452,6 +590,7 @@ def generate_error_analysis_template(
         if sample_size > 0
         else error_df.copy()
     )
+    # 5 nhóm nguyên nhân lỗi chính của M5 phục vụ ước lượng cận trên cải thiện (error analysis).
     taxonomy_cols = (
         "stockout_zero_inflation",
         "promo_price_spike",
@@ -469,7 +608,16 @@ def run_evaluation(
     config: dict[str, Any] | None = None,
     paths: M5Paths | None = None,
 ) -> None:
-    """Guarded Stage 5 evaluation entrypoint."""
+    """Điểm vào được bảo vệ cho bước đánh giá Giai đoạn 5.
+
+    Tham số:
+        config: Cấu hình chạy đánh giá (chưa kích hoạt trước khi qua Gate 0–4).
+        paths: Đường dẫn thư mục dự án (chưa kích hoạt trước khi qua Gate 0–4).
+
+    Ngoại lệ:
+        NotImplementedError: Luôn được ném cho đến khi Giai đoạn 0–4 được phê duyệt.
+    """
+    # Chặn chạy sớm để giữ nguyên tính toàn vẹn trước khi hoàn tất Gate 0–4.
     _ = config, paths
     raise NotImplementedError(
         "Stage 5 evaluation execution is disabled prior to Gate 0–4 approval."

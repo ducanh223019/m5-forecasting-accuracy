@@ -37,7 +37,7 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 
 | STT | Họ và tên | MSSV | Nhiệm vụ phụ trách chính | Đóng góp (%) | Điểm nhóm được chia (Tối đa 8.0) | Điểm cá nhân vấn đáp (Tối đa 2.0) | Tổng điểm (Tối đa 10.0) | Chữ ký xác nhận |
 | :---: | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **1** | *[Điền tên TV1]* | *[MSSV]* | Data Engineering, EDA, Leakage Audit & Features (`dataset.py`, `features.py`, `01-eda.ipynb`, `DATASHEET.md`, `test_data.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
+| **1** | **Lê Nguyễn Đức Anh** | `2451060001` | Data Engineering, EDA, Leakage Audit & Features (`dataset.py`, `features.py`, `01-eda.ipynb`, `DATASHEET.md`, `test_data.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **2** | *[Điền tên TV2]* | *[MSSV]* | Modeling, CV Experimentation & HPO (`train.py`, `configs/`, `test_pipeline.py`, Stage 3–4 Log) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **3** | *[Điền tên TV3]* | *[MSSV]* | Evaluation, Error Analysis, XAI, Serving & Docs (`evaluate.py`, `serve.py`, `02-error-analysis.ipynb`, `MODEL_CARD.md`, `test_behavior.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **TỔNG** | | | **Tổng hợp 3 thành viên** | **100%** | **$\le$ Quỹ điểm** | — | — | **Đủ 3/3 chữ ký** |
@@ -58,14 +58,16 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 
 | Mã Task | Giai đoạn | Mô tả công việc cụ thể | Người thực hiện | Trạng thái | Git Commit Hash (`git log --oneline`) | Minh chứng / File đầu ra |
 | :---: | :---: | :--- | :---: | :---: | :--- | :--- |
-| `T01` | GĐ 0–1 | Khởi tạo khung CCDS v2, `pyproject.toml`, `requirements.txt`, `configs/*.yaml` | TV2 (+ TV1/TV3) | *Hoàn tất khung* | *[Điền SHA]* | `README.md`, `configs/`, `m5_forecasting/config.py` |
-| `T02` | GĐ 2 | Thực thi EDA 5 câu hỏi, kiểm tra 50+ dòng thô, SBC, Adversarial Validation & 8 Leakage Audit | TV1 | *Sẵn sàng GĐ 2* | *[Điền SHA]* | `notebooks/01-eda.ipynb`, `references/DATASHEET.md` |
-| `T03` | GĐ 3 | Sinh `folds.csv` cố định, hoàn thiện `CausalLagRollingTransformer` & `InFoldTargetEncoder` + `test_data.py` | TV1 | *Sẵn sàng GĐ 3* | *[Điền SHA]* | `data/processed/folds.csv`, `dataset.py`, `features.py` |
+| `T01` | GĐ 0–1 | Khởi tạo khung CCDS v2, `pyproject.toml`, `requirements.txt`, `configs/*.yaml` | TV2 (+ TV1/TV3) | **Hoàn tất (Gate 0–1 PASS)** | `299b0e5` (`e942668`) | `README.md`, `configs/`, `m5_forecasting/config.py` |
+| `T02` | GĐ 2 | Thực thi EDA 5 câu hỏi, kiểm tra 50+ dòng thô, SBC, Adversarial Validation & 8 Leakage Audit | TV1 (Lê Nguyễn Đức Anh) | **Hoàn tất (Gate 2 PASS)** | *[Cập nhật SHA ngay sau commit]* | `notebooks/01-eda.ipynb`, `references/DATASHEET.md`, `reports/figures/eda_*.png` |
+| `T03` | GĐ 3 | Sinh `folds.csv` cố định, hoàn thiện `CausalLagRollingTransformer`, `InFoldTargetEncoder`, `StructuralZeroTransformer` & `test_data.py` | TV1 (Lê Nguyễn Đức Anh) | **Hoàn tất sẵn sàng Stage 3 (`folds.csv`, `dataset.py`, `features.py`, `test_data.py`)** | *[Cập nhật SHA ngay sau commit]* | `data/processed/folds.csv`, `dataset.py`, `features.py`, `tests/test_data.py` |
 | `T04` | GĐ 3 | Chạy Baseline Tầng 1 (`SeasonalNaive`) & Tầng 2 (`LightGBM Tweedie`) + 3 Sanity Checks + `test_pipeline.py` | TV2 | *Sẵn sàng GĐ 3* | *[Điền SHA]* | `train.py`, `reports/experiments.csv` (`E00–E01`) |
 | `T05` | GĐ 4 | Chạy vòng lặp FE nhân quả, đa dạng mô hình (LGBM/CatBoost/XGB), Optuna & OOF Blending (`E02..En`) | TV2 | *Sẵn sàng GĐ 4* | *[Điền SHA]* | `models/oof_*.npy`, `reports/experiments.csv` |
 | `T06` | GĐ 5 | Error Analysis 100 mẫu, Ablation Study, Bootstrap 95% CI, Wilcoxon/5×2cv, CheckList, SHAP & Test mở 1 lần | TV3 | *Sẵn sàng GĐ 5* | *[Điền SHA]* | `notebooks/02-error-analysis.ipynb`, `evaluate.py`, `reports/figures/` |
 | `T07` | GĐ 6 | Hoàn thiện 3 lớp `pytest`, FastAPI + Gradio Demo & kiểm tra độ trễ `< 100 ms` | TV3 + TV2 | *Sẵn sàng GĐ 6* | *[Điền SHA]* | `serve.py`, `tests/test_behavior.py` |
 | `T08` | GĐ 7 | Viết Báo cáo 10 phần, `MODEL_CARD.md`, Slide thuyết trình & tập duyệt phản biện | Cả 3 TV | *Sẵn sàng GĐ 7* | *[Điền SHA]* | `models/MODEL_CARD.md`, Báo cáo PDF, Slide |
+
+> **Ghi chú chuyển tiếp Giai đoạn 3–4 (TV1):** Các thực nghiệm loại trừ đặc trưng của TV1 tại Giai đoạn 4 (`E02–E05` trong `docs/IMPLEMENTATION_PLAN.md` §4.3: lọc số 0 cấu trúc, `CausalLagRollingTransformer`, `InFoldTargetEncoder`, tương tác giá & SNAP) đang chờ hạng mục `T04` (`m5_forecasting/train.py`, Stage 3 Baseline của TV2) được mở khóa thực thi.
 
 ---
 
