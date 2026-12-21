@@ -37,6 +37,7 @@ models/*
 !models/MODEL_CARD.md
 reports/figures/*
 !reports/figures/.gitkeep
+!reports/figures/*.png
 
 # Local environment & OS artifacts
 .env
