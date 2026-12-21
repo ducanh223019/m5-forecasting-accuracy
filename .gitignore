@@ -32,6 +32,7 @@ data/interim/*
 !data/interim/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+!data/processed/folds.csv
 models/*
 !models/.gitkeep
 !models/MODEL_CARD.md
