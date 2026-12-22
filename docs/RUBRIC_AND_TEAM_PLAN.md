@@ -14,9 +14,9 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 | | | **Biểu đồ & Mã nguồn:** Biểu đồ có tiêu đề, nhãn trục rõ ràng; thư mục code gọn gàng, rõ ràng, có chú thích, bố cục hợp lý, có `README.md` và `requirements.txt`. Có thể tái lập lại được. | **0.5** | Cấu trúc phẳng chuẩn **CCDS v2** (`m5_forecasting/`, `configs/`, `tests/`, `docs/`), biểu đồ lưu chuẩn DPI cao tại `reports/figures/`, `README.md` có Project Charter + lệnh chạy, `requirements.txt` + `pyproject.toml`, `seed_everything(42)`. | TV1 & TV2 (hạ tầng), TV3 (biểu đồ) |
 | **2** | **Nội dung (50%)** | **Bài toán & Dữ liệu:** Xác định rõ mục tiêu; EDA có phân tích sâu; tiền xử lý hợp lý (missing, outliers, mất cân bằng lớp); không xảy ra data leakage. | **1.5** | Đặc tả `Input → Output` & ràng buộc suy luận; `notebooks/01-eda.ipynb` phân tích 50+ dòng thô, zero-inflation/SBC, số 0 cấu trúc, Adversarial Validation; kiểm toán đủ **8 loại Data Leakage (`L1.1`–`L3.3`)**, `CausalLagRollingTransformer` (`lag >= 28`), `InFoldTargetEncoder` (LOO), Pandera `test_data.py`, `references/DATASHEET.md`. | **TV1** |
 | | | **Mô hình & Thực nghiệm:** Có mô hình nền (baseline) để so sánh; thử nghiệm nhiều thuật toán/hướng tiếp cận; tinh chỉnh siêu tham số có cơ sở. | **2.0** | Baseline 2 tầng (`SeasonalNaiveBaseline` 7d/28d + `LightGBM Tweedie`); 3 Sanity Checks; đa dạng họ mô hình (`LightGBM`, `CatBoost`, `XGBoost`, `Ridge`); Optuna tuning có giới hạn ngân sách; OOF Blending; Nhật ký thí nghiệm 1-biến/lần (`E00..En`, giữ cả thử nghiệm thất bại) trong `reports/experiments.csv`. | **TV2** |
-| | | **Đánh giá & Phân tích lỗi:** Chọn đúng độ đo (metric); kiểm thử chuẩn (cross-validation/split hợp lý); có phân tích lỗi (error analysis) và hướng cải thiện. | **1.5** | `1 Optimizing (WRMSSE 12 levels)` + `4 Satisficing Metrics`; `folds.csv` 5-fold Expanding Origin CV không chồng lấn; `notebooks/02-error-analysis.ipynb` thống kê **100 mẫu lỗi** theo 5 nguyên nhân M5 + cận trên cải thiện; Ablation Study; Bootstrap 95% CI & Wilcoxon/5×2cv F-test; CheckList + SHAP + mở Test `d_1914..d_1941` đúng 1 lần. | **TV3** |
+| | | **Đánh giá & Phân tích lỗi:** Chọn đúng độ đo (metric); kiểm thử chuẩn (cross-validation/split hợp lý); có phân tích lỗi (error analysis) và hướng cải thiện. | **1.5** | `1 Optimizing (WRMSSE 12 levels)` + `3 Satisficing Metrics`; `folds.csv` 5-fold Expanding Origin CV không chồng lấn; `notebooks/02-error-analysis.ipynb` thống kê **100 mẫu lỗi** theo 5 nguyên nhân M5 + cận trên cải thiện; Ablation Study; Bootstrap 95% CI & Wilcoxon/5×2cv F-test; CheckList + SHAP + mở Test `d_1914..d_1941` đúng 1 lần. | **TV3** |
 | **3** | **Báo cáo (20%)** | **Kỹ năng trình bày:** Tự tin, mạch lạc, đúng thời gian quy định, phân bổ vai trò thuyết trình hợp lý giữa các thành viên. Trả lời được các câu hỏi liên quan. | **1.0** | Phân bổ thời lượng thuyết trình cân đối (`TV1`: 4 phút Bài toán & Dữ liệu; `TV2`: 4 phút Mô hình & Thực nghiệm; `TV3`: 4 phút Đánh giá, XAI & Demo; 3–5 phút Q&A). | Cả 3 thành viên |
-| | | **Demo sản phẩm:** Chạy demo trực tiếp mượt mà (Notebook, Streamlit, Gradio hoặc Web/API), chứng minh mô hình hoạt động thực tế. | **1.0** | Chạy trực tiếp **FastAPI** (`uvicorn m5_forecasting.serve:app`, `/health` + `/predict` Swagger `/docs`) kết hợp **Gradio/Streamlit Dashboard** dự báo 28 ngày theo SKU + hiển thị SHAP/Error Slice, có kịch bản dự phòng offline đầy đủ. | **TV3** (chính) & **TV2** (hỗ trợ API) |
+| | | **Demo sản phẩm:** Chạy demo trực tiếp mượt mà (Notebook, Streamlit, Gradio hoặc Web/API), chứng minh mô hình hoạt động thực tế. | **1.0** | Chạy trực tiếp **Gradio cục bộ (`launch_demo()`) hoặc Notebook Demo** offline gọi `predict_single_series()` dự báo 28 ngày theo SKU + hiển thị SHAP Waterfall/so sánh Baseline, kèm kịch bản dự phòng offline đầy đủ. | **TV3** (chính) & **TV2** (hỗ trợ model) |
 | **TỔNG ĐIỂM NHÓM** | | **TỔNG QUỸ ĐIỂM CỦA NHÓM (CHO 3 THÀNH VIÊN)** | **Max: 24.0** | `Tổng điểm nhóm = (Điểm thang 8.0 tổng kết trên 3 mục 1–3) × 3` | — |
 | **4** | **Vấn đáp (điểm cá nhân — 20%)** | **Hiểu bản chất ML:** Giải thích được lý do chọn thuật toán, độ đo, kỹ thuật tiền xử lý và hiểu nguyên lý hoạt động của mô hình. | **2.0 / SV** | Mỗi thành viên trả lời vấn đáp độc lập về kiến thức ML nền tảng + chi tiết code/pipeline phần mình phụ trách (Ngân hàng câu hỏi ở Mục V bên dưới). | **Cá nhân từng SV** |
 
@@ -39,7 +39,7 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 | :---: | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | **1** | **Lê Nguyễn Đức Anh** | `2451060001` | Data Engineering, EDA, Leakage Audit & Features (`dataset.py`, `features.py`, `01-eda.ipynb`, `DATASHEET.md`, `test_data.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **2** | *[Điền tên TV2]* | *[MSSV]* | Modeling, CV Experimentation & HPO (`train.py`, `configs/`, `test_pipeline.py`, Stage 3–4 Log) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
-| **3** | *[Điền tên TV3]* | *[MSSV]* | Evaluation, Error Analysis, XAI, Serving & Docs (`evaluate.py`, `serve.py`, `02-error-analysis.ipynb`, `MODEL_CARD.md`, `test_behavior.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
+| **3** | *[Điền tên TV3]* | *[MSSV]* | Evaluation, Error Analysis, XAI, Demo & Docs (`evaluate.py`, `demo.py`, `02-error-analysis.ipynb`, `MODEL_CARD.md`, `test_behavior.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **TỔNG** | | | **Tổng hợp 3 thành viên** | **100%** | **$\le$ Quỹ điểm** | — | — | **Đủ 3/3 chữ ký** |
 
 ---
@@ -52,7 +52,7 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 | :--- | :--- | :--- | :--- | :--- |
 | **TV1** | **Data Engineering, EDA & Anti-Leakage Lead** | `m5_forecasting/dataset.py`, `m5_forecasting/features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Giai đoạn 0, 2, 3 (khởi tạo `folds.csv`, kiểm toán 8 Leakage, Adversarial Validation) | Slide 1–5: Bài toán, Metric, EDA 5 câu hỏi, Chiến lược chống 8 loại Leakage & `folds.csv` |
 | **TV2** | **Modeling, Experimentation & Tuning Lead** | `m5_forecasting/train.py`, `configs/*.yaml`, `tests/test_pipeline.py`, `reports/experiments.csv`, `pyproject.toml` / `requirements.txt` | Giai đoạn 1, 3, 4 (Baseline 2 tầng, 3 Sanity Checks, LightGBM/CatBoost/XGBoost/Ridge, Optuna, OOF Blending) | Slide 6–9: Baseline Tầng 1–2, Sanity Checks, Nhật ký thí nghiệm 1-biến (`E00..En`), Tuning & OOF Blend |
-| **TV3** | **Evaluation, XAI, Serving & Deployment Lead** | `m5_forecasting/evaluate.py`, `m5_forecasting/serve.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Giai đoạn 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, CI/Stat tests, SHAP, FastAPI/Gradio Demo, Monitoring) | Slide 10–14: Kết quả chính + Test 1 lần, Error Analysis, Ablation, SHAP, Demo trực tiếp & Monitoring |
+| **TV3** | **Evaluation, XAI & Demo Lead** | `m5_forecasting/evaluate.py`, `m5_forecasting/demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Giai đoạn 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, CI/Stat tests, SHAP, Demo trực tiếp Gradio/Notebook) | Slide 10–14: Kết quả chính + Test 1 lần, Error Analysis, Ablation, SHAP & Demo trực tiếp |
 
 ### 3.2 Bảng Task Log & Đối Chiếu Lịch Sử Commit GitHub (Minh chứng bắt buộc nếu chênh lệch $> 2.0$ điểm)
 
@@ -64,7 +64,7 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 | `T04` | GĐ 3 | Chạy Baseline Tầng 1 (`SeasonalNaive`) & Tầng 2 (`LightGBM Tweedie`) + 3 Sanity Checks + `test_pipeline.py` | TV2 | *Sẵn sàng GĐ 3* | *[Điền SHA]* | `train.py`, `reports/experiments.csv` (`E00–E01`) |
 | `T05` | GĐ 4 | Chạy vòng lặp FE nhân quả, đa dạng mô hình (LGBM/CatBoost/XGB), Optuna & OOF Blending (`E02..En`) | TV2 | *Sẵn sàng GĐ 4* | *[Điền SHA]* | `models/oof_*.npy`, `reports/experiments.csv` |
 | `T06` | GĐ 5 | Error Analysis 100 mẫu, Ablation Study, Bootstrap 95% CI, Wilcoxon/5×2cv, CheckList, SHAP & Test mở 1 lần | TV3 | *Sẵn sàng GĐ 5* | *[Điền SHA]* | `notebooks/02-error-analysis.ipynb`, `evaluate.py`, `reports/figures/` |
-| `T07` | GĐ 6 | Hoàn thiện 3 lớp `pytest`, FastAPI + Gradio Demo & kiểm tra độ trễ `< 100 ms` | TV3 + TV2 | *Sẵn sàng GĐ 6* | *[Điền SHA]* | `serve.py`, `tests/test_behavior.py` |
+| `T07` | GĐ 6 | Hoàn thiện 3 lớp `pytest` & Demo trực tiếp cục bộ (`Gradio` / Notebook) nạp mô hình thật | TV3 + TV2 | *Sẵn sàng GĐ 6* | *[Điền SHA]* | `demo.py`, `tests/test_behavior.py` |
 | `T08` | GĐ 7 | Viết Báo cáo 10 phần, `MODEL_CARD.md`, Slide thuyết trình & tập duyệt phản biện | Cả 3 TV | *Sẵn sàng GĐ 7* | *[Điền SHA]* | `models/MODEL_CARD.md`, Báo cáo PDF, Slide |
 
 > **Ghi chú chuyển tiếp Giai đoạn 3–4 (TV1):** Các thực nghiệm loại trừ đặc trưng của TV1 tại Giai đoạn 4 (`E02–E05` trong `docs/IMPLEMENTATION_PLAN.md` §4.3: lọc số 0 cấu trúc, `CausalLagRollingTransformer`, `InFoldTargetEncoder`, tương tác giá & SNAP) đang chờ hạng mục `T04` (`m5_forecasting/train.py`, Stage 3 Baseline của TV2) được mở khóa thực thi.
@@ -73,23 +73,20 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 
 ## IV. Kế Hoạch Demo Sản Phẩm Trực Tiếp (Tiêu Chí 1.0 Điểm Báo Cáo)
 
-Mục tiêu: Chứng minh **mô hình hoạt động thực tế mượt mà** (*Notebook / Streamlit / Gradio / FastAPI*) trong **3–4 phút** ngay tại buổi bảo vệ, không bị gián đoạn bởi mạng hay thiếu dữ liệu.
+Mục tiêu: Chứng minh **mô hình hoạt động thực tế mượt mà** (*Gradio cục bộ hoặc Notebook Demo*) trong **3 phút** ngay tại buổi bảo vệ, chạy 100% offline không cần Web Server phức tạp hay mạng Internet.
 
 ### 4.1 Kịch bản Trình diễn Trực tiếp (Live Demo Script)
-1. **Bước 1 — Khởi chạy Backend FastAPI & Kiểm tra Hợp đồng Dữ liệu (45 giây):**
-   - Chạy lệnh `uvicorn m5_forecasting.serve:app --host 127.0.0.1 --port 8000`.
-   - Mở trình duyệt tại `http://127.0.0.1:8000/docs` (Swagger UI), gọi `GET /health` trả về `{"status": "ok", "model_loaded": ..., "version": "0.1.0"}`.
-   - Gửi yêu cầu `POST /predict` với payload hợp lệ cho một cặp `(store_id, item_id)` $\rightarrow$ cho hội đồng thấy 28 giá trị dự báo không âm + `latency_ms < 100 ms`.
-   - Gửi thử 1 payload vi phạm (`horizon: 35` hoặc `recent_sales` chứa số âm) $\rightarrow$ FastAPI trả **HTTP 422 Validation Error** chứng minh lớp bảo vệ Pydantic.
-2. **Bước 2 — Giao diện Tương tác Gradio / Streamlit (90 giây):**
+1. **Bước 1 — Demo Mô Hình Trực Tiếp trên Gradio cục bộ / Notebook Demo (2 phút):**
+   - Khởi chạy `python -c "from m5_forecasting.demo import launch_demo; launch_demo()"` (mở tại `http://127.0.0.1:7860`) hoặc mở trực tiếp Notebook Demo gọi `predict_single_series()`.
    - Chọn trực tiếp 2 ví dụ đối lập: *(a) SKU nhóm `FOODS` bán đều* và *(b) SKU nhóm `HOBBIES` có độ thưa/zero-inflation cao*.
-   - Hiển thị chuỗi 28 ngày lịch sử nối tiếp 28 ngày dự báo kèm dải tin cậy, mức đóng góp đặc trưng cục bộ (SHAP Waterfall) và đối chiếu trực tiếp với sàn `SeasonalNaiveBaseline`.
-3. **Bước 3 — Kiểm thử Tự động & Khả năng Tái lập (45 giây):**
-   - Mở terminal chạy nhanh `pytest -q` để chứng minh cả 3 lớp test (`test_data.py`, `test_pipeline.py`, `test_behavior.py` — Data Contract, Anti-Leakage, CheckList MFT/INV/DIR) pass 100% trong vài giây.
+   - Hiển thị chuỗi 28 ngày lịch sử nối tiếp 28 ngày dự báo không âm, đối chiếu trực tiếp với sàn `SeasonalNaiveBaseline` và biểu đồ giải thích cục bộ **SHAP Waterfall**.
+   - Nhập thử 1 đầu vào sai định dạng (vd: `horizon = 35` hoặc doanh số âm) $\rightarrow$ chứng minh `Pydantic` (`ForecastRequest`) chặn lỗi ngay lập tức.
+2. **Bước 2 — Kiểm thử Tự động & Khả năng Tái lập (45 giây):**
+   - Mở terminal chạy nhanh `pytest -q` để chứng minh cả 3 lớp test (`test_data.py`, `test_pipeline.py`, `test_behavior.py` — Data Contract, Anti-Leakage, WRMSSE, CheckList MFT/INV/DIR, Demo Contract) pass 100% trong vài giây.
 
 ### 4.2 Kịch bản Dự phòng (Offline Fallback Plan)
-- Toàn bộ checkpoint nhẹ / dự đoán mẫu và UI Gradio/FastAPI chạy hoàn toàn **local (offline)**, không phụ thuộc Internet hay API bên ngoài.
-- Nếu môi trường Python trực tiếp trên máy chiếu gặp sự cố bất khả kháng, chạy lại trên môi trường `.venv` offline đã chuẩn bị sẵn trên máy thành viên dự phòng và có video quay màn hình thao tác demo chuẩn 1080p làm phương án dự phòng cuối cùng.
+- Toàn bộ checkpoint nhẹ / dự đoán mẫu và giao diện Gradio/Notebook chạy hoàn toàn **local (offline)** trong `.venv`, không phụ thuộc Internet hay API bên ngoài.
+- Nếu môi trường Python trực tiếp trên máy chiếu gặp sự cố bất khả kháng, chạy lại trên máy thành viên dự phòng đã cài sẵn `.venv` và có video quay màn hình thao tác demo chuẩn 1080p làm phương án dự phòng cuối cùng.
 
 ---
 
@@ -124,12 +121,12 @@ Mục tiêu: Chứng minh **mô hình hoạt động thực tế mượt mà** (
    - Để cô lập quan hệ nhân quả giữa thay đổi và mức tăng/giảm WRMSSE; chạm vào Test lặp đi lặp lại biến Test thành tập Validation ẩn (*Selection Bias* / *Test Overfitting*).
 4. *Giải thích công thức chẩn đoán trực giao (Orthogonalization) giữa Bias, Variance và Shift khi đọc cặp số Train WRMSSE vs Val WRMSSE.*
 
-### 5.4 Câu hỏi Sâu cho TV3 (Evaluation, XAI, Serving & Monitoring)
+### 5.4 Câu hỏi Sâu cho TV3 (Evaluation, XAI & Demo)
 1. *Giải thích chi tiết cách `compute_m5_hierarchy_weights()` tính trọng số cho 12 cấp mà không gây Leakage `L2`.*
    - Chỉ lấy `sales * sell_price` trên 28 ngày cuối của tập **Train** (tuyệt đối không lấy của kỳ Validation/Test), cộng tổng theo 12 cấp trong `M5_HIERARCHY_LEVEL_COLS`, chuẩn hóa mỗi cấp sao cho tổng bằng `1/12` để tổng 12 cấp bằng `1.0`.
 2. *Ablation Study khác gì với Feature Importance? Kết quả 100-sample Error Analysis giúp quyết định cải tiến tiếp theo như thế nào?*
    - Feature importance đo tần suất/gain chia nhánh bên trong mô hình, còn Ablation Study đo trực tiếp chênh lệch metric $\Delta \text{WRMSSE}$ trên CV khi loại bỏ từng thành phần hệ thống; Error Analysis định lượng cận trên ROI của từng nhóm lỗi (`stockout`, `promo`, `holiday`, `cold_start`, `outlier`).
 3. *CheckList MFT/INV/DIR và biểu đồ SHAP giúp phát hiện những lỗi nào mà chỉ số WRMSSE trung bình không thấy được?*
    - Phát hiện lỗi logic cục bộ (đơn điệu ngược chiều giá/lịch sử, phụ thuộc thứ tự dòng) và phát hiện **Shortcut Learning / rò rỉ `L2` ẩn** qua SHAP Summary/Waterfall.
-4. *Trình bày kiến trúc FastAPI `serve.py` và cách hệ thống chống Training-Serving Skew + Feedback Loop ngoài thực tế.*
-   - Dùng chung `Pipeline` từ `features.py`, kiểm tra schema nghiêm ngặt qua Pydantic (`ForecastRequest`, trả HTTP 422 cho ngày sai/giá âm/`NaN`), giám sát PSI/KS-test + Realized WRMSSE và xử lý thiên lệch đứt hàng (*stockout*) trước khi tái huấn luyện.
+4. *Giải thích cách `demo.py` bảo đảm nhất quán đặc trưng (chống Training-Serving Skew) và vì sao bài toán M5 dễ gặp Stockout Feedback Loop nếu áp dụng thực tế?*
+   - Dùng chung `Pipeline` từ `features.py` giữa huấn luyện và dự báo demo, kiểm tra đầu vào chặt qua Pydantic (`ForecastRequest`, chặn ngày sai/giá âm/`NaN`), ép dự báo $\ge 0$; nếu đưa vào thực tế cần nhận diện các chuỗi `0` do hết hàng (*stockout*) trước khi tái huấn luyện để tránh vòng xoáy dự báo giảm dần.

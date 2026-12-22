@@ -28,15 +28,14 @@ Dự án dự báo nhu cầu bán lẻ phân cấp đa cấp độ (**M5 Walmart
   - Trọng số đô-la doanh thu của WRMSSE **chỉ** được tính trên cửa sổ 28 ngày cuối của **tập huấn luyện** thuộc từng fold CV (`L2`).
   - Tập kiểm thử cuối cùng `d_1914..d_1941` bị khóa hoàn toàn trong suốt Giai đoạn 2–4 (`L1.1`), chỉ mở đúng **1 lần** ở Giai đoạn 5.
 
-### 1.3 Hệ chỉ số Đánh giá (`1 Optimizing + 4 Satisficing` — Andrew Ng)
+### 1.3 Hệ chỉ số Đánh giá (`1 Optimizing + 3 Satisficing` — Andrew Ng)
 
 | Vai trò | Chỉ số | Công thức / Ngưỡng yêu cầu |
 | :--- | :--- | :--- |
 | **Optimizing (1)** | **Hierarchical WRMSSE (12 levels)** | Trung bình có trọng số doanh thu (chuẩn hóa mỗi cấp tổng $= 1/12$, tổng 12 cấp $= 1.0$) của $\text{RMSSE} = \sqrt{\frac{\frac{1}{h}\sum_{t=1}^{h}(y_t - \hat{y}_t)^2}{\frac{1}{n-1}\sum_{t=2}^{n}(y_{\text{train},t} - y_{\text{train},t-1})^2}}$ |
 | **Satisficing #1** | Thời gian huấn luyện CV (5 folds) | `< 45 phút` (`<= 2700s`) trên cấu hình chuẩn |
 | **Satisficing #2** | Bộ nhớ RAM đỉnh (`Peak RAM`) | `< 12 GB` (`<= 12288 MB`, ép kiểu `float32`/`int8..int32`) |
-| **Satisficing #3** | Độ trễ API suy luận (`p95 latency`) | `< 100 ms` cho mỗi yêu cầu `/predict` đơn chuỗi |
-| **Satisficing #4** | Ràng buộc vật lý & Cold-start | Dự đoán không âm ($\hat{y} \ge 0$) và sai số ổn định trên SKU mới phát hành |
+| **Satisficing #3** | Ràng buộc vật lý & Cold-start | Dự đoán không âm ($\hat{y} \ge 0$), không `NaN/Inf` và sai số ổn định trên SKU mới phát hành |
 
 ### 1.4 Benchmark Proxy (HLP / Heuristic Floor)
 - **Tier-1 Non-ML Proxy:** `SeasonalNaiveBaseline` chu kỳ 7 ngày ($\hat{y}_{i, t+h} = y_{i, t+h-7}$ lặp theo tuần gần nhất, hoặc 28 ngày). Mọi mô hình ML (Tier-2 LightGBM Tweedie trở lên) bắt buộc phải vượt qua mốc này có ý nghĩa thống kê trên 5-fold CV.
@@ -68,7 +67,7 @@ m5-forecasting-accuracy/
     ├── features.py           # Tạo đặc trưng nhân quả (lag >= 28, LOO target encoding)
     ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm
     ├── evaluate.py           # Tính WRMSSE 12 cấp, kiểm định thống kê & Error Analysis
-    └── serve.py              # Demo sản phẩm (FastAPI / Gradio)
+    └── demo.py               # Demo sản phẩm trực tiếp cục bộ (Gradio / Notebook)
 ```
 
 ---
@@ -102,14 +101,14 @@ python -m m5_forecasting --stage data      # Hoặc chạy từng bước: data 
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).
-2. **Khóa phiên bản (`==`):** `requirements.txt` pin chính xác 12 thư viện lõi (đã kiểm chứng trên Python `3.12.2`); `mlflow` và `gradio` tùy chọn sẽ khóa thêm khi cài ở GĐ 4/6.
+2. **Khóa phiên bản (`==`):** `requirements.txt` pin chính xác 10 thư viện lõi (đã kiểm chứng trên Python `3.12.2`); `mlflow` và `gradio` tùy chọn sẽ khóa thêm khi cài ở GĐ 4/6.
 3. **Tính tất định thuật toán:** `configs/baseline.yaml` khóa đủ 4 seed LightGBM + `deterministic: true` + `force_col_wise: true`; sắp xếp dữ liệu dùng `kind="mergesort"`; Optuna dùng `TPESampler(seed=42)`.
 4. **Dấu vết môi trường & ngưỡng đối chiếu:** `get_reproducibility_metadata()` ghi nhận phiên bản Python/OS/CPU/thư viện; cùng CPU+OS khớp **bit-for-bit** (`0.0`), khác máy cho phép sai số dấu phẩy động `<= 1e-4` trên WRMSSE.
 
-### Chạy dịch vụ API dự báo (Stage 6 Skeleton)
+### Chạy Demo Sản Phẩm Trực Tiếp cục bộ (Stage 6 — Offline)
 ```bash
-uvicorn m5_forecasting.serve:app --host 0.0.0.0 --port 8000
-# Kiểm tra: GET http://127.0.0.1:8000/health | Swagger UI: http://127.0.0.1:8000/docs
+python -c "from m5_forecasting.demo import launch_demo; launch_demo()"
+# Mở trình duyệt tại http://127.0.0.1:7860 (hoặc gọi trực tiếp predict_single_series() trong Notebook Demo)
 ```
 
 ---
@@ -144,4 +143,4 @@ Chi tiết ánh xạ theo Phiếu chấm điểm (`8.0` điểm nhóm + `2.0` đ
 | :--- | :--- | :--- | :--- |
 | **TV1** — **Lê Nguyễn Đức Anh** (`2451060001`) | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) — **Hoàn tất `T02–T03` (Gate 2 PASS)** |
 | **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) |
-| **TV3** | **Evaluation, XAI, Serving & Deployment Lead** | `evaluate.py`, `serve.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, FastAPI/Gradio Demo) |
+| **TV3** | **Evaluation, XAI & Demo Lead** | `evaluate.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, Demo trực tiếp Gradio/Notebook) |

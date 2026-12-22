@@ -9,7 +9,7 @@
 ## 1. Chi Tiết Mô Hình (Model Details)
 
 - **Tên hệ thống:** M5 Hierarchical Retail Demand Forecaster (`m5-forecasting`, v0.1.0).
-- **Nhóm phát triển:** Nhóm 3 thành viên (`TV1` Data/Anti-Leakage, `TV2` Modeling/Tuning, `TV3` Evaluation/XAI/Serving).
+- **Nhóm phát triển:** Nhóm 3 thành viên (`TV1` Data/Anti-Leakage, `TV2` Modeling/Tuning, `TV3` Evaluation/XAI/Demo).
 - **Kiến trúc mô hình:**
   - *Baseline Tầng 1 (Proxy):* `SeasonalNaiveBaseline(seasonality=7)` (và `28`).
   - *Baseline Tầng 2:* `LightGBM Regressor` toàn cục với hàm mất mát `Tweedie` (`tweedie_variance_power=1.1`).
@@ -39,11 +39,10 @@
 ## 4. Hệ Chỉ Số Đánh Giá (Metrics)
 
 - **1 Chỉ số Tối ưu hóa (Optimizing Metric):** **Hierarchical WRMSSE (12 levels)** — trọng số đô-la tính nghiêm ngặt trên 28 ngày cuối của tập **Train** thuộc từng fold (`L2` anti-leakage), mỗi cấp chiếm đúng $1/12$ tổng trọng số.
-- **4 Chỉ số Ngưỡng Thỏa Mãn (Satisficing Metrics):**
+- **3 Chỉ số Ngưỡng Thỏa Mãn (Satisficing Metrics):**
   1. Thời gian huấn luyện 5-fold CV: `< 45 phút` (`<= 2700 s`).
   2. Bộ nhớ đỉnh (`Peak RAM`): `< 12 GB` (`<= 12288 MB`).
-  3. Độ trễ API suy luận đơn chuỗi (`p95 latency`): `< 100 ms`.
-  4. Ràng buộc vật lý & Cold-start: $\min(\hat{y}) \ge 0.0$, sai số cold-start $\le 1.25\times$ Seasonal Naive.
+  3. Ràng buộc vật lý & Cold-start: $\min(\hat{y}) \ge 0.0$, không `NaN/Inf`, sai số cold-start $\le 1.25\times$ Seasonal Naive.
 
 ---
 
@@ -58,11 +57,11 @@
 
 ### 6.1 Bảng Tổng Hợp Chính (5-Fold CV & Final Test)
 
-| Mô hình | Val WRMSSE (mean ± std) | Final Test WRMSSE (`d_1914..d_1941`) | Bootstrap 95% CI (so với Naive) | p-value (Wilcoxon / DM) | Train Time (s) | Peak RAM (MB) | API p95 (ms) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `SeasonalNaiveBaseline(7)` (`E00`) | *TBD* | *TBD* | — | — | *TBD* | *TBD* | *TBD* |
-| `LightGBM Tweedie Baseline` (`E01`) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `Full System Ensemble` (`En`) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| Mô hình | Val WRMSSE (mean ± std) | Final Test WRMSSE (`d_1914..d_1941`) | Bootstrap 95% CI (so với Naive) | p-value (Wilcoxon / DM) | Train Time (s) | Peak RAM (MB) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `SeasonalNaiveBaseline(7)` (`E00`) | *TBD* | *TBD* | — | — | *TBD* | *TBD* |
+| `LightGBM Tweedie Baseline` (`E01`) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `Full System Ensemble` (`En`) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
 ### 6.2 Hiệu Năng Rã Nhóm (Disaggregated Evaluation — Stage 5)
 - `State` (`CA` / `TX` / `WI`): *TBD (Stage 5)*
@@ -81,4 +80,4 @@
 
 - **Thiên lệch trọng số doanh thu:** Vì WRMSSE đánh trọng số theo doanh thu đô-la, mô hình ưu tiên độ chính xác trên nhóm mặt hàng doanh thu cao (ví dụ `FOODS` và bang `CA`) và có thể có RMSSE cao hơn trên các SKU `HOBBIES` bán thưa giá trị thấp — cần theo dõi qua báo cáo rã nhóm ở Mục 3.
 - **Rủi ro vòng lặp phản hồi (*Feedback Loop*):** Nếu triển khai thực tế mà không tách biệt ngày `0` do hết hàng (*stockout*) khỏi ngày `0` do không có nhu cầu, mô hình có nguy cơ khuếch đại tình trạng thiếu hàng.
-- **Giám sát hậu triển khai:** Áp dụng kế hoạch 2 tầng (Operational p95/4xx/5xx + Statistical PSI/KS-test & Realized WRMSSE) với cơ chế rollback về `SeasonalNaiveBaseline(7)` khi vượt ngưỡng cảnh báo.
+- **Hướng mở rộng nếu triển khai thực tế:** Nếu đưa mô hình ra hệ thống bán lẻ thực tế, cần theo dõi trôi phân bố (`PSI`/`KS-test`), đánh giá `Realized WRMSSE` sau mỗi chu kỳ 28 ngày và lọc các đợt đứt hàng (*stockout*) trước khi tái huấn luyện.

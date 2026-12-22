@@ -55,7 +55,6 @@ features:
 satisficing_thresholds:
   max_train_time_sec: 2700.0
   max_ram_mb: 12288.0
-  max_latency_ms: 100.0
   min_pred: 0.0
 
 reproducibility:
