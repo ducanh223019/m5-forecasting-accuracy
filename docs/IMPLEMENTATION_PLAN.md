@@ -31,7 +31,7 @@ flowchart TD
     S6 -.->|"Phát hiện Data/Concept Drift"| S2
 ```
 
-> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–3 (`Gate 0–3 PASS`)** — bao gồm toàn bộ GĐ 2 của TV1 (`01-eda.ipynb`, `DATASHEET.md`, kiểm toán `L1.1–L3.3`, `data/processed/folds.csv`, `StructuralZeroTransformer`) và GĐ 3 của **TV2** (`T04`: mở khóa `prepare_dataset()` & `run_training()`, WRMSSE 12 cấp vector hóa khớp `<= 1e-9`, chạy hoàn chỉnh `E00` = `1.1235 ± 0.1916`, `E01` = `0.8496 ± 0.0657`, và **PASS 3/3 Sanity Checks** lưu tại `reports/stage3_sanity_checks.json`). Tập kiểm thử cuối `d_1914..d_1941` vẫn niêm phong tuyệt đối và `run_evaluation()` tiếp tục khóa an toàn bằng `NotImplementedError` cho GĐ 5 của TV3.
+> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–4 (`Gate 0–4 PASS`)** — bao gồm toàn bộ GĐ 2 của TV1 (`01-eda.ipynb`, `DATASHEET.md`, kiểm toán `L1.1–L3.3`, `data/processed/folds.csv`, `StructuralZeroTransformer`), GĐ 3 của **TV2** (`T04`: `E00` = `1.1235 ± 0.1916`, `E01` = `0.8496 ± 0.0657`, **PASS 3/3 Sanity Checks** tại `reports/stage3_sanity_checks.json`), và **GĐ 4 của TV2 (`T05`)**: chuỗi vòng lặp khoa học 1-biến **`E02..E10`** trên `folds.csv` cố định (`m5_forecasting/stage4.py`, `configs/stage4.yaml`), đạt đơn mô hình tốt nhất **`E08` XGBoost CUDA** (`0.6683 ± 0.0619`, `595.6 s`), **`E09` LightGBM Optuna** (`0.6807 ± 0.0639`, `2,263.9 s`, `< 12 GB` RAM), và ứng viên cuối **`E10` Nested LOFO OOF Blend (`0.854 XGB + 0.146 LGBM Tuned`) + Category-Scale Reconciliation** = **`0.6650 ± 0.0395`** (`-21.7%` so với `E01`, `-40.8%` so với `E00`, giảm `36.2%` độ lệch chuẩn giữa các fold, **PASS 100% Satisficing**). Tập kiểm thử cuối `d_1914..d_1941` vẫn niêm phong tuyệt đối và `run_evaluation()` tiếp tục khóa an toàn bằng `NotImplementedError` cho GĐ 5 của TV3.
 
 ---
 
@@ -224,24 +224,25 @@ Sau mỗi thí nghiệm trên 5-fold CV, đối chiếu bộ 3 chỉ số **(Sà
 | Exp ID | Giả thuyết & Thay đổi (01 biến duy nhất) | Mô hình | Val WRMSSE (mean ± std) | Time (s) | Peak RAM (MB) | Quyết định | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | `E00` | Proxy tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | `1.1235 ± 0.1916` | `9.8` | `1,537.1` | `baseline` | Sàn Non-ML (ref `s=28`: `1.0825 ± 0.2169`) |
-| `E01` | Baseline ML đầu tiên (Tweedie p=1.1, lịch + giá cơ bản) | `LightGBM Tweedie` | `0.8496 ± 0.0657` | `2,000.5` | `6,329.4` | `keep` | Tier-2 End-to-End (`n_est=200` qua `configs/local.yaml`, thắng `5/5` folds, PASS 3/3 Sanity Checks) |
-| `E02` | Lọc số 0 cấu trúc (SKU chưa mở bán) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Data-Centric |
-| `E03` | Thêm `CausalLagRollingTransformer` (`lag >= 28`) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 |
-| `E04` | Thêm `InFoldTargetEncoder` (LOO theo `item×store`, `wday`) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Kiểm định sạch `L1.2` |
-| `E05` | Thêm đặc trưng tương tác giá & SNAP × `cat_id` | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 |
-| `E06` | Thử nghiệm `tweedie_variance_power` (`1.1` vs `1.2` vs `Poisson`) | `LightGBM` | *TBD* | *TBD* | *TBD* | *TBD* | Khớp zero-inflation |
-| `E07` | Đổi họ mô hình sang `CatBoost` trên cùng bộ đặc trưng | `CatBoost` | *TBD* | *TBD* | *TBD* | *TBD* | Đa dạng họ mô hình |
-| `E08` | Đổi họ mô hình sang `XGBoost (reg:tweedie)` | `XGBoost` | *TBD* | *TBD* | *TBD* | *TBD* | Đa dạng họ mô hình |
-| `E09` | Tinh chỉnh siêu tham số Optuna (LightGBM, trên OOF) | `LightGBM Tuned` | *TBD* | *TBD* | *TBD* | *TBD* | Kiểm soát Variance |
-| `E10` | OOF Blending (LGBM + CatBoost + XGBoost) + Reconciliation | `Ensemble` | *TBD* | *TBD* | *TBD* | *TBD* | Ứng viên cuối |
+| `E01` | Baseline ML đầu tiên (Tweedie `p=1.1`, 17 đặc trưng tĩnh + lịch + giá) | `LightGBM Tweedie` | `0.8496 ± 0.0657` | `2,000.5` | `6,329.4` | `keep` | Tier-2 End-to-End (`n_est=200`, thắng `5/5` folds, PASS 3/3 Sanity Checks) |
+| `E02` | Lọc số 0 cấu trúc (~12,3M dòng chưa mở bán/fold, `L1.2`/`L2` sạch) | `LightGBM Tweedie` | **`0.8435 ± 0.0620`** | `1,330.7` | `4,500.2` | **`keep`** | Data-Centric: `-0.0061` WRMSSE, giảm `33.5%` thời gian & `28.9%` RAM |
+| `E03` | Thêm 13 đặc trưng `CausalLagRolling` (`lag >= 28`, `L3.1`/`L3.2` sạch) | `LightGBM Tweedie` | **`0.7014 ± 0.0671`** | `2,184.9` | `9,675.9` | **`keep`** | Đòn bẩy #1 lớn nhất: `-0.1421` (`-16.8%` vs `E02`), 30 đặc trưng, Fold 4 = `0.5778` |
+| `E04` | Thêm 4 đặc trưng `InFoldTargetEncoder` LOO nội fold (`L1.2` sạch) | `LightGBM Tweedie` | `0.7855 ± 0.0581` | `1,635.1` | `10,120.2` | **`discard`** | `+0.0841`: trung bình tĩnh 5 năm gây nhìn trước nội fold & dừng sớm `[91,67,110,91,93]` → loại bỏ |
+| `E05` | Thêm 7 đặc trưng giá nhân quả, `SNAP × FOODS` & `days_to_next_event` (không gồm `E04`) | `LightGBM Tweedie` | **`0.6968 ± 0.0689`** | `1,488.6` | `11,351.7` | **`keep`** | `-0.0046` vs `E03`, 37 đặc trưng gọn nhẹ (`< 12 GB` cả chuẩn Colab) |
+| `E06a` | Thử nghiệm hàm mất mát `Tweedie p=1.2` (cùng 37 đặc trưng `E05`) | `LightGBM Tweedie(1.2)` | `0.6981 ± 0.0714` | `1,484.6` | `11,761.4` | **`discard`** | `+0.0013` vs `E05` (`p=1.1`); giữ OOF phục vụ đa dạng hàm mất mát cho `E10` |
+| `E06b` | Thử nghiệm hàm mất mát `Poisson` (cùng 37 đặc trưng `E05`) | `LightGBM Poisson` | `0.7418 ± 0.0684` | `1,657.7` | `11,361.0` | **`discard`** | `+0.0450` vs `E05` (giả định `Var=μ` thiếu phân tán trên M5) → giữ `Tweedie p=1.1` |
+| `E07` | Đổi họ mô hình sang `CatBoost` GPU (Oblivious Trees, `RMSE`, `depth=6`) | `CatBoost` | `0.7736 ± 0.0840` | `845.7` | `11,918.6` | **`discard`** | `+0.0768` vs `E05` (ghi nhận: CatBoost 1.2.10 CUDA `Tweedie` bão hòa số học trên 45M dòng → dùng `RMSE` hội tụ ổn định, giữ OOF cho `E10`) |
+| `E08` | Đổi họ mô hình sang `XGBoost` CUDA (`QuantileDMatrix`, `reg:tweedie p=1.1`, `depth=8`) | `XGBoost` | **`0.6683 ± 0.0619`** | `595.6` | `13,579.0` | **`keep`** | Đơn mô hình tốt nhất: `-0.0285` vs `E05`, nhanh gấp `2.5×`, Fold 4 = `0.5502` |
+| `E09` | Tinh chỉnh siêu tham số LightGBM bằng `Optuna TPESampler(seed=42)` (10 trials, `n_est=250`) | `LightGBM Tuned` | **`0.6807 ± 0.0639`** | `2,263.9` | `11,092.3` | **`keep`** | `-0.0161` vs `E05` LGBM (Trial 7: `lr=0.0771, leaves=90, mcs=58, reg_l2=3.67`), Fold 4 = `0.5563` |
+| `E10` | OOF Blending (`Nested LOFO`) + Kiểm định Category-Scale Reconciliation | `OOF Ensemble` | **`0.6650 ± 0.0395`** | `121.7` | `1,484.3` | **`keep`** | Trọng số đồng thuận `0.854 E08 + 0.146 E09`; Rec `FOODS×1.036, HOBBIES×0.991, HOUSEHOLD×1.008` cải thiện LOFO `0.6696→0.6650` (`-0.0032` vs `E08`, giảm `36.2%` std) |
 
 > [!CAUTION]
 > **Quy tắc sắt về tập Test (`d_1914..d_1941`):** Tuyệt đối **KHÔNG** đọc, suy luận, kiểm tra WRMSSE hay điều chỉnh bất kỳ quyết định nào dựa trên `d_1914..d_1941` trong suốt Giai đoạn 4.
 
 ### 4.4 Cổng Kiểm Soát 4 (Quality Gate 4)
-- [ ] Nhật ký `reports/experiments.csv` ghi nhận đầy đủ cả thí nghiệm `keep` và `discard`.
-- [ ] Mọi ứng viên mạnh đều lưu mảng dự đoán OOF sạch rò rỉ tại `models/`.
-- [ ] Mô hình ứng viên cuối cùng vượt qua toàn bộ 4 Satisficing Metrics và cải thiện WRMSSE đồng đều qua các fold.
+- [x] Nhật ký `reports/experiments.csv` ghi nhận đầy đủ cả thí nghiệm `keep` (`E01, E02, E03, E05, E08, E09, E10`) và `discard` (`E04, E06a, E06b, E07`) kèm `E00` baseline trên cùng `folds.csv` cố định và `seed=42`.
+- [x] Mọi ứng viên (`E00..E10`) đều lưu mảng dự đoán OOF sạch rò rỉ `(5, 30490, 28)` + metadata JSON + trọng số mô hình từng fold tại `models/` (và lịch sử `e09_optuna_study.json`).
+- [x] Mô hình ứng viên cuối cùng (`E10` Nested LOFO OOF Ensemble + Reconciliation = `0.6650 ± 0.0395`, đơn mô hình tốt nhất `E08` = `0.6683 ± 0.0619`, `E09` = `0.6807 ± 0.0639`) vượt qua toàn bộ ngưỡng Satisficing (`<= 2700 s`, `<= 24576 MB` local — riêng `E02..E07, E09, E10` còn đạt `< 12288 MB` Colab, `min_pred >= 0.0`, `all_preds_finite=True`) và cải thiện WRMSSE rõ rệt, ổn định qua cả 5 folds (`std` giảm từ `0.0657` ở `E01` xuống `0.0395` ở `E10`).
 
 ---
 

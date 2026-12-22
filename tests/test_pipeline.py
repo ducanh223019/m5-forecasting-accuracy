@@ -34,7 +34,18 @@ from m5_forecasting.features import (
     CausalLagRollingTransformer,
     InFoldTargetEncoder,
     PriceCalendarTransformer,
+    StructuralZeroTransformer,
     build_feature_pipeline,
+)
+from m5_forecasting.stage4 import (
+    E03_LAG_ROLLING_NAMES,
+    Stage4FeatureSpec,
+    Stage4FeatureStore,
+    compute_causal_lag_rolling_2d,
+    compute_in_fold_loo_te,
+    compute_price_calendar_snap_2d,
+    compute_train_release_mask,
+    run_stage4_suite,
 )
 from m5_forecasting.train import (
     E01FeatureBuilder,
@@ -1032,3 +1043,476 @@ def test_lightgbm_baseline_config_bit_for_bit_deterministic() -> None:
     model_1 = lgb.LGBMRegressor(**params).fit(X, y)
     model_2 = lgb.LGBMRegressor(**params).fit(X, y)
     np.testing.assert_array_equal(model_1.predict(X), model_2.predict(X))
+
+
+def test_stage4_structural_zero_mask_matches_transformer_and_no_val_leak() -> None:
+    """Kiểm tra mặt nạ lọc số 0 cấu trúc khớp `StructuralZeroTransformer` và sạch `L1.2`."""
+    # 2 SKU, 6 ngày (3 tuần): SKU 0 mở bán tuần 102, SKU 1 chỉ có giá ở Val (tuần 103).
+    day_wks = np.array([101, 101, 102, 102, 103, 103], dtype=np.int32)
+    price_mat = np.array(
+        [
+            [np.nan, np.nan, 2.5, 2.5, 2.5, 2.5],
+            [np.nan, np.nan, np.nan, np.nan, 3.0, 3.0],
+        ],
+        dtype=np.float32,
+    )
+    tr_idx = np.array([0, 1, 2, 3], dtype=np.int64)
+    mask_1, first_wk_1 = compute_train_release_mask(price_mat, day_wks, tr_idx)
+
+    assert int(first_wk_1[0]) == 102
+    assert int(first_wk_1[1]) == -1
+    np.testing.assert_array_equal(mask_1[0], [False, False, True, True])
+    np.testing.assert_array_equal(mask_1[1], [False, False, False, False])
+
+    # Chống rò rỉ L1.2: sửa giá trong Val không làm đổi mặt nạ Train.
+    price_mut = price_mat.copy()
+    price_mut[:, 4:] = 99.0
+    mask_2, first_wk_2 = compute_train_release_mask(price_mut, day_wks, tr_idx)
+    np.testing.assert_array_equal(mask_1, mask_2)
+    np.testing.assert_array_equal(first_wk_1, first_wk_2)
+
+    # Đối chiếu trực tiếp với `StructuralZeroTransformer` trên bảng dài của Train fold.
+    rows = []
+    for s_i, item in enumerate(("I1", "I2")):
+        for t in tr_idx:
+            rows.append(
+                {
+                    "store_id": "CA_1",
+                    "item_id": item,
+                    "wm_yr_wk": int(day_wks[t]),
+                    "sell_price": float(price_mat[s_i, t]),
+                }
+            )
+    train_long = pd.DataFrame(rows)
+    szt = StructuralZeroTransformer().fit(train_long)
+    out_long = szt.transform(train_long)
+    ref_mask = out_long["is_released"].to_numpy().reshape(2, len(tr_idx)).astype(bool)
+    np.testing.assert_array_equal(mask_1, ref_mask)
+
+
+def test_stage4_causal_lag_rolling_matches_transformer_and_blocks_future_leak() -> None:
+    """Kiểm tra 13 đặc trưng trễ/trượt 2D khớp `CausalLagRollingTransformer`, chặn `L3.1`/`L3.2`."""
+    rng = np.random.default_rng(42)
+    n_series, n_days = 3, 95
+    sales_mat = rng.integers(0, 10, size=(n_series, n_days)).astype(np.float32)
+    sales_mat[1, :30] = 0.0  # Kiểm thử biên chuỗi 0 dài đầu kỳ cho days_since_last_sale/zero_rate.
+
+    with pytest.raises(ValueError, match="Causal violation"):
+        compute_causal_lag_rolling_2d(sales_mat, lags=(7, 28), min_lag=28)
+
+    feats = compute_causal_lag_rolling_2d(sales_mat, lags=(28, 35, 42, 56), min_lag=28)
+    assert set(E03_LAG_ROLLING_NAMES).issubset(feats.keys())
+
+    # Đối chiếu exact các cột trùng tên với `CausalLagRollingTransformer`.
+    long_df = pd.DataFrame(
+        [
+            {"id": f"S_{i}", "d_num": t + 1, "sales": float(sales_mat[i, t])}
+            for i in range(n_series)
+            for t in range(n_days)
+        ]
+    )
+    ref_df = CausalLagRollingTransformer(
+        lags=(28, 35, 42, 56),
+        rolling_windows=(7, 28),
+        min_lag=28,
+    ).fit_transform(long_df)
+
+    for col in (
+        "lag_28",
+        "lag_35",
+        "lag_42",
+        "lag_56",
+        "roll_mean_7",
+        "roll_std_7",
+        "roll_mean_28",
+        "roll_std_28",
+    ):
+        ref_2d = ref_df[col].to_numpy(dtype=np.float64).reshape(n_series, n_days)
+        np.testing.assert_allclose(feats[col], ref_2d, atol=1e-5, rtol=1e-5, equal_nan=True)
+
+    # Chống rò rỉ L3.1: thay đổi sales trong [t-27 .. n_days-1] không đổi đặc trưng tại ngày t.
+    t_check = 80
+    mut_sales = sales_mat.copy()
+    mut_sales[:, t_check - 27 :] = 99999.0
+    feats_mut = compute_causal_lag_rolling_2d(mut_sales, lags=(28, 35, 42, 56), min_lag=28)
+    for name in E03_LAG_ROLLING_NAMES:
+        np.testing.assert_array_equal(feats[name][:, t_check], feats_mut[name][:, t_check])
+
+    # Chống rò rỉ L3.2: sửa chuỗi 0 không làm đổi bất kỳ đặc trưng nào của chuỗi 2.
+    cross_sales = sales_mat.copy()
+    cross_sales[0, :] = 777.0
+    feats_cross = compute_causal_lag_rolling_2d(cross_sales, lags=(28, 35, 42, 56), min_lag=28)
+    for name in E03_LAG_ROLLING_NAMES:
+        np.testing.assert_array_equal(feats[name][2], feats_cross[name][2])
+
+
+def test_stage4_loo_te_matches_in_fold_target_encoder_exact() -> None:
+    """Kiểm tra `compute_in_fold_loo_te` khớp tuyệt đối `InFoldTargetEncoder` trên Train và Val."""
+    train_df = pd.DataFrame(
+        {
+            "g": [0, 0, 0, 1, 2, 2],
+            "sales": [10.0, 20.0, 30.0, 100.0, 0.0, 4.0],
+        }
+    )
+    val_df = pd.DataFrame({"g": [0, 1, 2, 3, -1]})
+
+    for smoothing in (0.0, 10.0):
+        enc = InFoldTargetEncoder(group_cols=("g",), target_col="sales", smoothing=smoothing)
+        tr_ref = enc.fit_transform(train_df)["te_sales"].to_numpy(dtype=np.float32)
+        va_ref = enc.transform(val_df)["te_sales"].to_numpy(dtype=np.float32)
+
+        te_tr, te_va = compute_in_fold_loo_te(
+            train_groups=train_df["g"].to_numpy(),
+            train_y=train_df["sales"].to_numpy(),
+            val_groups=val_df["g"].to_numpy(),
+            n_groups=4,
+            smoothing=smoothing,
+        )
+        np.testing.assert_allclose(te_tr, tr_ref, atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(te_va, va_ref, atol=1e-5, rtol=1e-5)
+
+
+def test_stage4_price_calendar_snap_matches_transformer_and_l2_clean() -> None:
+    """Kiểm tra đặc trưng giá/lịch/SNAP khớp `PriceCalendarTransformer` và nhân quả tuyệt đối."""
+    n_days = 20
+    dates = pd.date_range("2015-01-01", periods=n_days, freq="D")
+    cal_df = pd.DataFrame(
+        {
+            "date": dates.strftime("%Y-%m-%d"),
+            "wm_yr_wk": 11501 + (np.arange(n_days) // 7),
+            "wday": (np.arange(n_days) % 7) + 1,
+            "month": dates.month,
+            "year": dates.year,
+            "d": [f"d_{i + 1}" for i in range(n_days)],
+            "event_name_1": ["SuperBowl" if i == 10 else None for i in range(n_days)],
+            "snap_CA": (np.arange(n_days) % 2 == 0).astype(int),
+            "snap_TX": (np.arange(n_days) % 3 == 0).astype(int),
+            "snap_WI": (np.arange(n_days) % 5 == 0).astype(int),
+        }
+    )
+    sales_df = pd.DataFrame(
+        {
+            "id": ["I1_CA_1", "I2_TX_1", "I3_WI_1"],
+            "item_id": ["I1", "I2", "I3"],
+            "dept_id": ["FOODS_1", "HOBBIES_1", "HOUSEHOLD_1"],
+            "cat_id": ["FOODS", "HOBBIES", "HOUSEHOLD"],
+            "store_id": ["CA_1", "TX_1", "WI_1"],
+            "state_id": ["CA", "TX", "WI"],
+        }
+    )
+    price_mat = np.array(
+        [
+            [2.0] * 10 + [1.5] * 10,
+            [np.nan] * 4 + [4.0] * 10 + [5.0] * 6,
+            [3.0] * 20,
+        ],
+        dtype=np.float32,
+    )
+    day_cols = [f"d_{i + 1}" for i in range(n_days)]
+    ps_1 = compute_price_calendar_snap_2d(sales_df, cal_df, price_mat, day_cols)
+
+    # Đối chiếu trực tiếp với `PriceCalendarTransformer` trên chuỗi 0.
+    s0_df = pd.DataFrame(
+        {
+            "id": ["I1_CA_1"] * n_days,
+            "store_id": ["CA_1"] * n_days,
+            "item_id": ["I1"] * n_days,
+            "d_num": np.arange(1, n_days + 1),
+            "wday": cal_df["wday"].to_numpy(),
+            "month": cal_df["month"].to_numpy(),
+            "sell_price": price_mat[0].astype(float),
+        }
+    )
+    pc_ref = PriceCalendarTransformer().fit_transform(s0_df)
+    for c1d in ("wday_sin", "wday_cos", "month_sin", "month_cos"):
+        np.testing.assert_allclose(ps_1["day_1d"][c1d], pc_ref[c1d].to_numpy(), atol=1e-5)
+    np.testing.assert_allclose(
+        ps_1["mat_2d"]["price_rel_to_hist"][0], pc_ref["price_rel_to_hist"].to_numpy(), atol=1e-5
+    )
+    np.testing.assert_allclose(
+        ps_1["mat_2d"]["price_momentum"][0], pc_ref["price_momentum"].to_numpy(), atol=1e-5
+    )
+    # Kiểm tra promo proxy `price_rel_to_max`: giảm từ 2.0 xuống 1.5 -> -0.25.
+    assert float(ps_1["mat_2d"]["price_rel_to_max"][0, 10]) == pytest.approx(-0.25, abs=1e-5)
+
+    # Chống rò rỉ tương lai: sửa giá sau ngày t_chk=10 không đổi đặc trưng giá tại t_chk.
+    price_mut = price_mat.copy()
+    price_mut[:, 11:] = 999.0
+    ps_2 = compute_price_calendar_snap_2d(sales_df, cal_df, price_mut, day_cols)
+    for k in (
+        "price_rel_to_hist",
+        "price_momentum",
+        "price_momentum_7d",
+        "price_rel_to_max",
+        "price_rel_to_dept",
+    ):
+        np.testing.assert_array_equal(ps_1["mat_2d"][k][:, 10], ps_2["mat_2d"][k][:, 10])
+
+    # Kiểm tra `Stage4FeatureStore` dựng đúng nhóm đặc trưng với tương tác SNAP theo bang & ngành.
+    store = Stage4FeatureStore(
+        sales_df, cal_df, np.ones((3, n_days), dtype=np.float32), price_mat, day_cols, min_lag=7,
+        lags=(7,),
+    )
+    spec_ps = Stage4FeatureSpec(use_price_snap_interactions=True)
+    mats = store.build_fold_matrices(np.arange(15), np.arange(15, 20), spec_ps)
+    fnames = mats["feature_names"]
+    snap_act_col = fnames.index("snap_active")
+    snap_foods_col = fnames.index("snap_x_foods")
+    # Ngày t=15 (idx 0 của Val): snap_CA=0, snap_TX=1, snap_WI=1.
+    assert mats["X_va"][0, snap_act_col] == pytest.approx(0.0)
+    assert mats["X_va"][1, snap_act_col] == pytest.approx(1.0)
+    assert mats["X_va"][2, snap_act_col] == pytest.approx(1.0)
+    # Ngày t=16 (idx 1 của Val -> hàng 3..5): CA (FOODS) có snap_CA=1 => snap_x_foods=1.
+    assert mats["X_va"][3, snap_foods_col] == pytest.approx(1.0)
+    assert mats["X_va"][4, snap_foods_col] == pytest.approx(0.0)
+
+
+def test_stage4_end_to_end_e02_to_e10_smoke_and_nested_lofo_blend(tmp_path: Path) -> None:
+    """Kiểm thử smoke trọn vẹn vòng lặp 1-biến GĐ 4 (`E02..E10`), Optuna & Nested LOFO Blend."""
+    raw_dir = tmp_path / "data_raw"
+    raw_dir.mkdir()
+    (raw_dir / ".gitkeep").write_text("", encoding="utf-8")
+
+    n_days = 105
+    d_nums = np.arange(1, n_days + 1, dtype=np.int64)
+    dates = pd.date_range("2015-01-01", periods=n_days, freq="D")
+    ev1 = ["SuperBowl" if (i % 14 == 5) else None for i in range(n_days)]
+    ev_t1 = ["Sporting" if (i % 14 == 5) else None for i in range(n_days)]
+    cal_df = pd.DataFrame(
+        {
+            "date": dates.strftime("%Y-%m-%d"),
+            "wm_yr_wk": 11501 + ((d_nums - 1) // 7),
+            "weekday": dates.day_name(),
+            "wday": ((d_nums - 1) % 7) + 1,
+            "month": dates.month,
+            "year": dates.year,
+            "d": [f"d_{int(d)}" for d in d_nums],
+            "event_name_1": ev1,
+            "event_type_1": ev_t1,
+            "event_name_2": [None] * n_days,
+            "event_type_2": [None] * n_days,
+            "snap_CA": (d_nums % 5 == 0).astype(np.int64),
+            "snap_TX": (d_nums % 6 == 0).astype(np.int64),
+            "snap_WI": (d_nums % 7 == 0).astype(np.int64),
+        }
+    )
+    cal_df.to_csv(raw_dir / "calendar.csv", index=False)
+
+    catalog = [
+        ("ITEM_1", "FOODS_1", "FOODS", "CA_1", "CA", 12.0, 2.0, 0),
+        ("ITEM_2", "FOODS_2", "FOODS", "CA_1", "CA", 4.0, 5.0, 3),  # Chưa mở bán 3 tuần đầu
+        ("ITEM_3", "HOBBIES_1", "HOBBIES", "TX_1", "TX", 7.0, 3.5, 0),
+        ("ITEM_4", "HOBBIES_1", "HOBBIES", "TX_1", "TX", 2.0, 7.0, 2),
+        ("ITEM_5", "HOUSEHOLD_1", "HOUSEHOLD", "WI_1", "WI", 9.0, 4.0, 0),
+        ("ITEM_6", "HOUSEHOLD_2", "HOUSEHOLD", "WI_1", "WI", 3.0, 6.0, 0),
+    ]
+    wday_pat = np.array([1.3, 1.2, 0.8, 0.7, 0.9, 1.1, 1.0])
+    unique_wks = sorted(cal_df["wm_yr_wk"].unique().tolist())
+    sales_rows: list[dict[str, object]] = []
+    price_rows: list[dict[str, object]] = []
+
+    for item_id, dept_id, cat_id, store_id, state_id, base_lvl, base_p, start_wk_idx in catalog:
+        row: dict[str, object] = {
+            "id": f"{item_id}_{store_id}_validation",
+            "item_id": item_id,
+            "dept_id": dept_id,
+            "cat_id": cat_id,
+            "store_id": store_id,
+            "state_id": state_id,
+        }
+        first_wk = unique_wks[start_wk_idx]
+        for idx in range(n_days):
+            wk = int(cal_df.loc[idx, "wm_yr_wk"])
+            if wk < first_wk:
+                row[f"d_{idx + 1}"] = 0
+            else:
+                wd = int(cal_df.loc[idx, "wday"]) - 1
+                snap_v = int(cal_df.loc[idx, f"snap_{state_id}"])
+                boost = 2.0 if (cat_id == "FOODS" and snap_v == 1) else 0.0
+                ev_b = 1.5 if cal_df.loc[idx, "event_name_1"] is not None else 0.0
+                row[f"d_{idx + 1}"] = round(base_lvl * wday_pat[wd] + boost + ev_b)
+        sales_rows.append(row)
+
+        for wk_i, wk in enumerate(unique_wks[start_wk_idx:]):
+            price_rows.append(
+                {
+                    "store_id": store_id,
+                    "item_id": item_id,
+                    "wm_yr_wk": int(wk),
+                    "sell_price": float(base_p * (0.9 if wk_i % 4 == 2 else 1.0)),
+                }
+            )
+
+    pd.DataFrame(sales_rows).to_csv(raw_dir / "sales_train_validation.csv", index=False)
+    pd.DataFrame(price_rows).to_csv(raw_dir / "sell_prices.csv", index=False)
+    # Niêm phong tập evaluation bằng byte hỏng để chắc chắn Stage 4 tuyệt đối không mở tệp này.
+    (raw_dir / "sales_train_evaluation.csv").write_bytes(b"\x00\xffSEALED_TEST_DO_NOT_OPEN")
+    (raw_dir / "sample_submission.csv").write_bytes(b"\x00\xffSUBMISSION_SENTINEL")
+
+    paths = M5Paths.from_root(tmp_path)
+    cfg = {
+        "project": {"seed": 42, "horizon": 7},
+        "data": {"valid_end_day": n_days},
+        "cv": {
+            "n_splits": 3,
+            "horizon": 7,
+            "embargo_days": 0,
+            "mode": "expanding",
+            "weight_window_days": 7,
+        },
+        "satisficing_thresholds": {
+            "max_train_time_sec": 2700.0,
+            "max_ram_mb": 24576.0,
+            "min_pred": 0.0,
+        },
+        "stage4": {
+            "lgbm_ablation": {
+                "n_estimators": 20,
+                "early_stopping_rounds": 8,
+                "learning_rate": 0.1,
+                "num_leaves": 15,
+                "min_child_samples": 5,
+                "subsample": 1.0,
+                "colsample_bytree": 1.0,
+                "deterministic": True,
+                "force_col_wise": True,
+                "n_jobs": 1,
+            },
+            "features": {
+                "lags": [28, 35, 42, 56],
+                "min_lag": 28,
+                "te_smoothing": 5.0,
+            },
+            "catboost": {
+                "iterations": 20,
+                "early_stopping_rounds": 8,
+                "learning_rate": 0.1,
+                "depth": 4,
+                "border_count": 32,
+                "prefer_gpu": False,
+            },
+            "xgboost": {
+                "n_estimators": 20,
+                "early_stopping_rounds": 8,
+                "learning_rate": 0.1,
+                "max_depth": 4,
+                "min_child_weight": 5.0,
+                "max_bin": 64,
+                "chunk_rows": 200,
+                "prefer_gpu": False,
+            },
+            "optuna": {
+                "n_trials": 3,
+                "search_folds": [1, 2],
+                "search_n_estimators": 15,
+                "search_early_stopping_rounds": 6,
+                "final_n_estimators": 25,
+                "final_early_stopping_rounds": 8,
+                "space": {
+                    "learning_rate": [0.05, 0.15],
+                    "num_leaves": [7, 15],
+                    "min_child_samples": [3, 10],
+                    "colsample_bytree": [0.7, 1.0],
+                    "subsample": [0.8, 1.0],
+                    "subsample_freq": [0, 1],
+                    "reg_alpha": [1e-3, 1.0],
+                    "reg_lambda": [1e-3, 1.0],
+                },
+            },
+            "ensemble": {
+                "n_random_starts": 5,
+                "max_opt_iter": 50,
+                "check_reconciliation": True,
+            },
+        },
+    }
+
+    prep = prepare_dataset(paths=paths, config=cfg)
+    assert prep["n_folds"] == 3
+
+    summary = run_stage4_suite(config=cfg, paths=paths)
+    expected_ids = ["E02", "E03", "E04", "E05", "E06a", "E06b", "E07", "E08", "E09", "E10"]
+    assert list(summary["experiments"].keys()) == expected_ids
+
+    exp_df = pd.read_csv(paths.reports_dir / "experiments.csv")
+    assert exp_df["exp_id"].tolist() == expected_ids
+
+    for eid in expected_ids:
+        res = summary["experiments"][eid]
+        assert np.isfinite(res["val_wrmsse_mean"])
+        assert res["min_pred"] >= 0.0
+        assert res["all_preds_finite"] is True
+        oof = np.load(res["oof_path"])
+        assert oof.shape == (3, 6, 7)
+
+    # Kiểm tra CatBoost E07 thực sự huấn luyện > 1 cây (không dừng sớm lỗi log-space)
+    # và không để lại thư mục rác `catboost_info/` trong thư mục làm việc.
+    e07_meta = summary["experiments"]["E07"]
+    assert all(it > 1 for it in e07_meta["fold_best_iterations"])
+    assert not (Path.cwd() / "catboost_info").exists()
+
+    # Kiểm tra Optuna study lưu đầy đủ và trọng số Nested LOFO tổng bằng 1.0.
+    assert Path(summary["experiments"]["E09"]["optuna_study_path"]).is_file()
+    e10_meta = summary["experiments"]["E10"]
+    w_sum = sum(e10_meta["consensus_weights"].values())
+    assert w_sum == pytest.approx(1.0, abs=1e-6)
+    for w_fold in e10_meta["lofo_weights_per_fold"]:
+        assert sum(w_fold) == pytest.approx(1.0, abs=1e-6)
+        assert all(w >= 0.0 for w in w_fold)
+
+    # Gọi lại không có `force=True` phải tải cache sạch và giữ nguyên `experiments.csv`.
+    summary_cached = run_stage4_suite(config=cfg, paths=paths)
+    assert summary_cached["experiments"]["E10"]["val_wrmsse_mean"] == pytest.approx(
+        e10_meta["val_wrmsse_mean"]
+    )
+    exp_df_2 = pd.read_csv(paths.reports_dir / "experiments.csv")
+    assert exp_df_2["exp_id"].tolist() == expected_ids
+
+    # Gọi lại `--experiments E07 --force` phải giữ đúng `current_spec` từ cache E02..E06b
+    # thay vì quay về 17 đặc trưng mặc định.
+    summary_partial_force = run_stage4_suite(
+        config=cfg,
+        paths=paths,
+        experiments=["E07"],
+        force=True,
+    )
+    assert summary_partial_force["experiments"]["E07"]["feature_names"] == e07_meta["feature_names"]
+    assert summary_partial_force["final_feature_spec"] == summary["final_feature_spec"]
+
+
+def test_stage4_fold_checkpoint_roundtrip_and_cleanup(tmp_path: Path) -> None:
+    """Kiểm tra lưu/nạp checkpoint theo fold và tự dọn sau khi hoàn tất."""
+    from m5_forecasting.stage4 import (
+        _cleanup_checkpoint_dir,
+        _fold_checkpoint_dir,
+        _load_fold_checkpoint,
+        _save_fold_checkpoint,
+    )
+
+    paths = M5Paths.from_root(tmp_path)
+    ckpt_dir = _fold_checkpoint_dir(paths, "E09", "lightgbm_tuned")
+    assert _load_fold_checkpoint(ckpt_dir, 0, (4, 7)) is None
+
+    pred = np.arange(28, dtype=np.float32).reshape(4, 7)
+    meta = {
+        "wrmsse": 0.6812,
+        "level_wrmsse": {1: 0.41, 12: 1.02},
+        "best_iter": 120,
+        "fold_dt": 12.5,
+        "n_train_rows": 1000,
+        "peak_ram_mb": 512.0,
+    }
+    _save_fold_checkpoint(ckpt_dir, 0, meta, pred)
+
+    # Sai kích thước hoặc không có fold khác đều trả về None an toàn.
+    assert _load_fold_checkpoint(ckpt_dir, 0, (4, 8)) is None
+    assert _load_fold_checkpoint(ckpt_dir, 1, (4, 7)) is None
+
+    loaded = _load_fold_checkpoint(ckpt_dir, 0, (4, 7))
+    assert loaded is not None
+    loaded_meta, loaded_pred = loaded
+    assert loaded_meta["wrmsse"] == pytest.approx(0.6812)
+    np.testing.assert_array_equal(loaded_pred, pred)
+
+    _cleanup_checkpoint_dir(ckpt_dir)
+    assert not ckpt_dir.exists()

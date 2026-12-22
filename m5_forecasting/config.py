@@ -251,7 +251,17 @@ def get_reproducibility_metadata(seed: int = DEFAULT_SEED) -> dict[str, Any]:
     Trả về:
         Từ điển metadata gồm `seed`, `python_version`, `platform`, `machine`, `packages`.
     """
-    tracked_packages = ("numpy", "pandas", "scikit-learn", "scipy", "lightgbm", "pandera")
+    tracked_packages = (
+        "numpy",
+        "pandas",
+        "scikit-learn",
+        "scipy",
+        "lightgbm",
+        "catboost",
+        "xgboost",
+        "optuna",
+        "pandera",
+    )
     pkg_versions: dict[str, str] = {}
     for pkg in tracked_packages:
         try:
