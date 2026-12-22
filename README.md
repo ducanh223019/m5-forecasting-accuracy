@@ -34,7 +34,7 @@ Dự án dự báo nhu cầu bán lẻ phân cấp đa cấp độ (**M5 Walmart
 | :--- | :--- | :--- |
 | **Optimizing (1)** | **Hierarchical WRMSSE (12 levels)** | Trung bình có trọng số doanh thu (chuẩn hóa mỗi cấp tổng $= 1/12$, tổng 12 cấp $= 1.0$) của $\text{RMSSE} = \sqrt{\frac{\frac{1}{h}\sum_{t=1}^{h}(y_t - \hat{y}_t)^2}{\frac{1}{n-1}\sum_{t=2}^{n}(y_{\text{train},t} - y_{\text{train},t-1})^2}}$ |
 | **Satisficing #1** | Thời gian huấn luyện CV (5 folds) | `< 45 phút` (`<= 2700s`) trên cấu hình chuẩn |
-| **Satisficing #2** | Bộ nhớ RAM đỉnh (`Peak RAM`) | `< 12 GB` (`<= 12288 MB`, ép kiểu `float32`/`int8..int32`) |
+| **Satisficing #2** | Bộ nhớ RAM đỉnh (`Peak RAM`) | Chuẩn Google Colab: `< 12 GB` (`<= 12288 MB`, `configs/base.yaml`); chạy **local** tùy chỉnh linh hoạt qua `configs/local.yaml` (vd: `<= 24 GB` / `24576 MB` cho máy 32 GB RAM), vẫn ép kiểu gọn `float32`/`int8..int32` |
 | **Satisficing #3** | Độ trễ API suy luận (`p95 latency`) | `< 100 ms` cho mỗi yêu cầu `/predict` đơn chuỗi |
 | **Satisficing #4** | Ràng buộc vật lý & Cold-start | Dự đoán không âm ($\hat{y} \ge 0$) và sai số ổn định trên SKU mới phát hành |
 
@@ -96,9 +96,10 @@ uv run pytest -q
 ### Chạy trọn chuỗi DAG bằng 1 lệnh (Clean-Slate Reproducibility)
 ```bash
 python -m m5_forecasting                   # Chạy trọn DAG: data -> train -> evaluate
-python -m m5_forecasting --stage data      # Hoặc chạy từng bước: data | train | evaluate
+python -m m5_forecasting --stage data      # Xác thực dữ liệu thô & khóa folds.csv (d_1..d_1913)
+python -m m5_forecasting --stage train --config configs/local.yaml  # Chạy GĐ 3 trên máy local 32 GB RAM
 ```
-> *Lưu ý điểm dừng hiện tại (Hoàn tất GĐ 2 / Gate 2 PASS & sẵn sàng `T03`):* Các helper EDA, kiểm toán rò rỉ 8 lớp (`L1.1–L3.3`), `StructuralZeroTransformer` và `data/processed/folds.csv` đã hoàn tất kiểm chứng (`72/72 pytest`, `ruff` sạch). Ba entrypoint DAG (`prepare_dataset()`, `run_training()`, `run_evaluation()`) vẫn được khóa an toàn bằng `NotImplementedError` cho tới khi tích hợp GĐ 3 (`T04` Baseline của TV2); tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
+> *Lưu ý điểm dừng hiện tại (**Hoàn tất GĐ 3 / Gate 3 PASS — `T04` của TV2**):* Hai entrypoint `prepare_dataset()` (`--stage data`) và `run_training()` (`--stage train`) đã được mở khóa hoàn toàn, chạy trọn `E00`, `E01` (5-fold CV) và 3 Sanity Checks (`reports/stage3_sanity_checks.json`, `reports/experiments.csv`). Entrypoint `run_evaluation()` (`--stage evaluate`) vẫn được khóa an toàn bằng `NotImplementedError` chờ GĐ 5 của TV3; tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).
@@ -116,7 +117,7 @@ uvicorn m5_forecasting.serve:app --host 0.0.0.0 --port 8000
 
 ## 4. Tiến Độ Hiện Tại & Bảng Tổng Kết Thí Nghiệm
 
-> **Trạng thái hiện tại:** **Hoàn tất Giai đoạn 0–2 (`Gate 0–2 PASS`) & sẵn sàng Giai đoạn 3 của TV1 (`T03`)** — đã hoàn thiện EDA 5 câu hỏi (`d_1..d_1913`), 4 biểu đồ 300 DPI (`reports/figures/eda_*.png`), hồ sơ [`references/DATASHEET.md`](references/DATASHEET.md) + kiểm toán **8/8 loại Data Leakage (`L1.1–L3.3` PASS)**, `data/processed/folds.csv` (5-fold Expanding Origin, `9.285` dòng, `max_d = 1913`), `StructuralZeroTransformer`, chú thích tiếng Việt cho 12/12 file `.py`, và `72/72` kiểm thử `pytest` pass (`Peak RSS ~6,51 GB < 12 GB`). Tập `d_1914..d_1941` niêm phong tuyệt đối; sẵn sàng chuyển tiếp sang **GĐ 3 (`T04` — TV2 Baseline Tầng 1–2 & 3 Sanity Checks)**.
+> **Trạng thái hiện tại:** **Hoàn tất Giai đoạn 0–3 (`Gate 0–3 PASS` — `T01–T04`) & sẵn sàng Giai đoạn 4 (`T05`)** — đã hoàn tất Baseline Tầng 1 `E00` (`SeasonalNaive(7)`: Val WRMSSE **`1.1235 ± 0.1916`**, ref `s=28`: `1.0825 ± 0.2169`), Baseline Tầng 2 `E01` (`LightGBM Tweedie p=1.1`, 17 đặc trưng tĩnh + lịch + giá cơ bản, `n_estimators=200` qua `configs/local.yaml` để đạt ngưỡng `< 45 phút` trên toàn bộ 54,1–57,5 triệu dòng/fold: Val WRMSSE **`0.8496 ± 0.0657`**, thắng `E00` trên `5/5` folds, thời gian **`2.000,5 s` (`33,3 phút < 45 phút`)**, Peak RAM **`6.329,4 MB` (`~6,18 GB`)** với profile `configs/local.yaml` `<= 24 GB` và đồng thời đạt chuẩn Colab `< 12 GB`), **PASS 3/3 Sanity Checks** (`reports/stage3_sanity_checks.json`), lưu OOF + model từng fold trong `models/`, ghi `reports/experiments.csv`, và vượt qua toàn bộ kiểm thử tự động `ruff` + `pytest`. Tập `d_1914..d_1941` vẫn niêm phong tuyệt đối và `run_evaluation()` vẫn khóa chờ GĐ 5.
 
 ### Tóm tắt Phát hiện Chính Giai đoạn 2 (EDA & Leakage Audit — `d_1..d_1913`)
 - **Thừa số 0 & Gián đoạn (SBC):** `68,20%` ô bằng `0` toàn tập (`59,70%` vùng đang bán), `skewness = 17,21`, **`91,08%`** chuỗi đang bán thuộc nhóm `Intermittent` (`72,83%`) + `Lumpy` (`18,25%`) $\rightarrow$ cơ sở trực tiếp chọn hàm mất mát **Tweedie/Poisson** và **WRMSSE 12 cấp**.
@@ -128,11 +129,12 @@ uvicorn m5_forecasting.serve:app --host 0.0.0.0 --port 8000
 
 | Exp ID | Giả thuyết & Thay đổi (chỉ 1 biến) | Mô hình | Val WRMSSE (mean ± std) | Train Time (s) | Peak RAM (MB) | Quyết định | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `E00` | Sàn tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | *TBD (Stage 3)* | *TBD* | *TBD* | `baseline` | Tier-1 Non-ML Proxy |
-| `E01` | Baseline ML đầu tiên trên `folds.csv` cố định | `LightGBM Tweedie (v1.1)` | *TBD (Stage 3)* | *TBD* | *TBD* | *TBD* | Tier-2 End-to-End Baseline |
-| `E02` | Bổ sung `CausalLagRollingTransformer` ($\text{lag} \ge 28$) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 Tabular FE |
-| `E03` | Bổ sung `InFoldTargetEncoder` (LOO in-fold) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Kiểm định chống `L1.2` |
-| `E04..En` | Đa dạng mô hình (CatBoost/XGBoost/Ridge) & OOF Blend | `Ensemble` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Chỉ chọn trên OOF CV |
+| `E00` | Sàn tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | **`1.1235 ± 0.1916`** | `9.8` | `1,537.1` | `baseline` | Tier-1 Non-ML Proxy (ref `s=28`: `1.0825 ± 0.2169`) |
+| `E01` | Baseline ML đầu tiên (Tweedie p=1.1, lịch + giá cơ bản) | `LightGBM Tweedie (v1.1)` | **`0.8496 ± 0.0657`** | `2,000.5` | `6,329.4` | `keep` | Tier-2 End-to-End (`n_est=200` qua `configs/local.yaml`, `-24.38%` vs `E00`, thắng `5/5` folds, PASS 3/3 Sanity Checks) |
+| `E02` | Lọc số 0 cấu trúc (SKU chưa mở bán) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Data-Centric |
+| `E03` | Bổ sung `CausalLagRollingTransformer` ($\text{lag} \ge 28$) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 Tabular FE |
+| `E04` | Bổ sung `InFoldTargetEncoder` (LOO in-fold) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Kiểm định chống `L1.2` |
+| `E05..E10` | Tương tác giá/SNAP, đa dạng mô hình (CatBoost/XGBoost) & OOF Blend | `Ensemble` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Chỉ chọn trên OOF CV |
 
 ---
 
@@ -143,5 +145,5 @@ Chi tiết ánh xạ theo Phiếu chấm điểm (`8.0` điểm nhóm + `2.0` đ
 | Thành viên | Vai trò chính | Module & Tài liệu phụ trách | Giai đoạn chủ trì |
 | :--- | :--- | :--- | :--- |
 | **TV1** — **Lê Nguyễn Đức Anh** (`2451060001`) | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) — **Hoàn tất `T02–T03` (Gate 2 PASS)** |
-| **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) |
+| **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) — **Hoàn tất `T04` (Gate 3 PASS)** |
 | **TV3** | **Evaluation, XAI, Serving & Deployment Lead** | `evaluate.py`, `serve.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, FastAPI/Gradio Demo) |

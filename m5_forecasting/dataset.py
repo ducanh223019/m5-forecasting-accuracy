@@ -17,7 +17,13 @@ import numpy as np
 import pandas as pd
 import pandera.pandas as pa
 
-from m5_forecasting.config import DEFAULT_SEED, M5_FORECAST_HORIZON, M5Paths, load_config
+from m5_forecasting.config import (
+    DEFAULT_SEED,
+    M5_FORECAST_HORIZON,
+    M5Paths,
+    _load_layered_config,
+    load_config,
+)
 from m5_forecasting.evaluate import aggregate_hierarchy_levels
 
 RAW_DATA_FILES: tuple[str, ...] = (
@@ -1980,8 +1986,8 @@ def generate_temporal_folds_artifact(
 ) -> Path:
     """Sinh và kiểm định tệp chia CV thời gian cố định `folds.csv` (hạng mục `T03`).
 
-    Giữ nguyên chốt chặn `NotImplementedError` trong `prepare_dataset()` trước khi mở khóa
-    DAG Giai đoạn 3.
+    Tiện ích độc lập sinh trực tiếp `data/processed/folds.csv` theo cấu hình `cv_temporal.yaml`
+    trước hoặc song song với nút `prepare_dataset()` đã mở khóa ở Giai đoạn 3 (`T04`).
 
     Tham số:
         configs_dir: Thư mục chứa `cv_temporal.yaml` và `base.yaml` (tùy chọn).
@@ -2016,21 +2022,168 @@ def generate_temporal_folds_artifact(
     return save_folds(folds_df, resolved_output)
 
 
+def validate_locked_folds_frame(
+    folds_df: pd.DataFrame,
+    valid_end_day: int = STAGE2_MAX_VALID_DAY,
+    embargo_days: int = 0,
+) -> pd.DataFrame:
+    """Kiểm định tính hợp lệ schema và bất biến chống rò rỉ trên bảng `folds.csv` đã khóa.
+
+    Kiểm tra đầy đủ hợp đồng Pandera, biên niêm phong `L1.1` (`max(d_num) <= valid_end_day`),
+    không trùng lặp cặp `(fold, d_num)` (`L1.4`), thứ tự nhân quả `L3.1`
+    (`max(train_d) + embargo_days < min(val_d)`), các khối validation không giao nhau (`L3.2`)
+    và có độ dài chân trời đồng nhất giữa mọi fold.
+
+    Tham số:
+        folds_df: Bảng chia `fold` đọc từ `data/processed/folds.csv`.
+        valid_end_day: Ngày cuối hợp lệ tối đa (`<= 1913`).
+        embargo_days: Khoảng đệm tối thiểu giữa ngày cuối Train và ngày đầu Val (`>= 0`).
+
+    Trả về:
+        Bảng `folds_df` đã kiểm định hợp lệ theo schema `Pandera`.
+
+    Ngoại lệ:
+        ValueError: Nếu phát hiện vi phạm `L1.1`, `L1.4`, `L3.1`, `L3.2`, lệch chân trời
+            validation hoặc `fold` thiếu train/val.
+    """
+    end_day = _validate_valid_end_day(valid_end_day)
+    if int(embargo_days) < 0:
+        raise ValueError(f"embargo_days must be >= 0, got {embargo_days}")
+    embargo = int(embargo_days)
+
+    validated = get_folds_schema().validate(folds_df)
+    if validated.empty:
+        raise ValueError("folds.csv must not be empty")
+
+    # Chống rò rỉ L1.4: mỗi ngày `d_num` không được lặp lại trong cùng `(fold, split)`.
+    # (Trùng ngày giữa `train` và `val` trong cùng fold sẽ bị chặn bởi kiểm tra `L3.1` bên dưới.)
+    if validated.duplicated(subset=["fold", "split", "d_num"]).any():
+        raise ValueError(
+            "L1.4 duplicate (fold, split, d_num) entries detected in folds.csv"
+        )
+
+    max_d = int(validated["d_num"].max())
+    if max_d > end_day:
+        raise ValueError(
+            f"L1.1 anti-leakage violation in folds.csv: max d_num={max_d} > "
+            f"valid_end_day={end_day}"
+        )
+
+    seen_val_days: set[int] = set()
+    expected_val_len: int | None = None
+    for fold_id, sub in validated.groupby("fold", sort=True):
+        # Dùng `mergesort` để đảm bảo thứ tự sắp xếp tất định tuyệt đối.
+        train_days = np.sort(
+            sub.loc[sub["split"] == "train", "d_num"].to_numpy(dtype=np.int64),
+            kind="mergesort",
+        )
+        val_days = np.sort(
+            sub.loc[sub["split"] == "val", "d_num"].to_numpy(dtype=np.int64),
+            kind="mergesort",
+        )
+        if len(train_days) < 2 or len(val_days) < 1:
+            raise ValueError(
+                f"Fold {int(fold_id)} must contain >= 2 train days and >= 1 val day; "
+                f"got train={len(train_days)}, val={len(val_days)}"
+            )
+        if expected_val_len is None:
+            expected_val_len = int(len(val_days))
+        elif len(val_days) != expected_val_len:
+            raise ValueError(
+                f"Inconsistent validation horizon in fold {int(fold_id)}: "
+                f"got {len(val_days)} days, expected {expected_val_len}"
+            )
+        if int(train_days.max()) + embargo >= int(val_days.min()):
+            raise ValueError(
+                f"L3.1 temporal leakage in fold {int(fold_id)}: "
+                f"max(train_d)={int(train_days.max())} + embargo={embargo} "
+                f">= min(val_d)={int(val_days.min())}"
+            )
+        val_set = {int(d) for d in val_days}
+        if not seen_val_days.isdisjoint(val_set):
+            raise ValueError(
+                f"L3.2 cross-fold overlap detected in fold {int(fold_id)} validation window"
+            )
+        seen_val_days.update(val_set)
+
+    return validated
+
+
 def prepare_dataset(
     paths: M5Paths | None = None,
     config: dict[str, Any] | None = None,
-) -> None:
-    """Điểm vào chuẩn bị dữ liệu Giai đoạn 2/3 (đang bị khóa trước khi duyệt Gate 0–2).
+) -> dict[str, Any]:
+    """Điểm vào chuẩn bị dữ liệu Giai đoạn 3: kiểm định bảng thô và khóa cứng `folds.csv`.
+
+    Nạp 3 bảng hợp lệ qua `load_stage2_raw_tables(..., valid_end_day <= 1913)` mà tuyệt đối
+    không mở `sales_train_evaluation.csv` (`L1.1`). Hợp nhất sâu `base.yaml` +
+    `cv_temporal.yaml` + `config` truyền vào. Nếu `data/processed/folds.csv` đã tồn tại
+    (tệp đã khóa từ TV1 ở `T03`), hàm chỉ đọc & kiểm định chống rò rỉ mà không ghi đè; ngược
+    lại sẽ sinh mới từ cấu hình `cv`.
 
     Tham số:
         paths: Đối tượng đường dẫn dự án `M5Paths` (tùy chọn).
-        config: Từ điển cấu hình chạy (tùy chọn).
+        config: Từ điển cấu hình ghi đè tùy chọn (được gộp sâu lên `base` + `cv_temporal`).
 
-    Ngoại lệ:
-        NotImplementedError: Luôn được ném ra cho đến khi các Gate 0–2 được phê duyệt.
+    Trả về:
+        Từ điển tóm tắt gồm `folds_path`, `folds_created`, `valid_end_day`, `n_series`,
+        `n_days`, `n_folds`, `n_calendar_rows`, `n_price_rows`.
     """
-    _ = paths, config
-    raise NotImplementedError("Stage 2/3 data execution is disabled prior to Gate 0–2 approval.")
+    resolved_paths = paths if paths is not None else M5Paths.from_root()
+    cfg = _load_layered_config(
+        resolved_paths,
+        extra_filenames=("cv_temporal.yaml",),
+        override=config,
+    )
+
+    end_day = _validate_valid_end_day(
+        int(cfg.get("data", {}).get("valid_end_day", STAGE2_MAX_VALID_DAY))
+    )
+    calendar_df, prices_df, sales_val_df = load_stage2_raw_tables(
+        raw_dir=resolved_paths.raw_data_dir,
+        valid_end_day=end_day,
+    )
+
+    cv_cfg = cfg.get("cv", {})
+    embargo_days = int(cv_cfg.get("embargo_days", 0))
+    folds_filename = str(cv_cfg.get("folds_filename", "folds.csv"))
+    folds_path = resolved_paths.processed_data_dir / folds_filename
+
+    if folds_path.is_file():
+        # Giữ nguyên tệp folds.csv đã khóa của TV1, chỉ xác thực hợp đồng & chống rò rỉ.
+        folds_df = validate_locked_folds_frame(
+            pd.read_csv(folds_path),
+            valid_end_day=end_day,
+            embargo_days=embargo_days,
+        )
+        folds_created = False
+    else:
+        folds_df = build_temporal_folds(
+            day_indices=list(range(1, end_day + 1)),
+            n_splits=int(cv_cfg.get("n_splits", 5)),
+            horizon=int(cv_cfg.get("horizon", M5_FORECAST_HORIZON)),
+            embargo_days=embargo_days,
+            mode=cv_cfg.get("mode", "expanding"),
+            rolling_window_days=cv_cfg.get("rolling_window_days"),
+        )
+        save_folds(folds_df, folds_path)
+        folds_df = validate_locked_folds_frame(
+            folds_df,
+            valid_end_day=end_day,
+            embargo_days=embargo_days,
+        )
+        folds_created = True
+
+    return {
+        "folds_path": folds_path,
+        "folds_created": folds_created,
+        "valid_end_day": int(end_day),
+        "n_series": int(len(sales_val_df)),
+        "n_days": int(end_day),
+        "n_folds": int(folds_df["fold"].nunique()),
+        "n_calendar_rows": int(len(calendar_df)),
+        "n_price_rows": int(len(prices_df)),
+    }
 
 
 if __name__ == "__main__":

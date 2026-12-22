@@ -61,13 +61,13 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 | `T01` | GĐ 0–1 | Khởi tạo khung CCDS v2, `pyproject.toml`, `requirements.txt`, `configs/*.yaml` | TV2 (+ TV1/TV3) | **Hoàn tất (Gate 0–1 PASS)** | `299b0e5` (`e942668`) | `README.md`, `configs/`, `m5_forecasting/config.py` |
 | `T02` | GĐ 2 | Thực thi EDA 5 câu hỏi, kiểm tra 50+ dòng thô, SBC, Adversarial Validation & 8 Leakage Audit | TV1 (Lê Nguyễn Đức Anh) | **Hoàn tất (Gate 2 PASS)** | `e66704e` | `notebooks/01-eda.ipynb`, `references/DATASHEET.md`, `reports/figures/eda_*.png` |
 | `T03` | GĐ 3 | Sinh `folds.csv` cố định, hoàn thiện `CausalLagRollingTransformer`, `InFoldTargetEncoder`, `StructuralZeroTransformer` & `test_data.py` | TV1 (Lê Nguyễn Đức Anh) | **Hoàn tất sẵn sàng Stage 3 (`folds.csv`, `dataset.py`, `features.py`, `test_data.py`)** | `e66704e` | `data/processed/folds.csv`, `dataset.py`, `features.py`, `tests/test_data.py` |
-| `T04` | GĐ 3 | Chạy Baseline Tầng 1 (`SeasonalNaive`) & Tầng 2 (`LightGBM Tweedie`) + 3 Sanity Checks + `test_pipeline.py` | TV2 | *Sẵn sàng GĐ 3* | *[Điền SHA]* | `train.py`, `reports/experiments.csv` (`E00–E01`) |
+| `T04` | GĐ 3 | Chạy Baseline Tầng 1 (`SeasonalNaive`) & Tầng 2 (`LightGBM Tweedie`) + 3 Sanity Checks + `test_pipeline.py` | TV2 | **Hoàn tất (Gate 3 PASS)** | *[Nhánh `feat/tv2-stage3-baseline` — chờ commit]* | `train.py`, `configs/local.yaml`, `reports/experiments.csv` (`E00–E01`), `reports/stage3_sanity_checks.json`, `tests/test_pipeline.py` |
 | `T05` | GĐ 4 | Chạy vòng lặp FE nhân quả, đa dạng mô hình (LGBM/CatBoost/XGB), Optuna & OOF Blending (`E02..En`) | TV2 | *Sẵn sàng GĐ 4* | *[Điền SHA]* | `models/oof_*.npy`, `reports/experiments.csv` |
 | `T06` | GĐ 5 | Error Analysis 100 mẫu, Ablation Study, Bootstrap 95% CI, Wilcoxon/5×2cv, CheckList, SHAP & Test mở 1 lần | TV3 | *Sẵn sàng GĐ 5* | *[Điền SHA]* | `notebooks/02-error-analysis.ipynb`, `evaluate.py`, `reports/figures/` |
 | `T07` | GĐ 6 | Hoàn thiện 3 lớp `pytest`, FastAPI + Gradio Demo & kiểm tra độ trễ `< 100 ms` | TV3 + TV2 | *Sẵn sàng GĐ 6* | *[Điền SHA]* | `serve.py`, `tests/test_behavior.py` |
 | `T08` | GĐ 7 | Viết Báo cáo 10 phần, `MODEL_CARD.md`, Slide thuyết trình & tập duyệt phản biện | Cả 3 TV | *Sẵn sàng GĐ 7* | *[Điền SHA]* | `models/MODEL_CARD.md`, Báo cáo PDF, Slide |
 
-> **Ghi chú chuyển tiếp Giai đoạn 3–4 (TV1):** Các thực nghiệm loại trừ đặc trưng của TV1 tại Giai đoạn 4 (`E02–E05` trong `docs/IMPLEMENTATION_PLAN.md` §4.3: lọc số 0 cấu trúc, `CausalLagRollingTransformer`, `InFoldTargetEncoder`, tương tác giá & SNAP) đang chờ hạng mục `T04` (`m5_forecasting/train.py`, Stage 3 Baseline của TV2) được mở khóa thực thi.
+> **Ghi chú chuyển tiếp Giai đoạn 3–4 (TV1 → TV2):** Hạng mục `T04` (GĐ 3 — Baseline `E00–E01`, WRMSSE 12 cấp vector hóa, profile RAM Colab `< 12 GB` vs Local `<= 24 GB` và 3/3 Sanity Checks PASS) đã hoàn tất nghiệm thu **Gate 3 PASS**. Hệ thống sẵn sàng bước vào GĐ 4 (`T05`: thực nghiệm 1-biến `E02–E10` gồm lọc số 0 cấu trúc, `CausalLagRollingTransformer`, `InFoldTargetEncoder`, tương tác giá & SNAP, đa dạng họ mô hình, Optuna và OOF Blending).
 
 ---
 

@@ -12,6 +12,7 @@ import os
 import platform
 import random
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -153,12 +154,61 @@ def load_config(
 
     config = _read_yaml_dict(resolved_base)
     if config_path is not None:
-        resolved_override = Path(config_path)
-        if not resolved_override.is_absolute() and not resolved_override.exists():
-            resolved_override = paths.root / resolved_override
+        resolved_override = _resolve_override_path(config_path)
         override = _read_yaml_dict(resolved_override)
         config = _deep_merge(config, override)
     return config
+
+
+def _resolve_override_path(
+    config_path: Path | str,
+    project_root: Path | None = None,
+) -> Path:
+    """Phân giải đường dẫn YAML ghi đè theo `project_root`, CWD rồi gốc repository."""
+    candidate = Path(config_path)
+    if candidate.is_absolute():
+        return candidate
+    if project_root is not None:
+        in_project = Path(project_root) / candidate
+        if in_project.exists():
+            return in_project
+    if candidate.exists():
+        return candidate
+    return _default_project_root() / candidate
+
+
+def _load_layered_config(
+    paths: M5Paths,
+    extra_filenames: Sequence[str] = (),
+    override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Hợp nhất lần lượt `base.yaml`, từng YAML phụ trong `extra_filenames` và `override`.
+
+    Mỗi tệp YAML phụ được đọc trực tiếp qua `_read_yaml_dict()` trước khi `_deep_merge()`,
+    tránh nạp lại `base.yaml` làm ghi đè ngược các khóa nền đã được YAML phụ trước đó đổi.
+    """
+    default_configs_dir = M5Paths.from_root().configs_dir
+    base_yaml = paths.configs_dir / "base.yaml"
+    if base_yaml.is_file():
+        merged = _read_yaml_dict(base_yaml)
+        use_default_fallback = False
+    else:
+        merged = _read_yaml_dict(default_configs_dir / "base.yaml")
+        use_default_fallback = True
+
+    for extra_name in extra_filenames:
+        local_extra = paths.configs_dir / extra_name
+        extra_yaml = (
+            local_extra
+            if local_extra.is_file()
+            else (default_configs_dir / extra_name if use_default_fallback else local_extra)
+        )
+        if extra_yaml.is_file():
+            merged = _deep_merge(merged, _read_yaml_dict(extra_yaml))
+
+    if override is not None:
+        merged = _deep_merge(merged, override)
+    return merged
 
 
 def seed_everything(seed: int = DEFAULT_SEED) -> int:

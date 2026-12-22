@@ -16,10 +16,9 @@ dist/
 .coverage
 htmlcov/
 
-# Experiment tracking & local databases
+# Experiment tracking & local databases (keep reports/experiments.csv tracked for Stage 3-4 audit)
 mlruns/
 mlflow.db
-reports/experiments.csv
 
 # Raw data (immutable — keep 5 large M5 CSVs ignored while tracking .gitkeep and README.md)
 data_raw/*

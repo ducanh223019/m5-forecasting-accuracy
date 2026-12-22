@@ -31,7 +31,7 @@ flowchart TD
     S6 -.->|"Phát hiện Data/Concept Drift"| S2
 ```
 
-> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–2** (EDA 5 câu hỏi trên `d_1..d_1913`, 4 biểu đồ 300 DPI, hoàn thiện `references/DATASHEET.md`, kiểm toán 8 lớp rò rỉ `L1.1–L3.3`, cùng hạng mục sẵn sàng Giai đoạn 3 của **TV1** gồm `data/processed/folds.csv` và `StructuralZeroTransformer`). Tập kiểm thử cuối `d_1914..d_1941` vẫn được niêm phong tuyệt đối, và các entrypoint tích hợp DAG (`prepare_dataset()`, `run_training()`, `run_evaluation()`) tiếp tục được khóa an toàn bằng `NotImplementedError` cho Giai đoạn 3+.
+> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–3 (`Gate 0–3 PASS`)** — bao gồm toàn bộ GĐ 2 của TV1 (`01-eda.ipynb`, `DATASHEET.md`, kiểm toán `L1.1–L3.3`, `data/processed/folds.csv`, `StructuralZeroTransformer`) và GĐ 3 của **TV2** (`T04`: mở khóa `prepare_dataset()` & `run_training()`, WRMSSE 12 cấp vector hóa khớp `<= 1e-9`, chạy hoàn chỉnh `E00` = `1.1235 ± 0.1916`, `E01` = `0.8496 ± 0.0657`, và **PASS 3/3 Sanity Checks** lưu tại `reports/stage3_sanity_checks.json`). Tập kiểm thử cuối `d_1914..d_1941` vẫn niêm phong tuyệt đối và `run_evaluation()` tiếp tục khóa an toàn bằng `NotImplementedError` cho GĐ 5 của TV3.
 
 ---
 
@@ -63,7 +63,7 @@ Bài toán M5 yêu cầu dự báo doanh số đơn vị theo ngày cho chân tr
 | :--- | :--- | :--- | :--- |
 | **Optimizing (1)** | **Hierarchical WRMSSE (12 levels)** | Tổng có trọng số doanh thu trên 12 cấp phân cấp (mỗi cấp chuẩn hóa tổng trọng số $= 1/12$, tổng toàn hệ thống $= 1.0$) của $\text{RMSSE}_j$ | **Càng nhỏ càng tốt** (so sánh mọi Exp `E00..En`) |
 | **Satisficing #1** | **CV Runtime (5 folds)** | Tổng thời gian chạy huấn luyện + suy luận 5-fold CV chuẩn | **`< 45 phút` (`<= 2700 s`)** |
-| **Satisficing #2** | **Peak RAM** | Mức tiêu thụ RAM đỉnh trong quá trình tạo đặc trưng & huấn luyện | **`< 12 GB` (`<= 12288 MB`)** |
+| **Satisficing #2** | **Peak RAM** | Mức tiêu thụ RAM đỉnh trong quá trình tạo đặc trưng & huấn luyện | **Chuẩn Google Colab: `< 12 GB` (`<= 12288 MB`, `configs/base.yaml`); chạy local ghi đè linh hoạt theo phần cứng máy qua `configs/local.yaml` (vd: `<= 24 GB` / `24576 MB` cho máy 32 GB RAM)** |
 | **Satisficing #3** | **API p95 Latency** | Độ trễ phân vị thứ 95 cho endpoint `POST /predict` đơn chuỗi (28 ngày) | **`< 100 ms`** |
 | **Satisficing #4** | **Physical & Cold-Start Bound** | $\min(\hat{y}) \ge 0.0$, không có `NaN/Inf`, sai số trên nhóm SKU mới phát hành không vượt quá 1.25× Seasonal Naive | **Pass 100% kiểm thử** |
 
@@ -183,9 +183,9 @@ Mọi bước tạo đặc trưng có trạng thái đều kế thừa `BaseEsti
   3. **Sanity Check #3 — Single-Subset Overfit Check:** Lấy một lát cắt nhỏ cố định (vd: 1 cửa hàng `CA_1` hoặc 100 SKU trong 90 ngày), tắt regularization (`min_child_samples=1`, `reg_alpha=0`, `reg_lambda=0`, `num_leaves=127`). Nếu mô hình không thể kéo Train RMSSE xuống sát `0` (giảm sâu lỗi huấn luyện), đường ống chắc chắn có lỗi ngầm về nhãn, căn chỉnh ngày hoặc mất thông tin đặc trưng.
 
 ### 3.4 Cổng Kiểm Soát 3 (Quality Gate 3)
-- [x] File `data/processed/folds.csv` đã khóa cứng và vượt qua kiểm tra `test_data.py` + `test_pipeline.py`.
-- [ ] Đường ống End-to-End chạy thông cho cả Tầng 1 (`E00`) và Tầng 2 (`E01`), ghi nhận đủ `val_wrmsse_mean ± std`, `train_time_sec`, `peak_ram_mb`.
-- [ ] Pass cả 3 Sanity Checks; tập Test `d_1914..d_1941` vẫn nguyên vẹn chưa đụng tới.
+- [x] File `data/processed/folds.csv` đã khóa cứng và vượt qua kiểm tra `test_data.py` + `test_pipeline.py` (không ghi đè, chống `L1.1`/`L3.1`/`L3.2`).
+- [x] Đường ống End-to-End chạy thông cho cả Tầng 1 (`E00`: `1.1235 ± 0.1916`, `9.8 s`, `1,537.1 MB`) và Tầng 2 (`E01`: `0.8496 ± 0.0657`, `2,000.5 s <= 2,700 s`, `6,329.4 MB`), ghi log `reports/experiments.csv` và lưu OOF/model từng fold trong `models/`.
+- [x] Pass cả 3 Sanity Checks (`reports/stage3_sanity_checks.json`: Check #1 ratio `1.0009` / `1.1108`, `min_pred >= 0`; Check #2 `E01 = 0.8496` vs Zero-Input `2.3536`, giảm `63.90%`, thắng `5/5` folds; Check #3 `CA_1` `100×90` Train RMSSE `1.2335 -> 0.0577`, giảm `95.32%`); tập Test `d_1914..d_1941` vẫn nguyên vẹn chưa đụng tới và `run_evaluation()` vẫn khóa.
 
 ---
 
@@ -223,8 +223,8 @@ Sau mỗi thí nghiệm trên 5-fold CV, đối chiếu bộ 3 chỉ số **(Sà
 
 | Exp ID | Giả thuyết & Thay đổi (01 biến duy nhất) | Mô hình | Val WRMSSE (mean ± std) | Time (s) | Peak RAM (MB) | Quyết định | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `E00` | Proxy tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | *TBD* | *TBD* | *TBD* | `baseline` | Sàn Non-ML |
-| `E01` | Baseline ML đầu tiên (Tweedie p=1.1, lịch + giá cơ bản) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Tier-2 End-to-End |
+| `E00` | Proxy tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | `1.1235 ± 0.1916` | `9.8` | `1,537.1` | `baseline` | Sàn Non-ML (ref `s=28`: `1.0825 ± 0.2169`) |
+| `E01` | Baseline ML đầu tiên (Tweedie p=1.1, lịch + giá cơ bản) | `LightGBM Tweedie` | `0.8496 ± 0.0657` | `2,000.5` | `6,329.4` | `keep` | Tier-2 End-to-End (`n_est=200` qua `configs/local.yaml`, thắng `5/5` folds, PASS 3/3 Sanity Checks) |
 | `E02` | Lọc số 0 cấu trúc (SKU chưa mở bán) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Data-Centric |
 | `E03` | Thêm `CausalLagRollingTransformer` (`lag >= 28`) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 |
 | `E04` | Thêm `InFoldTargetEncoder` (LOO theo `item×store`, `wday`) | `LightGBM Tweedie` | *TBD* | *TBD* | *TBD* | *TBD* | Kiểm định sạch `L1.2` |

@@ -1,0 +1,21 @@
+# Cấu hình ghi đè khi chạy thực nghiệm cục bộ (Local Workstation — 32 GB RAM, CPU 8C/16T).
+# 1) Quy định RAM theo môi trường:
+#    - Google Colab (configs/base.yaml): chuẩn Peak RAM < 12 GB (12288 MB).
+#    - Máy cục bộ (configs/local.yaml): nới trần Peak RAM lên 24 GB (24576 MB) để tận dụng
+#      phần cứng 32 GB DDR5 nhưng vẫn chừa ~8 GB cho hệ điều hành Windows tránh swap/OOM.
+# 2) Ngân sách thời gian 5-fold CV (< 45 phút / <= 2700 s):
+#    - Trên đầy đủ 54.1–57.5 triệu dòng/fold của folds.csv (chưa lọc structural zeros ở E01)
+#      với deterministic=true và force_col_wise=true, mỗi vòng cây LightGBM tốn ~1.76–1.82 s.
+#    - Giữ nguyên toàn bộ siêu tham số tất định từ configs/baseline.yaml và giới hạn
+#      n_estimators=200 (vẫn giữ early_stopping_rounds=50) để 5-fold CV hoàn tất ~30–35 phút,
+#      đạt chặt chẽ ngưỡng Satisficing #1 (<= 2700 s) mà không cắt bớt dữ liệu folds.csv.
+runtime:
+  profile: local
+  ram_policy_note: "Local workstation (32 GB RAM): max_ram_mb=24576 MB; Colab standard remains 12288 MB."
+
+satisficing_thresholds:
+  max_ram_mb: 24576.0
+
+baseline:
+  tier2_lightgbm_tweedie:
+    n_estimators: 200
