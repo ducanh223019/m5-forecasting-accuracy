@@ -234,7 +234,7 @@ Sau mỗi thí nghiệm trên 5-fold CV, đối chiếu bộ 3 chỉ số **(Sà
 | `E07` | Đổi họ mô hình sang `CatBoost` GPU (Oblivious Trees, `RMSE`, `depth=6`) | `CatBoost` | `0.7736 ± 0.0840` | `845.7` | `11,918.6` | **`discard`** | `+0.0768` vs `E05` (ghi nhận: CatBoost 1.2.10 CUDA `Tweedie` bão hòa số học trên 45M dòng → dùng `RMSE` hội tụ ổn định, giữ OOF cho `E10`) |
 | `E08` | Đổi họ mô hình sang `XGBoost` CUDA (`QuantileDMatrix`, `reg:tweedie p=1.1`, `depth=8`) | `XGBoost` | **`0.6683 ± 0.0619`** | `595.6` | `13,579.0` | **`keep`** | Đơn mô hình tốt nhất: `-0.0285` vs `E05`, nhanh gấp `2.5×`, Fold 4 = `0.5502` |
 | `E09` | Tinh chỉnh siêu tham số LightGBM bằng `Optuna TPESampler(seed=42)` (10 trials, `n_est=250`) | `LightGBM Tuned` | **`0.6807 ± 0.0639`** | `2,263.9` | `11,092.3` | **`keep`** | `-0.0161` vs `E05` LGBM (Trial 7: `lr=0.0771, leaves=90, mcs=58, reg_l2=3.67`), Fold 4 = `0.5563` |
-| `E10` | OOF Blending (`Nested LOFO`) + Kiểm định Category-Scale Reconciliation | `OOF Ensemble` | **`0.6650 ± 0.0395`** | `121.7` | `1,484.3` | **`keep`** | Trọng số đồng thuận `0.854 E08 + 0.146 E09`; Rec `FOODS×1.036, HOBBIES×0.991, HOUSEHOLD×1.008` cải thiện LOFO `0.6696→0.6650` (`-0.0032` vs `E08`, giảm `36.2%` std) |
+| `E10` | OOF Blending (`Nested LOFO` sạch rò rỉ) + Kiểm định Category-Scale Reconciliation | `OOF Ensemble` | **`0.6650 ± 0.0395`** | `106.9` | `1,675.0` | **`keep`** | Trọng số đồng thuận `0.856 E08 + 0.144 E09`; strict LOFO Rec (`FOODS×1.035, HOBBIES×0.992, HOUSEHOLD×1.008`) giảm `0.6696→0.6650` (`-0.0033` vs `E08`, giảm `36.2%` std), Cold-Start `<= 0.91×` Naive (PASS) |
 
 > [!CAUTION]
 > **Quy tắc sắt về tập Test (`d_1914..d_1941`):** Tuyệt đối **KHÔNG** đọc, suy luận, kiểm tra WRMSSE hay điều chỉnh bất kỳ quyết định nào dựa trên `d_1914..d_1941` trong suốt Giai đoạn 4.
@@ -242,7 +242,7 @@ Sau mỗi thí nghiệm trên 5-fold CV, đối chiếu bộ 3 chỉ số **(Sà
 ### 4.4 Cổng Kiểm Soát 4 (Quality Gate 4)
 - [x] Nhật ký `reports/experiments.csv` ghi nhận đầy đủ cả thí nghiệm `keep` (`E01, E02, E03, E05, E08, E09, E10`) và `discard` (`E04, E06a, E06b, E07`) kèm `E00` baseline trên cùng `folds.csv` cố định và `seed=42`.
 - [x] Mọi ứng viên (`E00..E10`) đều lưu mảng dự đoán OOF sạch rò rỉ `(5, 30490, 28)` + metadata JSON + trọng số mô hình từng fold tại `models/` (và lịch sử `e09_optuna_study.json`).
-- [x] Mô hình ứng viên cuối cùng (`E10` Nested LOFO OOF Ensemble + Reconciliation = `0.6650 ± 0.0395`, đơn mô hình tốt nhất `E08` = `0.6683 ± 0.0619`, `E09` = `0.6807 ± 0.0639`) vượt qua toàn bộ ngưỡng Satisficing (`<= 2700 s`, `<= 24576 MB` local — riêng `E02..E07, E09, E10` còn đạt `< 12288 MB` Colab, `min_pred >= 0.0`, `all_preds_finite=True`) và cải thiện WRMSSE rõ rệt, ổn định qua cả 5 folds (`std` giảm từ `0.0657` ở `E01` xuống `0.0395` ở `E10`).
+- [x] Mô hình ứng viên cuối cùng (`E10` Strict Nested LOFO OOF Ensemble + Reconciliation = `0.6650 ± 0.0395`, đơn mô hình tốt nhất `E08` = `0.6683 ± 0.0619`, `E09` = `0.6807 ± 0.0639`) vượt qua toàn bộ ngưỡng Satisficing (`<= 2700 s`, `<= 24576 MB` local — riêng `E02..E07, E09, E10` đạt cả `< 12288 MB` Colab, `min_pred >= 0.0`, `all_preds_finite=True`, Cold-Start `<= 0.87×` SKU mới / `<= 0.91×` chưa thấy trong Train vs `SeasonalNaive`, PASS `<= 1.25×`), thắng `E01` trên cả `5/5` folds (`std` giảm từ `0.0657` xuống `0.0395`). *(Lưu ý cho TV3 ở GĐ 5 Ablation: Category-Scale Reconciliation cải thiện mạnh Folds 1–3 nhưng làm tăng sai số Fold 0/4 so với Pure Bottom-Up `0.5496` ở Fold 4 — cần kiểm định giữ/bỏ hệ số nhân ngành hàng trước khi mở Test tháng 5.)*
 
 ---
 

@@ -142,7 +142,7 @@ uvicorn m5_forecasting.serve:app --host 0.0.0.0 --port 8000
 | `E07` | Đổi họ mô hình sang `CatBoost` GPU (Oblivious Trees, `RMSE`, `depth=6`) | `CatBoost GPU` | `0.7736 ± 0.0840` | `845.7` | `11,918.6` | **`discard`** | `+0.0768` vs `E05` (dùng `RMSE` tránh bão hòa số học CUDA `Tweedie` trên 45M dòng; lưu OOF cho `E10`) |
 | `E08` | Đổi họ mô hình sang `XGBoost` CUDA (`QuantileDMatrix`, `reg:tweedie p=1.1`, `depth=8`) | `XGBoost CUDA` | **`0.6683 ± 0.0619`** | `595.6` | `13,579.0` | **`keep`** | Đơn mô hình tốt nhất: `-0.0285` vs `E05`, `9.9 phút`, Fold 4 = `0.5502` |
 | `E09` | Tinh chỉnh LightGBM bằng `Optuna TPESampler(seed=42)` (10 trials, `n_est=250`) | `LightGBM Tuned` | **`0.6807 ± 0.0639`** | `2,263.9` | `11,092.3` | **`keep`** | `-0.0161` vs `E05` (Trial 7: `lr=0.0771, leaves=90, mcs=58`), `< 12 GB` RAM |
-| `E10` | OOF Blending (`Nested LOFO`) + Category-Scale Reconciliation | `OOF Ensemble` | **`0.6650 ± 0.0395`** | `121.7` | `1,484.3` | **`keep`** | `0.854 E08 + 0.146 E09` + Rec (`FOODS×1.036, HOBBIES×0.991, HOUSEHOLD×1.008`): `-0.0032` vs `E08`, `-21.7%` vs `E01` |
+| `E10` | OOF Blending (`Nested LOFO` sạch rò rỉ) + Category-Scale Reconciliation + Cold-Start Check | `OOF Ensemble` | **`0.6650 ± 0.0395`** | `106.9` | `1,675.0` | **`keep`** | `0.856 E08 + 0.144 E09` + Rec (`FOODS×1.035, HOBBIES×0.992, HOUSEHOLD×1.008`): `-0.0033` vs `E08`, `-21.7%` vs `E01`, Cold-Start `<= 0.91×` Naive (PASS `<= 1.25×`) |
 
 ---
 

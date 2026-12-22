@@ -63,22 +63,30 @@ from m5_forecasting.train import (
     log_experiment,
 )
 
+DEFAULT_LAGS: tuple[int, ...] = (28, 35, 42, 56)
+DEFAULT_ROLLING_WINDOWS: tuple[int, ...] = (7, 14, 28, 56)
+DEFAULT_ROLLING_STD_WINDOWS: tuple[int, ...] = (7, 28)
+
+
+def build_e03_lag_rolling_names(
+    lags: Sequence[int] = DEFAULT_LAGS,
+    rolling_windows: Sequence[int] = DEFAULT_ROLLING_WINDOWS,
+    rolling_std_windows: Sequence[int] = DEFAULT_ROLLING_STD_WINDOWS,
+) -> tuple[str, ...]:
+    """Sinh danh sách tên đặc trưng `E03` nhất quán theo cấu hình `lags` và `rolling_windows`."""
+    std_set = {int(w) for w in rolling_std_windows}
+    names: list[str] = [f"lag_{int(lag)}" for lag in lags]
+    for window in rolling_windows:
+        w_int = int(window)
+        names.append(f"roll_mean_{w_int}")
+        if w_int in std_set:
+            names.append(f"roll_std_{w_int}")
+    names.extend(("roll_max_28", "zero_rate_28", "days_since_last_sale"))
+    return tuple(names)
+
+
 # Danh sách tên đặc trưng mở rộng cho từng đòn bẩy Giai đoạn 4 (E03, E04, E05).
-E03_LAG_ROLLING_NAMES: tuple[str, ...] = (
-    "lag_28",
-    "lag_35",
-    "lag_42",
-    "lag_56",
-    "roll_mean_7",
-    "roll_std_7",
-    "roll_mean_14",
-    "roll_mean_28",
-    "roll_std_28",
-    "roll_mean_56",
-    "roll_max_28",
-    "zero_rate_28",
-    "days_since_last_sale",
-)
+E03_LAG_ROLLING_NAMES: tuple[str, ...] = build_e03_lag_rolling_names()
 
 E04_LOO_TE_NAMES: tuple[str, ...] = (
     "te_item_store",
@@ -107,11 +115,15 @@ class Stage4FeatureSpec:
     use_loo_te: bool = False
     use_price_snap_interactions: bool = False
 
-    def feature_names(self) -> list[str]:
+    def feature_names(
+        self,
+        lags: Sequence[int] = DEFAULT_LAGS,
+        rolling_windows: Sequence[int] = DEFAULT_ROLLING_WINDOWS,
+    ) -> list[str]:
         """Trả về danh sách tên đặc trưng đầy đủ theo thứ tự cố định."""
         names = list(E01_FEATURE_NAMES)
         if self.use_lag_rolling:
-            names.extend(E03_LAG_ROLLING_NAMES)
+            names.extend(build_e03_lag_rolling_names(lags=lags, rolling_windows=rolling_windows))
         if self.use_loo_te:
             names.extend(E04_LOO_TE_NAMES)
         if self.use_price_snap_interactions:
@@ -123,6 +135,20 @@ class Stage4FeatureSpec:
         return list(E01_CATEGORICAL_INDICES)
 
 
+def apply_causal_release_zero_mask(
+    pred_2d: np.ndarray,
+    val_prices_2d: np.ndarray,
+) -> np.ndarray:
+    """Áp ràng buộc nhân quả `L2`: SKU chưa mở bán (`sell_price` `NaN`/`<=0`) có dự báo `0.0`.
+
+    Không đọc `sales`, chỉ dùng giá bán niêm yết đã biết tại thời điểm suy luận.
+    """
+    clipped = np.clip(np.asarray(pred_2d, dtype=np.float64), 0.0, None)
+    prices = np.asarray(val_prices_2d, dtype=np.float64)
+    unreleased = np.isnan(prices) | (prices <= 0.0)
+    return np.where(unreleased, 0.0, clipped)
+
+
 def compute_train_release_mask(
     price_mat: np.ndarray,
     day_wm_yr_wk: np.ndarray,
@@ -132,6 +158,7 @@ def compute_train_release_mask(
 
     Khớp hoàn toàn định nghĩa của `StructuralZeroTransformer`: một ô `(series, day)` thuộc tập
     Train được giữ lại khi và chỉ khi `wm_yr_wk[day] >= first_wm_yr_wk_in_train[series]`.
+    Bất biến với thứ tự chỉ số trong `train_col_indices`.
 
     Tham số:
         price_mat: Ma trận giá `(n_series, n_days)` (`NaN` ở tuần chưa mở bán).
@@ -149,10 +176,11 @@ def compute_train_release_mask(
     tr_prices = price_mat[:, tr_idx]
     tr_has_price = (~np.isnan(tr_prices)) & (tr_prices > 0.0)
     any_priced = tr_has_price.any(axis=1)
-    first_pos = np.argmax(tr_has_price, axis=1)
 
     tr_weeks = np.asarray(day_wm_yr_wk[tr_idx], dtype=np.int64)
-    first_wk_train = np.where(any_priced, tr_weeks[first_pos], -1)
+    sentinel = np.iinfo(np.int64).max
+    min_wk = np.where(tr_has_price, tr_weeks[None, :], sentinel).min(axis=1)
+    first_wk_train = np.where(any_priced, min_wk, -1)
     tr_active_2d = (first_wk_train[:, None] >= 0) & (tr_weeks[None, :] >= first_wk_train[:, None])
     return tr_active_2d, first_wk_train
 
@@ -239,14 +267,16 @@ def _causal_rolling_max(shifted_2d: np.ndarray, window: int, chunk_days: int = 2
 
 def compute_causal_lag_rolling_2d(
     sales_mat: np.ndarray,
-    lags: tuple[int, ...] = (28, 35, 42, 56),
+    lags: tuple[int, ...] = DEFAULT_LAGS,
     min_lag: int = M5_FORECAST_HORIZON,
+    rolling_windows: tuple[int, ...] = DEFAULT_ROLLING_WINDOWS,
+    rolling_std_windows: tuple[int, ...] = DEFAULT_ROLLING_STD_WINDOWS,
 ) -> dict[str, np.ndarray]:
-    """Tính 13 đặc trưng trễ, thống kê trượt và gián đoạn nhân quả 2D (`L3.1` & `L3.2`).
+    """Tính các đặc trưng trễ, thống kê trượt và gián đoạn nhân quả 2D (`L3.1` & `L3.2`).
 
-    Cưỡng chế `min_lag >= 1` và `min(lags) >= min_lag` (mặc định `28` cho dự báo trực tiếp M5).
-    Mọi phép dịch đều thực hiện độc lập trên từng hàng chuỗi `axis=1`, bảo đảm không rò rỉ
-    giữa các chuỗi SKU (`L3.2`) và không nhìn bất kỳ dữ liệu nào sau `t - min_lag` (`L3.1`).
+    Cưỡng chế `min_lag >= 1`, `min(lags) >= min_lag` (mặc định `28` cho dự báo trực tiếp M5) và
+    `rolling_windows` dương. Mọi phép dịch đều thực hiện độc lập trên từng hàng chuỗi `axis=1`,
+    bảo đảm không rò rỉ giữa các SKU (`L3.2`) và không nhìn dữ liệu sau `t - min_lag` (`L3.1`).
     """
     if min_lag < 1:
         raise ValueError(f"min_lag must be >= 1, got {min_lag}")
@@ -254,6 +284,8 @@ def compute_causal_lag_rolling_2d(
         raise ValueError(
             f"Causal violation (L3.1): lags={lags} must be non-empty with min(lags) >= {min_lag}"
         )
+    if any(int(w) < 1 for w in rolling_windows):
+        raise ValueError(f"All rolling_windows must be >= 1, got {rolling_windows}")
 
     sales_f32 = np.asarray(sales_mat, dtype=np.float32)
     if sales_f32.ndim != 2 or sales_f32.shape[0] == 0 or sales_f32.shape[1] == 0:
@@ -264,21 +296,21 @@ def compute_causal_lag_rolling_2d(
 
     feats: dict[str, np.ndarray] = {}
     for lag in lags:
-        feats[f"lag_{lag}"] = base_shifted if lag == min_lag else _shift_2d_causal(sales_f32, lag)
+        lag_i = int(lag)
+        feats[f"lag_{lag_i}"] = (
+            base_shifted if lag_i == min_lag else _shift_2d_causal(sales_f32, lag_i)
+        )
 
-    rm7, rs7 = _causal_rolling_mean_std(base_shifted, window=7, compute_std=True)
-    rm14, _ = _causal_rolling_mean_std(base_shifted, window=14, compute_std=False)
-    rm28, rs28 = _causal_rolling_mean_std(base_shifted, window=28, compute_std=True)
-    rm56, _ = _causal_rolling_mean_std(base_shifted, window=56, compute_std=False)
-    rmax28 = _causal_rolling_max(base_shifted, window=28)
+    std_set = {int(w) for w in rolling_std_windows}
+    for window in rolling_windows:
+        w_int = int(window)
+        need_std = w_int in std_set
+        rm, rs = _causal_rolling_mean_std(base_shifted, window=w_int, compute_std=need_std)
+        feats[f"roll_mean_{w_int}"] = rm
+        if need_std:
+            feats[f"roll_std_{w_int}"] = rs if rs is not None else np.zeros_like(rm)
 
-    feats["roll_mean_7"] = rm7
-    feats["roll_std_7"] = rs7 if rs7 is not None else np.zeros_like(rm7)
-    feats["roll_mean_14"] = rm14
-    feats["roll_mean_28"] = rm28
-    feats["roll_std_28"] = rs28 if rs28 is not None else np.zeros_like(rm28)
-    feats["roll_mean_56"] = rm56
-    feats["roll_max_28"] = rmax28
+    feats["roll_max_28"] = _causal_rolling_max(base_shifted, window=28)
 
     # Tỷ lệ ngày bán bằng 0 trong cửa sổ 28 ngày đã dịch `min_lag` (đặc trưng độ thưa/stockout).
     is_zero_shifted = np.where(
@@ -304,6 +336,7 @@ def compute_price_calendar_snap_2d(
     price_mat: np.ndarray,
     day_cols: Sequence[str],
     event_dist_cap: float = 30.0,
+    include_daily_momentum: bool = True,
 ) -> dict[str, Any]:
     """Tính các đặc trưng lịch chu kỳ, động lượng giá nhân quả và tương tác `SNAP × cat_id` (`L2`).
 
@@ -360,16 +393,18 @@ def compute_price_calendar_snap_2d(
         0.0,
     ).astype(np.float32)
 
-    # Động lượng giá theo ngày (`shift(1)`, khớp `PriceCalendarTransformer`) và tuần (`shift(7)`).
-    prev_1d = np.full_like(p_f64, np.nan)
-    if n_days > 1:
-        prev_1d[:, 1:] = p_f64[:, :-1]
-    valid_p1 = valid_p & (~np.isnan(prev_1d)) & (prev_1d > 0.0)
-    price_momentum = np.where(
-        valid_p1,
-        (p_f64 - prev_1d) / np.where(valid_p1, prev_1d, 1.0),
-        0.0,
-    ).astype(np.float32)
+    # Động lượng giá theo ngày (`shift(1)`, tùy chọn tiết kiệm RAM) và tuần (`shift(7)`).
+    price_momentum: np.ndarray | None = None
+    if include_daily_momentum:
+        prev_1d = np.full_like(p_f64, np.nan)
+        if n_days > 1:
+            prev_1d[:, 1:] = p_f64[:, :-1]
+        valid_p1 = valid_p & (~np.isnan(prev_1d)) & (prev_1d > 0.0)
+        price_momentum = np.where(
+            valid_p1,
+            (p_f64 - prev_1d) / np.where(valid_p1, prev_1d, 1.0),
+            0.0,
+        ).astype(np.float32)
 
     prev_7d = np.full_like(p_f64, np.nan)
     if n_days > 7:
@@ -415,6 +450,15 @@ def compute_price_calendar_snap_2d(
         ]
     )  # shape (3, n_days)
 
+    mat_2d: dict[str, np.ndarray] = {
+        "price_rel_to_hist": price_rel_to_hist,
+        "price_momentum_7d": price_momentum_7d,
+        "price_rel_to_max": price_rel_to_max,
+        "price_rel_to_dept": price_rel_to_dept,
+    }
+    if price_momentum is not None:
+        mat_2d["price_momentum"] = price_momentum
+
     return {
         "day_1d": {
             "wday_sin": np.sin(wday_angle).astype(np.float32),
@@ -425,13 +469,7 @@ def compute_price_calendar_snap_2d(
             "days_since_prev_event": days_since_prev,
             "days_to_next_event": days_to_next,
         },
-        "mat_2d": {
-            "price_rel_to_hist": price_rel_to_hist,
-            "price_momentum": price_momentum,
-            "price_momentum_7d": price_momentum_7d,
-            "price_rel_to_max": price_rel_to_max,
-            "price_rel_to_dept": price_rel_to_dept,
-        },
+        "mat_2d": mat_2d,
         "snap_by_state": snap_by_state,
         "state_snap_idx": state_idx,
         "is_foods": (cat_arr == "FOODS").astype(np.float32),
@@ -468,6 +506,8 @@ def compute_in_fold_loo_te(
         raise ValueError("train_groups and train_y must be non-empty and of equal length")
 
     g_tr = np.asarray(train_groups, dtype=np.int64)
+    if int(g_tr.min()) < 0:
+        raise ValueError(f"train_groups must be non-negative; got min={int(g_tr.min())}")
     y_tr = np.asarray(train_y, dtype=np.float64)
     g_va = np.asarray(val_groups, dtype=np.int64)
     n_g = max(int(n_groups), int(g_tr.max()) + 1)
@@ -519,8 +559,9 @@ class Stage4FeatureStore:
         sales_mat: np.ndarray,
         price_mat: np.ndarray,
         day_cols: Sequence[str],
-        lags: tuple[int, ...] = (28, 35, 42, 56),
+        lags: tuple[int, ...] = DEFAULT_LAGS,
         min_lag: int = M5_FORECAST_HORIZON,
+        rolling_windows: tuple[int, ...] = DEFAULT_ROLLING_WINDOWS,
         te_smoothing: float = 10.0,
         event_dist_cap: float = 30.0,
     ) -> None:
@@ -533,6 +574,11 @@ class Stage4FeatureStore:
         self.n_series, self.n_days = self.sales_mat.shape
         self.lags = tuple(int(v) for v in lags)
         self.min_lag = int(min_lag)
+        self.rolling_windows = tuple(int(w) for w in rolling_windows)
+        self.e03_feature_names = build_e03_lag_rolling_names(
+            lags=self.lags,
+            rolling_windows=self.rolling_windows,
+        )
         self.te_smoothing = float(te_smoothing)
         self.event_dist_cap = float(event_dist_cap)
 
@@ -580,13 +626,18 @@ class Stage4FeatureStore:
         self._lag_rolling_cache: dict[str, np.ndarray] | None = None
         self._price_snap_cache: dict[str, Any] | None = None
 
+    def feature_names_for_spec(self, spec: Stage4FeatureSpec) -> list[str]:
+        """Trả về danh sách tên đặc trưng tương ứng `spec` và cấu hình `lags`/`rolling_windows`."""
+        return spec.feature_names(lags=self.lags, rolling_windows=self.rolling_windows)
+
     def _ensure_lag_rolling_cache(self) -> dict[str, np.ndarray]:
-        """Khởi tạo lười 13 ma trận đặc trưng trễ/trượt nhân quả 2D (`E03`)."""
+        """Khởi tạo lười các ma trận đặc trưng trễ/trượt nhân quả 2D (`E03`)."""
         if self._lag_rolling_cache is None:
             self._lag_rolling_cache = compute_causal_lag_rolling_2d(
                 self.sales_mat,
                 lags=self.lags,
                 min_lag=self.min_lag,
+                rolling_windows=self.rolling_windows,
             )
         return self._lag_rolling_cache
 
@@ -599,6 +650,7 @@ class Stage4FeatureStore:
                 price_mat=self.price_mat,
                 day_cols=self.day_cols,
                 event_dist_cap=self.event_dist_cap,
+                include_daily_momentum=False,
             )
         return self._price_snap_cache
 
@@ -628,7 +680,7 @@ class Stage4FeatureStore:
         n_tr_days = len(tr_idx)
         n_va_days = len(va_idx)
 
-        feature_names = spec.feature_names()
+        feature_names = self.feature_names_for_spec(spec)
         n_features = len(feature_names)
         vocabs = self._fit_event_vocabs(tr_idx)
 
@@ -714,10 +766,10 @@ class Stage4FeatureStore:
         X_tr[:, 16], X_va[:, 16] = _extract_2d(self.price_mat)
         col_ptr = 17
 
-        # 3. Nhóm E03: 13 đặc trưng trễ & trượt nhân quả (lag >= 28).
+        # 3. Nhóm E03: các đặc trưng trễ & trượt nhân quả (lag >= min_lag).
         if spec.use_lag_rolling:
             lag_cache = self._ensure_lag_rolling_cache()
-            for fname in E03_LAG_ROLLING_NAMES:
+            for fname in self.e03_feature_names:
                 X_tr[:, col_ptr], X_va[:, col_ptr] = _extract_2d(lag_cache[fname])
                 col_ptr += 1
 
@@ -1132,6 +1184,8 @@ def run_lgbm_experiment(
         fold_best_iters.append(best_iter)
         raw_pred = booster.predict(X_va, num_iteration=best_iter)
         pred_2d = np.clip(raw_pred, 0.0, None).reshape(n_va, n_series).T
+        if spec.filter_structural_zeros:
+            pred_2d = apply_causal_release_zero_mask(pred_2d, store.price_mat[:, va_idx])
         oof_preds[f_pos] = pred_2d.astype(np.float32)
 
         ev = evaluator.evaluate_fold(
@@ -1181,10 +1235,11 @@ def run_lgbm_experiment(
     decision: Literal["keep", "discard"] = "keep" if val_mean < reference_wrmsse else "discard"
     delta = val_mean - reference_wrmsse
 
+    spec_fnames = store.feature_names_for_spec(spec)
     note_parts = [
         f"obj={params['objective']}",
         f"p={params.get('tweedie_variance_power', 'N/A')}",
-        f"n_feats={len(spec.feature_names())}",
+        f"n_feats={len(spec_fnames)}",
         f"n_est={n_estimators}",
         f"best_iters={fold_best_iters}",
         f"delta_vs_ref={delta:+.4f}",
@@ -1206,7 +1261,7 @@ def run_lgbm_experiment(
         notes="; ".join(note_parts),
         extra_meta={
             "feature_spec": asdict(spec),
-            "feature_names": spec.feature_names(),
+            "feature_names": spec_fnames,
             "lgb_params": params,
             "n_estimators_budget": int(n_estimators),
             "early_stopping_rounds": int(early_stopping_rounds),
@@ -1376,6 +1431,8 @@ def run_catboost_experiment(
 
         raw_pred = model.predict(X_va)
         pred_2d = np.clip(raw_pred, 0.0, None).reshape(n_va, n_series).T
+        if spec.filter_structural_zeros:
+            pred_2d = apply_causal_release_zero_mask(pred_2d, store.price_mat[:, va_idx])
         oof_preds[f_pos] = pred_2d.astype(np.float32)
 
         ev = evaluator.evaluate_fold(
@@ -1425,9 +1482,10 @@ def run_catboost_experiment(
     decision: Literal["keep", "discard"] = "keep" if val_mean < reference_wrmsse else "discard"
     delta = val_mean - reference_wrmsse
 
+    spec_fnames = store.feature_names_for_spec(spec)
     notes = (
         f"CatBoost {used_task_type} ({loss_fn}, depth={depth}, lr={learning_rate}, "
-        f"iters={iterations}, best_iters={fold_best_iters}, n_feats={len(spec.feature_names())}, "
+        f"iters={iterations}, best_iters={fold_best_iters}, n_feats={len(spec_fnames)}, "
         f"delta_vs_ref={delta:+.4f}, OOF retained for E10 diversity, "
         f"folds={[round(v, 4) for v in fold_wrmsse]})"
     )
@@ -1444,7 +1502,7 @@ def run_catboost_experiment(
         notes=notes,
         extra_meta={
             "feature_spec": asdict(spec),
-            "feature_names": spec.feature_names(),
+            "feature_names": spec_fnames,
             "catboost_params": {
                 "loss_function": loss_fn,
                 "iterations": iterations,
@@ -1635,6 +1693,8 @@ def run_xgboost_experiment(
         fold_best_iters.append(best_iter)
         raw_pred = bst.predict(dval, iteration_range=(0, best_iter))
         pred_2d = np.clip(raw_pred, 0.0, None).reshape(n_va, n_series).T
+        if spec.filter_structural_zeros:
+            pred_2d = apply_causal_release_zero_mask(pred_2d, store.price_mat[:, va_idx])
         oof_preds[f_pos] = pred_2d.astype(np.float32)
 
         ev = evaluator.evaluate_fold(
@@ -1650,7 +1710,10 @@ def run_xgboost_experiment(
         mf_str = ""
         if save_models:
             mf = paths.models_dir / f"{slug}_xgboost_fold_{fold_id}.ubj"
-            bst.save_model(str(mf))
+            # Cắt đúng `best_iter` cây trước khi lưu để chặn Training-Serving Skew ở GĐ 5–6.
+            trimmed_bst = bst[:best_iter]
+            trimmed_bst.set_attr(best_iteration=str(best_iter - 1))
+            trimmed_bst.save_model(str(mf))
             mf_str = str(mf)
             model_files.append(mf_str)
 
@@ -1684,10 +1747,11 @@ def run_xgboost_experiment(
     decision: Literal["keep", "discard"] = "keep" if val_mean < reference_wrmsse else "discard"
     delta = val_mean - reference_wrmsse
 
+    spec_fnames = store.feature_names_for_spec(spec)
     notes = (
         f"XGBoost {params['device']} ({xgb_obj}, p={params.get('tweedie_variance_power', 'N/A')}, "
         f"depth={params['max_depth']}, lr={params['learning_rate']}, n_est={n_estimators}, "
-        f"best_iters={fold_best_iters}, n_feats={len(spec.feature_names())}, "
+        f"best_iters={fold_best_iters}, n_feats={len(spec_fnames)}, "
         f"delta_vs_ref={delta:+.4f}, OOF retained for E10 diversity, "
         f"folds={[round(v, 4) for v in fold_wrmsse]})"
     )
@@ -1704,7 +1768,7 @@ def run_xgboost_experiment(
         notes=notes,
         extra_meta={
             "feature_spec": asdict(spec),
-            "feature_names": spec.feature_names(),
+            "feature_names": spec_fnames,
             "xgboost_params": params,
             "n_estimators_budget": n_estimators,
             "fold_best_iterations": fold_best_iters,
@@ -1882,6 +1946,8 @@ def run_optuna_lgbm_experiment(
             pred_2d = np.clip(bst.predict(X_va, num_iteration=best_it), 0.0, None).reshape(
                 n_va, store.n_series
             ).T
+            if spec.filter_structural_zeros:
+                pred_2d = apply_causal_release_zero_mask(pred_2d, store.price_mat[:, va_idx])
             ev = evaluator.evaluate_fold(
                 train_sales_2d=store.sales_mat[:, tr_idx],
                 train_prices_2d=store.price_mat[:, tr_idx],
@@ -1958,7 +2024,15 @@ def run_optuna_lgbm_experiment(
                 }
             )
 
-    best_trial_params = dict(study.best_params)
+    complete_trials = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
+    if complete_trials:
+        best_trial_params = dict(study.best_params)
+        best_trial_num = int(study.best_trial.number)
+        best_search_val = float(study.best_value)
+    else:
+        best_trial_params = {}
+        best_trial_num = -1
+        best_search_val = float("nan")
     tuned_params = dict(base_lgb_params)
     tuned_params.update(best_trial_params)
 
@@ -1969,13 +2043,13 @@ def run_optuna_lgbm_experiment(
         json.dump(
             {
                 "exp_id": exp_id,
-                "sampler": "TPESampler(seed=42)",
+                "sampler": f"TPESampler(seed={seed})",
                 "search_folds": [int(sp["fold"]) for sp in search_splits],
                 "search_n_estimators": search_n_est,
                 "n_trials": n_trials,
                 "search_time_sec": search_time_sec,
-                "best_trial_number": int(study.best_trial.number),
-                "best_search_wrmsse": float(study.best_value),
+                "best_trial_number": best_trial_num,
+                "best_search_wrmsse": best_search_val,
                 "best_params": best_trial_params,
                 "trials": trial_logs,
             },
@@ -1988,7 +2062,7 @@ def run_optuna_lgbm_experiment(
     extra_note = (
         f"Optuna TPESampler(seed={seed}, trials={n_trials}, "
         f"search_folds={[int(sp['fold']) for sp in search_splits]}, "
-        f"search_sec={search_time_sec:.1f}, best_trial={study.best_trial.number}, "
+        f"search_sec={search_time_sec:.1f}, best_trial={best_trial_num}, "
         f"lr={tuned_params['learning_rate']:.4f}, leaves={tuned_params['num_leaves']}, "
         f"mcs={tuned_params['min_child_samples']})"
     )
@@ -2022,10 +2096,6 @@ def run_optuna_lgbm_experiment(
             engine.dispose()
     except Exception:
         pass
-    storage_obj = getattr(study, "_storage", None)
-    engine_obj = getattr(storage_obj, "engine", None)
-    if engine_obj is not None:
-        engine_obj.dispose()
     if db_path.exists():
         try:
             db_path.unlink()
@@ -2162,6 +2232,71 @@ def optimize_wrmsse_blend_weights(
     return best_w, float(best_val)
 
 
+def evaluate_cold_start_bound(
+    oof_preds: np.ndarray,
+    baseline_oof: np.ndarray,
+    sales_mat: np.ndarray,
+    price_mat: np.ndarray,
+    day_wm_yr_wk: np.ndarray,
+    fold_splits: list[dict[str, Any]],
+    recent_weeks: int = 8,
+    max_ratio: float = 1.25,
+) -> dict[str, Any]:
+    """Kiểm định Cold-Start (Satisficing #4: RMSE SKU mới <= `max_ratio` × Seasonal Naive).
+
+    Ánh xạ `wm_yr_wk` sang chỉ số tuần liên tục (tránh lỗi bước nhảy năm `11552 -> 11601`).
+    """
+    wk_arr = np.asarray(day_wm_yr_wk, dtype=np.int64)
+    uniq_wks = np.unique(wk_arr)
+    day_wk_ord = np.searchsorted(uniq_wks, wk_arr).astype(np.int64)
+
+    recent_ratios: dict[int, float] = {}
+    unseen_ratios: dict[int, float] = {}
+    for f_pos, sp in enumerate(fold_splits):
+        fold_id = int(sp["fold"])
+        tr_idx = sp["train_idx"]
+        va_idx = sp["val_idx"]
+        _, first_wk = compute_train_release_mask(price_mat, wk_arr, tr_idx)
+        tr_max_ord = int(np.max(day_wk_ord[tr_idx]))
+        unseen_mask = first_wk < 0
+        first_wk_ord = np.where(
+            unseen_mask,
+            -1,
+            np.searchsorted(uniq_wks, np.maximum(first_wk, int(uniq_wks[0]))),
+        )
+        cold_mask = unseen_mask | ((tr_max_ord - first_wk_ord) <= int(recent_weeks))
+
+        y_true = np.asarray(sales_mat[:, va_idx], dtype=np.float64)
+        p_mod = np.asarray(oof_preds[f_pos], dtype=np.float64)
+        p_ref = np.asarray(baseline_oof[f_pos], dtype=np.float64)
+
+        if cold_mask.any():
+            rmse_m = float(np.sqrt(np.mean((y_true[cold_mask] - p_mod[cold_mask]) ** 2)))
+            rmse_r = float(np.sqrt(np.mean((y_true[cold_mask] - p_ref[cold_mask]) ** 2)))
+            recent_ratios[fold_id] = 0.0 if rmse_r == 0.0 and rmse_m == 0.0 else rmse_m / max(
+                rmse_r, 1e-12
+            )
+        if unseen_mask.any():
+            rmse_mu = float(np.sqrt(np.mean((y_true[unseen_mask] - p_mod[unseen_mask]) ** 2)))
+            rmse_ru = float(np.sqrt(np.mean((y_true[unseen_mask] - p_ref[unseen_mask]) ** 2)))
+            unseen_ratios[fold_id] = (
+                0.0 if rmse_ru == 0.0 and rmse_mu == 0.0 else rmse_mu / max(rmse_ru, 1e-12)
+            )
+
+    max_recent = max(recent_ratios.values()) if recent_ratios else 0.0
+    max_unseen = max(unseen_ratios.values()) if unseen_ratios else 0.0
+    passed = (max_recent <= float(max_ratio)) and (max_unseen <= float(max_ratio))
+    return {
+        "recent_weeks_threshold": int(recent_weeks),
+        "max_allowed_ratio": float(max_ratio),
+        "cold_recent_ratio_per_fold": recent_ratios,
+        "unseen_in_train_ratio_per_fold": unseen_ratios,
+        "max_cold_recent_ratio": float(max_recent),
+        "max_unseen_in_train_ratio": float(max_unseen),
+        "cold_start_ok": bool(passed),
+    }
+
+
 def run_e10_oof_blend_and_reconciliation(
     candidate_oofs: dict[str, np.ndarray],
     sales_val_df: pd.DataFrame,
@@ -2173,12 +2308,15 @@ def run_e10_oof_blend_and_reconciliation(
     paths: M5Paths,
     best_single_wrmsse: float,
     log_to_csv: bool = True,
+    day_wm_yr_wk: np.ndarray | None = None,
+    baseline_oof: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Chạy `E10`: OOF Blending bằng Nested Leave-One-Fold-Out (LOFO) + kiểm định Reconciliation.
 
-    Đánh giá hoàn toàn trung thực trên OOF (trọng số cho fold `f` chỉ học trên 4 fold còn lại)
-    và so sánh Bottom-Up thuần với Hiệu chỉnh quy mô theo ngành hàng (`cat_id` reconciliation)
-    bên trong cùng vòng lặp Nested LOFO.
+    Đánh giá hoàn toàn trung thực trên OOF không rò rỉ chéo giữa các fold:
+    - Với mỗi fold giữ lại `f`, trọng số blend `w_f` VÀ hệ số hiệu chỉnh theo ngành hàng `scales_f`
+      đều chỉ học trên các fold `j != f` (tuyệt đối không chạm `y_true` hay trọng số phụ thuộc `f`).
+    - Áp mặt nạ nhân quả `sell_price is NaN / <= 0 -> pred = 0.0` (`L2`) trước khi tổng hợp.
     """
     if not candidate_oofs:
         raise ValueError("candidate_oofs must contain at least one candidate OOF array")
@@ -2200,6 +2338,7 @@ def run_e10_oof_blend_and_reconciliation(
     t_start = time.perf_counter()
 
     cand_names = list(candidate_oofs.keys())
+    n_models = len(cand_names)
     n_folds = len(fold_splits)
     n_series = int(sales_mat.shape[0])
     horizon = len(fold_splits[0]["val_days"])
@@ -2208,13 +2347,19 @@ def run_e10_oof_blend_and_reconciliation(
         evaluator, sales_mat, price_mat, fold_splits, weight_window_days
     )
 
-    # Cộng gộp sẵn từng ứng viên lên 12 cấp cho mỗi fold để tối ưu hóa nhanh và chính xác.
+    # Chuẩn hóa từng ứng viên (không âm + mặt nạ SKU chưa mở bán theo `sell_price` nhân quả)
+    # và cộng gộp sẵn lên 12 cấp cho mỗi fold để tối ưu nhanh và chính xác.
+    masked_cands_per_fold: list[list[np.ndarray]] = []
     agg_cands_per_fold: list[list[np.ndarray]] = []
-    for f_pos in range(n_folds):
+    for f_pos, sp in enumerate(fold_splits):
+        va_prices = price_mat[:, sp["val_idx"]]
+        fold_masked: list[np.ndarray] = []
         fold_aggs: list[np.ndarray] = []
         for name in cand_names:
-            pred_2d = np.clip(candidate_oofs[name][f_pos].astype(np.float64), 0.0, None)
+            pred_2d = apply_causal_release_zero_mask(candidate_oofs[name][f_pos], va_prices)
+            fold_masked.append(pred_2d)
             fold_aggs.append(np.asarray(evaluator.agg_matrix @ pred_2d, dtype=np.float64))
+        masked_cands_per_fold.append(fold_masked)
         agg_cands_per_fold.append(fold_aggs)
     ram_tracker.sample()
 
@@ -2237,10 +2382,10 @@ def run_e10_oof_blend_and_reconciliation(
         lofo_weights.append([float(v) for v in w_fold])
 
         pred_2d = np.zeros((n_series, horizon), dtype=np.float64)
-        for k, name in enumerate(cand_names):
-            cand_clip = np.clip(candidate_oofs[name][f_pos].astype(np.float64), 0.0, None)
-            pred_2d += w_fold[k] * cand_clip
-        pred_2d = np.clip(pred_2d, 0.0, None)
+        for k in range(n_models):
+            if w_fold[k] != 0.0:
+                pred_2d += w_fold[k] * masked_cands_per_fold[f_pos][k]
+        pred_2d = apply_causal_release_zero_mask(pred_2d, price_mat[:, sp["val_idx"]])
         oof_blend_bu[f_pos] = pred_2d.astype(np.float32)
 
         ev = evaluator.evaluate_fold(
@@ -2266,8 +2411,9 @@ def run_e10_oof_blend_and_reconciliation(
         max_iter=max_opt_iter,
     )
 
-    # 3. Kiểm chứng Reconciliation (Hiệu chỉnh hệ số tỷ lệ theo cat_id bảo toàn cộng tính 12 cấp)
-    # hoàn toàn bên trong Nested LOFO.
+    # 3. Kiểm chứng Reconciliation (hiệu chỉnh tỷ lệ theo `cat_id` bảo toàn cộng tính 12 cấp)
+    # sạch rò rỉ trong Nested LOFO: với fold `f`, tổng hợp ngành hàng trên `other_folds`
+    # bằng chính trọng số `w_f` (không chạm fold `f`), tuyệt đối không dùng `oof_blend_bu[other]`.
     rec_used = False
     rec_mean = bu_mean
     rec_fold_wrmsse = list(bu_fold_wrmsse)
@@ -2278,24 +2424,47 @@ def run_e10_oof_blend_and_reconciliation(
     cat_labels = sorted(sales_val_df["cat_id"].astype(str).unique().tolist())
     cat_masks = [(sales_val_df["cat_id"].astype(str).to_numpy() == c) for c in cat_labels]
     consensus_cat_scales = {c: 1.0 for c in cat_labels}
+    lofo_cat_scales_per_fold: list[dict[str, float]] = []
 
     if check_rec and n_folds > 1 and len(cat_labels) >= 1:
-        # Tách đóng góp cộng gộp 12 cấp theo từng cat_id cho OOF blend Bottom-Up.
-        cat_agg_per_fold: list[list[np.ndarray]] = []
+        # Tính tuyến tính: S @ (mask_c * sum_k w_k P_k) == sum_k w_k * (S @ (mask_c * P_k)).
+        cand_cat_agg: list[list[list[np.ndarray]]] = []
         for f_pos in range(n_folds):
-            parts: list[np.ndarray] = []
-            for cmask in cat_masks:
-                masked_p = np.where(cmask[:, None], oof_blend_bu[f_pos].astype(np.float64), 0.0)
-                parts.append(np.asarray(evaluator.agg_matrix @ masked_p, dtype=np.float64))
-            cat_agg_per_fold.append(parts)
+            fold_cands: list[list[np.ndarray]] = []
+            for k in range(n_models):
+                p_k = masked_cands_per_fold[f_pos][k]
+                c_parts = [
+                    np.asarray(
+                        evaluator.agg_matrix @ np.where(cmask[:, None], p_k, 0.0),
+                        dtype=np.float64,
+                    )
+                    for cmask in cat_masks
+                ]
+                fold_cands.append(c_parts)
+            cand_cat_agg.append(fold_cands)
 
-        def _fit_cat_scales(train_fps: Sequence[int]) -> np.ndarray:
+        def _fit_cat_scales_for_weights(
+            weights_vec: Sequence[float] | np.ndarray,
+            train_fps: Sequence[int],
+        ) -> np.ndarray:
+            blended_parts: dict[int, list[np.ndarray]] = {}
+            for fp in train_fps:
+                parts_fp: list[np.ndarray] = []
+                for c_i in range(len(cat_labels)):
+                    acc = np.zeros_like(cand_cat_agg[fp][0][c_i])
+                    for k in range(n_models):
+                        wk = float(weights_vec[k])
+                        if wk != 0.0:
+                            acc += wk * cand_cat_agg[fp][k][c_i]
+                    parts_fp.append(acc)
+                blended_parts[fp] = parts_fp
+
             def _obj(scales: np.ndarray) -> float:
                 tot = 0.0
                 for fp in train_fps:
-                    agg_s = np.zeros_like(cat_agg_per_fold[fp][0])
+                    agg_s = np.zeros_like(blended_parts[fp][0])
                     for c_i in range(len(cat_labels)):
-                        agg_s += scales[c_i] * cat_agg_per_fold[fp][c_i]
+                        agg_s += scales[c_i] * blended_parts[fp][c_i]
                     tot += _eval_agg_pred_wrmsse(agg_s, fold_contexts[fp])
                 return tot / float(len(train_fps))
 
@@ -2312,11 +2481,14 @@ def run_e10_oof_blend_and_reconciliation(
         rec_level_wrmsse = {}
         for f_pos, sp in enumerate(fold_splits):
             other_folds = [i for i in range(n_folds) if i != f_pos]
-            scales_f = _fit_cat_scales(other_folds)
+            scales_f = _fit_cat_scales_for_weights(lofo_weights[f_pos], other_folds)
+            lofo_cat_scales_per_fold.append(
+                {c: float(scales_f[i]) for i, c in enumerate(cat_labels)}
+            )
             pred_rec = oof_blend_bu[f_pos].astype(np.float64).copy()
             for c_i, cmask in enumerate(cat_masks):
                 pred_rec[cmask, :] *= scales_f[c_i]
-            pred_rec = np.clip(pred_rec, 0.0, None)
+            pred_rec = apply_causal_release_zero_mask(pred_rec, price_mat[:, sp["val_idx"]])
             oof_rec[f_pos] = pred_rec.astype(np.float32)
 
             ev = evaluator.evaluate_fold(
@@ -2330,7 +2502,8 @@ def run_e10_oof_blend_and_reconciliation(
             rec_level_wrmsse[int(sp["fold"])] = ev["level_wrmsse"]
 
         rec_mean = float(np.mean(rec_fold_wrmsse))
-        full_scales = _fit_cat_scales(list(range(n_folds)))
+        # Fit hệ số đồng thuận khớp trực tiếp với `consensus_w` (phục vụ GĐ 5 nhất quán).
+        full_scales = _fit_cat_scales_for_weights(consensus_w, list(range(n_folds)))
         consensus_cat_scales = {c: float(full_scales[i]) for i, c in enumerate(cat_labels)}
 
         if rec_mean < bu_mean:
@@ -2339,6 +2512,26 @@ def run_e10_oof_blend_and_reconciliation(
             final_fold_wrmsse = rec_fold_wrmsse
             final_level_wrmsse = rec_level_wrmsse
 
+    # 4. Kiểm định Cold-Start Bound (Satisficing #4) khi có `day_wm_yr_wk` và OOF E00.
+    cold_start_diag: dict[str, Any] | None = None
+    if day_wm_yr_wk is not None:
+        ref_oof = baseline_oof
+        if ref_oof is None:
+            e00_p = paths.models_dir / "oof_e00_seasonal_naive_7.npy"
+            if e00_p.is_file():
+                loaded_e00 = np.load(e00_p)
+                if loaded_e00.shape == oof_final.shape:
+                    ref_oof = loaded_e00
+        if ref_oof is not None and ref_oof.shape == oof_final.shape:
+            cold_start_diag = evaluate_cold_start_bound(
+                oof_preds=oof_final,
+                baseline_oof=ref_oof,
+                sales_mat=sales_mat,
+                price_mat=price_mat,
+                day_wm_yr_wk=day_wm_yr_wk,
+                fold_splits=fold_splits,
+            )
+
     train_time_sec = float(time.perf_counter() - t_start)
     final_mean = float(np.mean(final_fold_wrmsse))
     decision: Literal["keep", "discard"] = "keep" if final_mean < best_single_wrmsse else "discard"
@@ -2346,15 +2539,42 @@ def run_e10_oof_blend_and_reconciliation(
 
     weights_str = ", ".join(f"{n}={w:.3f}" for n, w in zip(cand_names, consensus_w))
     rec_tag = (
-        f"Cat-Scale Reconciliation KEPT (LOFO {bu_mean:.4f}->{rec_mean:.4f})"
+        f"Cat-Scale Reconciliation KEPT (strict LOFO {bu_mean:.4f}->{rec_mean:.4f})"
         if rec_used
-        else f"Pure Bottom-Up KEPT (Cat-Scale Rec LOFO {rec_mean:.4f} vs BU {bu_mean:.4f})"
+        else f"Pure Bottom-Up KEPT (strict Cat-Scale Rec LOFO {rec_mean:.4f} vs BU {bu_mean:.4f})"
+    )
+    cs_tag = (
+        f"; cold_start_max_ratio={cold_start_diag['max_cold_recent_ratio']:.4f}/"
+        f"{cold_start_diag['max_unseen_in_train_ratio']:.4f} "
+        f"({'PASS' if cold_start_diag['cold_start_ok'] else 'FAIL'}<=1.25x)"
+        if cold_start_diag is not None
+        else ""
     )
     notes = (
-        f"Nested LOFO OOF Blend ({weights_str}); {rec_tag}; "
+        f"Nested LOFO OOF Blend ({weights_str}); {rec_tag}{cs_tag}; "
         f"in_sample_wrmsse={in_sample_blend_wrmsse:.4f}; delta_vs_best_single={delta:+.4f}; "
         f"folds={[round(v, 4) for v in final_fold_wrmsse]}"
     )
+
+    extra_meta: dict[str, Any] = {
+        "candidate_names": cand_names,
+        "consensus_weights": {n: float(w) for n, w in zip(cand_names, consensus_w)},
+        "lofo_weights_per_fold": lofo_weights,
+        "in_sample_blend_wrmsse": float(in_sample_blend_wrmsse),
+        "bottom_up_lofo_wrmsse_mean": bu_mean,
+        "bottom_up_lofo_wrmsse_std": bu_std,
+        "bottom_up_fold_wrmsse": bu_fold_wrmsse,
+        "reconciliation_applied": rec_used,
+        "reconciliation_lofo_wrmsse_mean": float(rec_mean),
+        "reconciliation_fold_wrmsse": rec_fold_wrmsse,
+        "lofo_cat_scales_per_fold": lofo_cat_scales_per_fold,
+        "consensus_cat_scales": consensus_cat_scales,
+        "causal_unreleased_zero_mask": True,
+        "best_single_wrmsse": float(best_single_wrmsse),
+        "reproducibility": get_reproducibility_metadata(seed),
+    }
+    if cold_start_diag is not None:
+        extra_meta["cold_start_diagnostics"] = cold_start_diag
 
     return _save_experiment_artifacts(
         exp_id="E10",
@@ -2370,25 +2590,24 @@ def run_e10_oof_blend_and_reconciliation(
         peak_ram_mb=float(ram_tracker.peak_mb),
         decision=decision,
         notes=notes,
-        extra_meta={
-            "candidate_names": cand_names,
-            "consensus_weights": {n: float(w) for n, w in zip(cand_names, consensus_w)},
-            "lofo_weights_per_fold": lofo_weights,
-            "in_sample_blend_wrmsse": float(in_sample_blend_wrmsse),
-            "bottom_up_lofo_wrmsse_mean": bu_mean,
-            "bottom_up_lofo_wrmsse_std": bu_std,
-            "bottom_up_fold_wrmsse": bu_fold_wrmsse,
-            "reconciliation_applied": rec_used,
-            "reconciliation_lofo_wrmsse_mean": float(rec_mean),
-            "reconciliation_fold_wrmsse": rec_fold_wrmsse,
-            "consensus_cat_scales": consensus_cat_scales,
-            "best_single_wrmsse": float(best_single_wrmsse),
-            "reproducibility": get_reproducibility_metadata(seed),
-        },
+        extra_meta=extra_meta,
         paths=paths,
         thresholds=thresholds,
         log_to_csv=log_to_csv,
     )
+
+
+def _resolve_artifact_path(stored_path: str | Path | None, fallback_dir: Path) -> Path | None:
+    """Tìm tệp artifact ở đường dẫn lưu sẵn hoặc dự phòng theo tên tệp trong `fallback_dir`."""
+    if not stored_path:
+        return None
+    raw_p = Path(str(stored_path))
+    if raw_p.is_file():
+        return raw_p
+    sibling = fallback_dir / raw_p.name
+    if sibling.is_file():
+        return sibling
+    return None
 
 
 def _try_load_cached_meta(meta_path: Path) -> dict[str, Any] | None:
@@ -2397,10 +2616,42 @@ def _try_load_cached_meta(meta_path: Path) -> dict[str, Any] | None:
         return None
     with meta_path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
-    oof_p = Path(str(data.get("oof_path", "")))
-    if not oof_p.is_file():
+    oof_p = _resolve_artifact_path(data.get("oof_path"), meta_path.parent)
+    if oof_p is None:
         return None
+    data["oof_path"] = str(oof_p)
+    data["meta_path"] = str(meta_path)
     return data
+
+
+def _normalize_selected_experiments(
+    experiments: Sequence[str] | None,
+    e06_variant_ids: Sequence[str],
+) -> set[str]:
+    """Chuẩn hóa mã thí nghiệm (không phân biệt hoa/thường, mở rộng `E06`, báo lỗi mã lạ)."""
+    all_ids = ("E02", "E03", "E04", "E05", *e06_variant_ids, "E07", "E08", "E09", "E10")
+    if experiments is None:
+        return set(all_ids)
+    canon_map = {eid.upper(): eid for eid in all_ids}
+    selected: set[str] = set()
+    invalid: list[str] = []
+    for raw in experiments:
+        token = str(raw).strip()
+        if not token:
+            continue
+        upper = token.upper()
+        if upper == "E06" and "E06" not in canon_map:
+            selected.update(e06_variant_ids)
+        elif upper in canon_map:
+            selected.add(canon_map[upper])
+        else:
+            invalid.append(token)
+    if invalid:
+        raise ValueError(
+            f"Unknown Stage 4 experiment ID(s): {invalid}. "
+            f"Valid IDs: {list(all_ids)} (or alias 'E06')."
+        )
+    return selected
 
 
 def run_stage4_suite(
@@ -2458,8 +2709,11 @@ def run_stage4_suite(
         sales_mat=sales_mat,
         price_mat=price_mat,
         day_cols=day_cols,
-        lags=tuple(int(x) for x in feat_cfg.get("lags", (28, 35, 42, 56))),
+        lags=tuple(int(x) for x in feat_cfg.get("lags", DEFAULT_LAGS)),
         min_lag=int(feat_cfg.get("min_lag", M5_FORECAST_HORIZON)),
+        rolling_windows=tuple(
+            int(w) for w in feat_cfg.get("rolling_windows", DEFAULT_ROLLING_WINDOWS)
+        ),
         te_smoothing=float(feat_cfg.get("te_smoothing", 10.0)),
         event_dist_cap=float(feat_cfg.get("event_dist_cap", 30.0)),
     )
@@ -2493,12 +2747,25 @@ def run_stage4_suite(
     ab_n_est = int(lgb_ab.get("n_estimators", 200))
     ab_es = int(lgb_ab.get("early_stopping_rounds", 50))
 
-    all_exp_order = ("E02", "E03", "E04", "E05", "E06a", "E06b", "E07", "E08", "E09", "E10")
-    selected = (
-        set(all_exp_order)
-        if experiments is None
-        else {str(e).strip() for e in experiments}
+    e06_variants = s4_cfg.get(
+        "e06_variants",
+        [
+            {
+                "exp_id": "E06a",
+                "objective": "tweedie",
+                "tweedie_variance_power": 1.2,
+                "label": "Tweedie p=1.2",
+            },
+            {
+                "exp_id": "E06b",
+                "objective": "poisson",
+                "tweedie_variance_power": None,
+                "label": "Poisson",
+            },
+        ],
     )
+    e06_variant_ids = [str(v["exp_id"]) for v in e06_variants]
+    selected = _normalize_selected_experiments(experiments, e06_variant_ids)
 
     results: dict[str, Any] = {}
     current_spec = Stage4FeatureSpec()
@@ -2672,23 +2939,6 @@ def run_stage4_suite(
             current_spec = e05_spec
 
     # --- E06: Thử nghiệm hàm mất mát (Tweedie p=1.1 vs p=1.2 vs Poisson) ---
-    e06_variants = s4_cfg.get(
-        "e06_variants",
-        [
-            {
-                "exp_id": "E06a",
-                "objective": "tweedie",
-                "tweedie_variance_power": 1.2,
-                "label": "Tweedie p=1.2",
-            },
-            {
-                "exp_id": "E06b",
-                "objective": "poisson",
-                "tweedie_variance_power": None,
-                "label": "Poisson",
-            },
-        ],
-    )
     for var in e06_variants:
         vid = str(var["exp_id"])
         vobj = str(var["objective"])
@@ -2835,28 +3085,38 @@ def run_stage4_suite(
 
         candidate_oofs: dict[str, np.ndarray] = {}
         for cid in cand_ids_cfg:
-            if cid in results and Path(str(results[cid]["oof_path"])).is_file():
-                oof_arr = np.load(results[cid]["oof_path"])
-                candidate_oofs[f"{cid}_{results[cid]['model_name']}"] = oof_arr
+            if cid in results:
+                oof_p = _resolve_artifact_path(
+                    results[cid].get("oof_path"),
+                    resolved_paths.models_dir,
+                )
+                if oof_p is not None:
+                    oof_arr = np.load(oof_p)
+                    candidate_oofs[f"{cid}_{results[cid]['model_name']}"] = oof_arr
 
-        if candidate_oofs:
-            e10_res = _run_or_load(
-                "E10",
-                "oof_ensemble",
-                lambda: run_e10_oof_blend_and_reconciliation(
-                    candidate_oofs=candidate_oofs,
-                    sales_val_df=sales_val_df,
-                    sales_mat=sales_mat,
-                    price_mat=price_mat,
-                    evaluator=evaluator,
-                    fold_splits=fold_splits,
-                    cfg=cfg,
-                    paths=resolved_paths,
-                    best_single_wrmsse=best_single_wrmsse,
-                ),
+        if not candidate_oofs:
+            raise FileNotFoundError(
+                f"Cannot run E10 OOF blend: no candidate OOF files found for {cand_ids_cfg} "
+                f"in {resolved_paths.models_dir}."
             )
-            if e10_res is not None:
-                results["E10"] = e10_res
+        e10_res = _run_or_load(
+            "E10",
+            "oof_ensemble",
+            lambda: run_e10_oof_blend_and_reconciliation(
+                candidate_oofs=candidate_oofs,
+                sales_val_df=sales_val_df,
+                sales_mat=sales_mat,
+                price_mat=price_mat,
+                evaluator=evaluator,
+                fold_splits=fold_splits,
+                cfg=cfg,
+                paths=resolved_paths,
+                best_single_wrmsse=best_single_wrmsse,
+                day_wm_yr_wk=store.day_wm_yr_wk,
+            ),
+        )
+        if e10_res is not None:
+            results["E10"] = e10_res
 
     return {
         "experiments": results,

@@ -41,10 +41,15 @@ from m5_forecasting.stage4 import (
     E03_LAG_ROLLING_NAMES,
     Stage4FeatureSpec,
     Stage4FeatureStore,
+    _normalize_selected_experiments,
+    _try_load_cached_meta,
+    apply_causal_release_zero_mask,
     compute_causal_lag_rolling_2d,
     compute_in_fold_loo_te,
     compute_price_calendar_snap_2d,
     compute_train_release_mask,
+    evaluate_cold_start_bound,
+    run_e10_oof_blend_and_reconciliation,
     run_stage4_suite,
 )
 from m5_forecasting.train import (
@@ -1445,11 +1450,19 @@ def test_stage4_end_to_end_e02_to_e10_smoke_and_nested_lofo_blend(tmp_path: Path
         oof = np.load(res["oof_path"])
         assert oof.shape == (3, 6, 7)
 
-    # Kiểm tra CatBoost E07 thực sự huấn luyện > 1 cây (không dừng sớm lỗi log-space)
-    # và không để lại thư mục rác `catboost_info/` trong thư mục làm việc.
+    # Kiểm tra CatBoost E07 thực sự huấn luyện > 1 cây (không dừng sớm lỗi log-space),
+    # không để lại thư mục rác `catboost_info/` và XGBoost `.ubj` cắt đúng `best_iter` cây.
+    import xgboost as xgb
+
     e07_meta = summary["experiments"]["E07"]
     assert all(it > 1 for it in e07_meta["fold_best_iterations"])
     assert not (Path.cwd() / "catboost_info").exists()
+
+    e08_meta = summary["experiments"]["E08"]
+    for mf_str, expected_trees in zip(e08_meta["model_files"], e08_meta["fold_best_iterations"]):
+        bst_chk = xgb.Booster()
+        bst_chk.load_model(mf_str)
+        assert bst_chk.num_boosted_rounds() == int(expected_trees)
 
     # Kiểm tra Optuna study lưu đầy đủ và trọng số Nested LOFO tổng bằng 1.0.
     assert Path(summary["experiments"]["E09"]["optuna_study_path"]).is_file()
@@ -1516,3 +1529,304 @@ def test_stage4_fold_checkpoint_roundtrip_and_cleanup(tmp_path: Path) -> None:
 
     _cleanup_checkpoint_dir(ckpt_dir)
     assert not ckpt_dir.exists()
+
+
+def test_stage4_custom_lags_rolling_unsorted_mask_and_loo_guard() -> None:
+    """Kiểm tra `lags`/`rolling_windows` tùy chỉnh, mặt nạ bất biến thứ tự & chặn nhóm LOO âm."""
+    n_days = 75
+    dates = pd.date_range("2015-01-01", periods=n_days, freq="D")
+    cal_df = pd.DataFrame(
+        {
+            "date": dates.strftime("%Y-%m-%d"),
+            "wm_yr_wk": 11501 + (np.arange(n_days) // 7),
+            "wday": (np.arange(n_days) % 7) + 1,
+            "month": dates.month,
+            "year": dates.year,
+            "d": [f"d_{i + 1}" for i in range(n_days)],
+            "event_name_1": [None] * n_days,
+            "event_type_1": [None] * n_days,
+            "event_name_2": [None] * n_days,
+            "event_type_2": [None] * n_days,
+            "snap_CA": np.zeros(n_days, dtype=int),
+            "snap_TX": np.zeros(n_days, dtype=int),
+            "snap_WI": np.zeros(n_days, dtype=int),
+        }
+    )
+    sales_df = pd.DataFrame(
+        {
+            "id": ["I1_CA_1", "I2_TX_1"],
+            "item_id": ["I1", "I2"],
+            "dept_id": ["FOODS_1", "HOBBIES_1"],
+            "cat_id": ["FOODS", "HOBBIES"],
+            "store_id": ["CA_1", "TX_1"],
+            "state_id": ["CA", "TX"],
+        }
+    )
+    day_cols = [f"d_{i + 1}" for i in range(n_days)]
+    sales_mat = np.ones((2, n_days), dtype=np.float32)
+    price_mat = np.full((2, n_days), 2.5, dtype=np.float32)
+    price_mat[1, :14] = np.nan
+
+    # 1. `lags`/`rolling_windows` tùy chỉnh không gây KeyError và khớp đúng tên đặc trưng.
+    store = Stage4FeatureStore(
+        sales_df,
+        cal_df,
+        sales_mat,
+        price_mat,
+        day_cols,
+        lags=(28, 35),
+        min_lag=28,
+        rolling_windows=(7, 14),
+    )
+    spec = Stage4FeatureSpec(
+        filter_structural_zeros=True,
+        use_lag_rolling=True,
+        use_price_snap_interactions=True,
+    )
+    mats = store.build_fold_matrices(np.arange(60), np.arange(60, 70), spec)
+    assert "lag_28" in mats["feature_names"]
+    assert "lag_35" in mats["feature_names"]
+    assert "lag_42" not in mats["feature_names"]
+    assert "roll_mean_14" in mats["feature_names"]
+    assert "roll_mean_56" not in mats["feature_names"]
+    assert mats["X_tr"].shape[1] == len(mats["feature_names"])
+    # Cache nội bộ bỏ qua `price_momentum` thừa để tiết kiệm RAM.
+    assert "price_momentum" not in store._ensure_price_snap_cache()["mat_2d"]
+
+    # 2. `compute_train_release_mask` bất biến khi `train_col_indices` đảo ngược / chưa sắp xếp.
+    wk_arr = cal_df["wm_yr_wk"].to_numpy(dtype=np.int32)
+    tr_sorted = np.arange(35, dtype=np.int64)
+    tr_rev = tr_sorted[::-1].copy()
+    mask_s, first_s = compute_train_release_mask(price_mat, wk_arr, tr_sorted)
+    mask_r, first_r = compute_train_release_mask(price_mat, wk_arr, tr_rev)
+    np.testing.assert_array_equal(first_s, first_r)
+    np.testing.assert_array_equal(mask_s[:, ::-1], mask_r)
+
+    # 3. `compute_in_fold_loo_te` từ chối rõ ràng mã nhóm huấn luyện âm.
+    with pytest.raises(ValueError, match="non-negative"):
+        compute_in_fold_loo_te(
+            train_groups=np.array([-1, 0, 1]),
+            train_y=np.array([1.0, 2.0, 3.0]),
+            val_groups=np.array([0]),
+            n_groups=2,
+        )
+
+
+def test_stage4_e10_strict_nested_lofo_no_target_leak_and_cold_start_year_boundary(
+    tmp_path: Path,
+) -> None:
+    """Chứng minh E10 Nested LOFO không rò rỉ nhãn giữ lại & Cold-Start chuẩn qua mốc đổi năm."""
+    rng = np.random.default_rng(123)
+    n_series, n_days = 4, 30
+    sales_df = pd.DataFrame(
+        {
+            "id": [f"I{i}_CA_1" for i in range(n_series)],
+            "item_id": [f"I{i}" for i in range(n_series)],
+            "dept_id": ["FOODS_1", "FOODS_1", "HOBBIES_1", "HOUSEHOLD_1"],
+            "cat_id": ["FOODS", "FOODS", "HOBBIES", "HOUSEHOLD"],
+            "store_id": ["CA_1"] * n_series,
+            "state_id": ["CA"] * n_series,
+        }
+    )
+    ev = M5HierarchyMatrixEvaluator(sales_df)
+    sales_mat = rng.uniform(8.0, 15.0, size=(n_series, n_days)).astype(np.float32)
+    price_mat = np.full((n_series, n_days), 2.0, dtype=np.float32)
+    fold_splits = [
+        {
+            "fold": 0,
+            "train_idx": np.arange(0, 15),
+            "val_idx": np.arange(15, 20),
+            "val_days": [f"d_{d}" for d in range(16, 21)],
+        },
+        {
+            "fold": 1,
+            "train_idx": np.arange(0, 20),
+            "val_idx": np.arange(20, 25),
+            "val_days": [f"d_{d}" for d in range(21, 26)],
+        },
+        {
+            "fold": 2,
+            "train_idx": np.arange(0, 25),
+            "val_idx": np.arange(25, 30),
+            "val_days": [f"d_{d}" for d in range(26, 31)],
+        },
+    ]
+    noise = rng.normal(0.0, 1.5, size=(3, n_series, 5))
+    c1 = np.stack(
+        [sales_mat[:, sp["val_idx"]] * 0.90 + noise[i] for i, sp in enumerate(fold_splits)]
+    ).clip(0.0).astype(np.float32)
+    c2 = np.stack(
+        [sales_mat[:, sp["val_idx"]] * 0.90 - noise[i] for i, sp in enumerate(fold_splits)]
+    ).clip(0.0).astype(np.float32)
+    cfg = {
+        "project": {"seed": 42},
+        "cv": {"weight_window_days": 5},
+        "satisficing_thresholds": {"max_train_time_sec": 2700, "max_ram_mb": 24576, "min_pred": 0},
+        "stage4": {
+            "ensemble": {
+                "n_random_starts": 5,
+                "max_opt_iter": 100,
+                "check_reconciliation": True,
+                "calibration_bounds": [0.85, 1.15],
+            }
+        },
+    }
+
+    r1 = run_e10_oof_blend_and_reconciliation(
+        {"A": c1, "B": c2},
+        sales_df,
+        sales_mat,
+        price_mat,
+        ev,
+        fold_splits,
+        cfg,
+        M5Paths.from_root(tmp_path / "run1"),
+        1.0,
+        log_to_csv=False,
+    )
+    oof1 = np.load(r1["oof_path"])
+    assert r1["reconciliation_applied"] is True
+
+    # Sửa DUY NHẤT nhãn Val của Fold 2 (không nằm trong Train của Fold 0/1):
+    # Dự đoán OOF của Fold 2 (cả trọng số lẫn hệ số Reconciliation) phải bất biến 100% (0.0).
+    sales_mut = sales_mat.copy()
+    sales_mut[:, 25:30] = c1[2] * 1.10
+    r2 = run_e10_oof_blend_and_reconciliation(
+        {"A": c1, "B": c2},
+        sales_df,
+        sales_mut,
+        price_mat,
+        ev,
+        fold_splits,
+        cfg,
+        M5Paths.from_root(tmp_path / "run2"),
+        1.0,
+        log_to_csv=False,
+    )
+    oof2 = np.load(r2["oof_path"])
+    assert r2["reconciliation_applied"] is True
+    assert float(np.max(np.abs(oof1[2] - oof2[2]))) == pytest.approx(0.0, abs=1e-7)
+
+    # Kiểm tra `apply_causal_release_zero_mask` ép 0.0 cho ô chưa có giá hoặc dự báo âm.
+    masked = apply_causal_release_zero_mask(
+        np.array([[-1.0, 3.5], [2.0, 4.0]]),
+        np.array([[2.0, np.nan], [0.0, 1.5]]),
+    )
+    np.testing.assert_array_equal(masked, np.array([[0.0, 0.0], [0.0, 4.0]]))
+
+    # Kiểm tra `evaluate_cold_start_bound` qua ranh giới chuyển năm `11552 -> 11601` (1 tuần thực).
+    # SKU 0 đã bán lâu (`11501`), SKU 1 mới mở bán tuần `11552` (cách `11601` đúng 1 tuần <= 8).
+    wk_jump = np.array([11501] * 10 + [11552] * 5 + [11601] * 5, dtype=np.int32)
+    p_jump = np.full((2, 20), 2.0, dtype=np.float32)
+    p_jump[1, :10] = np.nan
+    s_jump = np.full((2, 20), 10.0, dtype=np.float32)
+    s_jump[1, :10] = 0.0
+    split_jump = [
+        {
+            "fold": 0,
+            "train_idx": np.arange(0, 16),  # tr_max_wk = 11601, SKU 1 first_wk = 11552
+            "val_idx": np.arange(16, 20),
+            "val_days": [f"d_{d}" for d in range(17, 21)],
+        }
+    ]
+    # Mô hình sai lớn trên SKU 1 (lệch 5.0) còn baseline lệch 1.0 -> tỷ số phải là 5.0 (FAIL <=1.25)
+    # Nếu bug `11601 - 11552 = 49 > 8` còn tồn tại, SKU 1 sẽ bị bỏ sót và trả sai `0.0` (PASS)!
+    oof_mod = np.array([[[10.0] * 4, [5.0] * 4]], dtype=np.float32)
+    oof_ref = np.array([[[10.0] * 4, [9.0] * 4]], dtype=np.float32)
+    cs = evaluate_cold_start_bound(
+        oof_mod, oof_ref, s_jump, p_jump, wk_jump, split_jump, recent_weeks=8, max_ratio=1.25
+    )
+    assert cs["cold_recent_ratio_per_fold"][0] == pytest.approx(5.0, abs=1e-6)
+    assert cs["cold_start_ok"] is False
+
+
+def test_stage4_cli_normalization_portable_cache_and_missing_e10_error(tmp_path: Path) -> None:
+    """Kiểm tra chuẩn hóa `--experiments`, nạp cache di động và báo lỗi thiếu OOF cho E10."""
+    import json
+
+    # 1. Mở rộng bí danh `E06`, không phân biệt hoa/thường và báo lỗi mã không hợp lệ.
+    assert _normalize_selected_experiments(["e06", "E10"], ("E06a", "E06b")) == {
+        "E06a",
+        "E06b",
+        "E10",
+    }
+    with pytest.raises(ValueError, match="Unknown Stage 4 experiment ID"):
+        _normalize_selected_experiments(["E99"], ("E06a", "E06b"))
+
+    # 2. `_try_load_cached_meta` tìm được file OOF cùng thư mục ngay cả khi `oof_path` cũ đã dời.
+    models_dir = tmp_path / "moved_models"
+    models_dir.mkdir(parents=True)
+    oof_file = models_dir / "oof_e02_lightgbm_tweedie.npy"
+    np.save(oof_file, np.zeros((2, 3, 4), dtype=np.float32))
+    meta_file = models_dir / "e02_lightgbm_tweedie_meta.json"
+    meta_file.write_text(
+        json.dumps(
+            {
+                "exp_id": "E02",
+                "val_wrmsse_mean": 0.8,
+                "decision": "keep",
+                "oof_path": "/nonexistent/old/path/oof_e02_lightgbm_tweedie.npy",
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = _try_load_cached_meta(meta_file)
+    assert loaded is not None
+    assert Path(loaded["oof_path"]) == oof_file
+
+    # 3. Chạy chỉ `E10` khi thiếu OOF ứng viên phải báo `FileNotFoundError`, không bỏ qua im lặng.
+    raw_dir = tmp_path / "empty_e10" / "data_raw"
+    raw_dir.mkdir(parents=True)
+    n_days = 40
+    d_nums = np.arange(1, n_days + 1, dtype=np.int64)
+    dates = pd.date_range("2015-01-01", periods=n_days, freq="D")
+    pd.DataFrame(
+        {
+            "date": dates.strftime("%Y-%m-%d"),
+            "wm_yr_wk": 11501 + ((d_nums - 1) // 7),
+            "weekday": dates.day_name(),
+            "wday": ((d_nums - 1) % 7) + 1,
+            "month": dates.month,
+            "year": dates.year,
+            "d": [f"d_{int(d)}" for d in d_nums],
+            "event_name_1": [None] * n_days,
+            "event_type_1": [None] * n_days,
+            "event_name_2": [None] * n_days,
+            "event_type_2": [None] * n_days,
+            "snap_CA": np.zeros(n_days, dtype=int),
+            "snap_TX": np.zeros(n_days, dtype=int),
+            "snap_WI": np.zeros(n_days, dtype=int),
+        }
+    ).to_csv(raw_dir / "calendar.csv", index=False)
+    pd.DataFrame(
+        {
+            "store_id": ["CA_1"],
+            "item_id": ["ITEM_1"],
+            "wm_yr_wk": [11501],
+            "sell_price": [2.0],
+        }
+    ).to_csv(raw_dir / "sell_prices.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "id": "ITEM_1_CA_1_validation",
+                "item_id": "ITEM_1",
+                "dept_id": "FOODS_1",
+                "cat_id": "FOODS",
+                "store_id": "CA_1",
+                "state_id": "CA",
+                **{f"d_{int(d)}": 1 for d in d_nums},
+            }
+        ]
+    ).to_csv(raw_dir / "sales_train_validation.csv", index=False)
+    (raw_dir / "sales_train_evaluation.csv").write_bytes(b"\x00\xffSEALED")
+    (raw_dir / "sample_submission.csv").write_bytes(b"\x00\xffSENTINEL")
+    e10_paths = M5Paths.from_root(tmp_path / "empty_e10")
+    e10_cfg = {
+        "project": {"seed": 42, "horizon": 5},
+        "data": {"valid_end_day": n_days},
+        "cv": {"n_splits": 2, "horizon": 5, "embargo_days": 0, "mode": "expanding"},
+    }
+    prepare_dataset(paths=e10_paths, config=e10_cfg)
+    with pytest.raises(FileNotFoundError, match="Cannot run E10 OOF blend"):
+        run_stage4_suite(config=e10_cfg, paths=e10_paths, experiments=["E10"])
