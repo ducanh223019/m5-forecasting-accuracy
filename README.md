@@ -129,9 +129,11 @@ python -c "from m5_forecasting.demo import launch_demo; launch_demo()"
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | `E00` | Sàn tối thiểu: lặp chu kỳ 7 ngày gần nhất | `SeasonalNaiveBaseline(7)` | *TBD (Stage 3)* | *TBD* | *TBD* | `baseline` | Tier-1 Non-ML Proxy |
 | `E01` | Baseline ML đầu tiên trên `folds.csv` cố định | `LightGBM Tweedie (v1.1)` | *TBD (Stage 3)* | *TBD* | *TBD* | *TBD* | Tier-2 End-to-End Baseline |
-| `E02` | Bổ sung `CausalLagRollingTransformer` ($\text{lag} \ge 28$) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 Tabular FE |
-| `E03` | Bổ sung `InFoldTargetEncoder` (LOO in-fold) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Kiểm định chống `L1.2` |
-| `E04..En` | Đa dạng mô hình (CatBoost/XGBoost/Ridge) & OOF Blend | `Ensemble` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Chỉ chọn trên OOF CV |
+| `E02` | Lọc số 0 cấu trúc (SKU chưa mở bán) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Data-Centric |
+| `E03` | Bổ sung `CausalLagRollingTransformer` ($\text{lag} \ge 28$) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 Tabular FE |
+| `E04` | Bổ sung `InFoldTargetEncoder` (LOO in-fold) | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Kiểm định sạch `L1.2` |
+| `E05` | Bổ sung đặc trưng tương tác giá & SNAP × `cat_id` | `LightGBM Tweedie` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Đòn bẩy #1 Tabular FE |
+| `E06..En` | Đa dạng mô hình (CatBoost/XGBoost/Ridge), Optuna & OOF Blend | `Ensemble` | *TBD (Stage 4)* | *TBD* | *TBD* | *TBD* | Chỉ chọn trên OOF CV |
 
 ---
 

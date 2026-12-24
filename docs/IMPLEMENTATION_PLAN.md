@@ -118,7 +118,7 @@ Dự án áp dụng **CCDS v2 dạng phẳng (`m5_forecasting/`)** cài đặt �
 > **Tham chiếu:** Karpathy Step 1 (*"Become one with the data"*), Banachewicz & Massaron (*Adversarial Validation*), Kapoor & Narayanan (2023, *Patterns*, 8 loại Leakage), Gebru et al. (2021, *Datasheets for Datasets*).
 
 ### 2.1 Giao thức EDA 5 Câu Hỏi Thực Dụng (Thực thi trong `notebooks/01-eda.ipynb`)
-1. **Kiểm tra mẫu thô trực tiếp ($\ge 50$ dòng):** In ít nhất 50 bản ghi từ `sales_train_evaluation.csv`, `calendar.csv`, `sell_prices.csv` để kiểm tra định dạng ngày (`d_1..d_1941`), mã SKU, giá trị `NaN` ở `sell_price` (chỉ ra ngày sản phẩm chưa được mở bán) và ký tự đặc biệt trong `event_name_1/2`.
+1. **Kiểm tra mẫu thô trực tiếp ($\ge 50$ dòng):** In ít nhất 50 bản ghi từ `sales_train_validation.csv` (`d_1..d_1913`), `calendar.csv` và `sell_prices.csv` (lọc `wm_yr_wk <= 11613`) để kiểm tra định dạng ngày, mã SKU, giá trị `NaN` ở `sell_price` (chỉ ra ngày sản phẩm chưa được mở bán) và ký tự đặc biệt trong `event_name_1/2`. Tuyệt đối **không mở** `sales_train_evaluation.csv` (`d_1914..d_1941`) để bảo vệ chốt chống rò rỉ `L1.1`.
 2. **Phân bố biến mục tiêu $Y$ (`sales`) & Độ thưa (Intermittency):**
    - Thống kê tỷ lệ ngày bán bằng `0` theo từng bang/ngành hàng (`FOODS`, `HOBBIES`, `HOUSEHOLD`).
    - Phân loại chuỗi theo chuẩn **Syntetos–Boylan (SBC)** dựa trên khoảng cách trung bình giữa các kỳ có nhu cầu ($ADI$) và bình phương hệ số biến thiên ($CV^2$): *Smooth, Intermittent, Erratic, Lumpy* — cơ sở chọn hàm mất mát **Tweedie / Poisson** thay vì MSE thuần túy.
