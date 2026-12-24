@@ -880,6 +880,140 @@ def compute_shap_values(
     return contribs[:, :-1], contribs[:, -1]
 
 
+def is_history_feature(name: str) -> bool:
+    """Cho biết đặc trưng có thuộc nhóm lịch sử bán (lag, rolling, tỷ lệ ngày 0) hay không."""
+    return name.startswith(("lag_", "roll_")) or name in ("zero_rate_28", "days_since_last_sale")
+
+
+def measure_shap_stability(phis: Sequence[np.ndarray], features: Sequence[str]) -> pd.DataFrame:
+    """Xếp hạng đặc trưng theo trung bình `|phi|` ở từng fold để xem thứ hạng có ổn định không."""
+    importance = pd.DataFrame(
+        {f"rank_fold_{i}": np.abs(phi).mean(axis=0) for i, phi in enumerate(phis)},
+        index=pd.Index(features, name="feature"),
+    )
+    order = importance.mean(axis=1).sort_values(ascending=False, kind="mergesort").index
+    return importance.rank(ascending=False).astype(int).loc[order].reset_index()
+
+
+def compare_feature_directions(
+    features: pd.DataFrame, phi: pd.DataFrame, actual: np.ndarray
+) -> pd.DataFrame:
+    """So chiều của từng đặc trưng với lượng bán thật và với chính SHAP của nó.
+
+    `rho_sales` là tương quan Spearman giữa giá trị đặc trưng và lượng bán thật, `rho_shap` là giữa
+    giá trị và `phi`. Hai số trái dấu là dấu hiệu cần giải thích, chưa chắc là lỗi, vì SHAP tính khi
+    các đặc trưng khác đã có mặt. Dòng `zero_rate_28 (cả nhóm)` dùng tổng `phi` của
+    nhóm lịch sử bán.
+    """
+    sales = pd.Series(np.asarray(actual, dtype=np.float64), index=features.index)
+    history = [c for c in features if is_history_feature(c)]
+    price = [c for c in PRICE_FEATURES if c in features]
+    pairs = [(name, name, phi[name]) for name in [*history, *price]]
+    pairs.append(("zero_rate_28 (cả nhóm)", "zero_rate_28", phi[history].sum(axis=1)))
+    return pd.DataFrame(
+        [
+            {
+                "feature": label,
+                "rho_sales": float(features[name].corr(sales, method="spearman")),
+                "rho_shap": float(features[name].corr(contribution, method="spearman")),
+            }
+            for label, name, contribution in pairs
+        ]
+    )
+
+
+def compare_eda_with_shap(
+    features: pd.DataFrame, phi: pd.DataFrame, series_pos: np.ndarray, ctx: Stage5Context
+) -> pd.DataFrame:
+    """Đặt quy luật thứ trong tuần, SNAP và Giáng sinh trong dữ liệu cạnh hệ số nhân từ SHAP.
+
+    Phía dữ liệu dùng 365 ngày cuối của `d_1..d_1913`, riêng Giáng sinh dùng mọi năm. Phía SHAP là
+    `exp(trung bình phi)`. SNAP cộng `phi` của mọi đặc trưng SNAP rồi chia nhóm có cho nhóm không.
+    `eda_ratio_same_half` chỉ so các ngày 1–15, vì SNAP luôn rơi vào nửa đầu tháng.
+    """
+    calendar = ctx.calendar_df.set_index("d").loc[ctx.day_cols]
+    recent = np.arange(max(0, len(calendar) - 365), len(calendar))
+    recent_cal = calendar.iloc[recent]
+    daily = ctx.sales_mat.sum(axis=0, dtype=np.float64)
+    rows = []
+
+    wday = recent_cal["wday"].to_numpy()
+    for day in range(1, 8):
+        rows.append(
+            {
+                "pattern": "Thứ trong tuần",
+                "group": ("T7", "CN", "T2", "T3", "T4", "T5", "T6")[day - 1],
+                "eda_ratio": daily[recent][wday == day].mean() / daily[recent].mean(),
+                "shap_factor": np.exp(phi.loc[features["wday"] == day, "wday"].mean()),
+            }
+        )
+
+    snap_phi = phi[[c for c in phi if c.startswith("snap_")]].sum(axis=1).to_numpy()
+    snap_on = features["snap_active"].to_numpy() > 0
+    first_half = pd.to_datetime(recent_cal["date"]).dt.day.to_numpy() <= 15
+    states = ctx.sales_val_df["state_id"].astype(str).to_numpy()
+    cats = ctx.sales_val_df["cat_id"].astype(str).to_numpy()
+    for state in sorted(set(states)):
+        flag = recent_cal[f"snap_{state}"].to_numpy(dtype=bool)
+        for cat in sorted(set(cats)):
+            in_group = (states == state) & (cats == cat)
+            if not in_group[series_pos].any():
+                continue
+            sales = ctx.sales_mat[np.ix_(in_group, recent)].sum(axis=0, dtype=np.float64)
+            row_in = in_group[series_pos]
+            rows.append(
+                {
+                    "pattern": "SNAP",
+                    "group": f"{state} {cat}",
+                    "eda_ratio": sales[flag].mean() / sales[~flag].mean(),
+                    "eda_ratio_same_half": sales[flag & first_half].mean()
+                    / sales[~flag & first_half].mean(),
+                    "shap_factor": np.exp(
+                        snap_phi[row_in & snap_on].mean() - snap_phi[row_in & ~snap_on].mean()
+                    ),
+                }
+            )
+
+    # Mã Giáng sinh phụ thuộc từ điển từng fold nên nhận diện qua tháng và ngày.
+    is_xmas = (calendar["event_name_1"] == "Christmas").to_numpy()
+    xmas_rows = (features["month"] == 12) & (features["mday"] == 25)
+    if is_xmas.any() and xmas_rows.any():
+        rows.append(
+            {
+                "pattern": "Giáng sinh",
+                "group": "25/12",
+                "eda_ratio": daily[is_xmas].mean() / daily.mean(),
+                "shap_factor": np.exp(phi.loc[xmas_rows, "event_name_1"].mean()),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def measure_history_correlation(ctx: Stage5Context) -> pd.DataFrame:
+    """Đo tương quan Spearman giữa mức bán quá khứ và 28 ngày kiểm định của từng fold.
+
+    So trung bình `k` ngày Train cuối với trung bình 28 ngày kiểm định. Dòng `1 ngày` so doanh số
+    ngày Train cuối với một ngày cách đó đúng 28 ngày, tương ứng `lag_28`.
+    """
+    rows = []
+    for split in ctx.fold_splits:
+        future = ctx.sales_mat[:, split["val_idx"]]
+        on_sale = np.isfinite(ctx.price_mat[:, split["train_idx"][-1]])
+        for window in (1, 7, 14, 28, 56):
+            past = ctx.sales_mat[:, split["train_idx"][-window:]].mean(axis=1, dtype=np.float64)
+            target = future[:, -1] if window == 1 else future.mean(axis=1, dtype=np.float64)
+            rows.append(
+                {
+                    "history": f"{window} ngày",
+                    "fold": int(split["fold"]),
+                    "spearman": float(
+                        pd.Series(past[on_sale]).corr(pd.Series(target[on_sale]), method="spearman")
+                    ),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 PRICE_CHECK = "Giảm giá 20% thì dự báo không giảm"
 
 
@@ -1097,6 +1231,26 @@ def run_shap_step(
     ].mean().reset_index().to_csv(paths.reports_dir / "stage5_behavioral_checks.csv", index=False)
     pd.DataFrame(cases).to_csv(paths.reports_dir / "stage5_shap_cases.csv", index=False)
 
+    # Chỉ số dòng gốc xếp ngày trước, chuỗi sau nên suy ra được chuỗi và ngày của từng dòng mẫu.
+    n_series = ctx.oof_shape[1]
+    series_pos = np.concatenate([part.index.to_numpy() % n_series for part in samples])
+    actual = np.concatenate(
+        [
+            ctx.sales_mat[
+                part.index.to_numpy() % n_series, sp["val_idx"][part.index.to_numpy() // n_series]
+            ]
+            for part, sp in zip(samples, ctx.fold_splits, strict=True)
+        ]
+    )
+    phi_frame = pd.DataFrame(phi_all, columns=sample_all.columns)
+    for name, frame in (
+        ("shap_stability", measure_shap_stability(phis, list(sample_all))),
+        ("shap_directions", compare_feature_directions(sample_all, phi_frame, actual)),
+        ("eda_shap_alignment", compare_eda_with_shap(sample_all, phi_frame, series_pos, ctx)),
+        ("history_correlation", measure_history_correlation(ctx)),
+    ):
+        frame.to_csv(paths.reports_dir / f"stage5_{name}.csv", index=False)
+
     shap.plots.beeswarm(
         shap.Explanation(phi_all, data=sample_all.to_numpy(), feature_names=list(sample_all)),
         max_display=20,
@@ -1233,6 +1387,35 @@ def plot_stage5_figures(reports_dir: Path, figures_dir: Path) -> None:
     _style_axis(ax, "Phần lớn sai số không thuộc 5 nguyên nhân định sẵn",
                 "WRMSSE giảm tối đa nếu dự báo đúng hoàn toàn nhóm này")
     _save_figure(figures_dir / "stage5_cause_ceilings.png")
+
+    # 5. Đối chiếu EDA và SHAP.
+    aligned = pd.read_csv(reports_dir / "stage5_eda_shap_alignment.csv")
+    week = aligned[aligned["pattern"] == "Thứ trong tuần"]
+    week = week.set_index("group").loc[["T2", "T3", "T4", "T5", "T6", "T7", "CN"]].reset_index()
+    snap = aligned[(aligned["pattern"] == "SNAP") & aligned["group"].str.endswith("FOODS")]
+    history = pd.read_csv(reports_dir / "stage5_history_correlation.csv")
+    history = history.groupby("history", sort=False)["spearman"].mean()
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), width_ratios=[1.5, 1, 1.2])
+    for ax, frame in ((axes[0], week), (axes[1], snap)):
+        for column, color, label, offset in (
+            ("eda_ratio", "#f47230", "Dữ liệu (EDA)", -0.1),
+            ("shap_factor", "#257de0", "SHAP của E08", 0.1),
+        ):
+            ax.scatter(np.arange(len(frame)) + offset, frame[column], s=60, color=color,
+                       edgecolor="white", label=label, zorder=3)
+        ax.axhline(1, color="#c2c2c2", linewidth=1)
+        ax.set_xticks(range(len(frame)), frame["group"].str.replace(" FOODS", ""))
+    axes[1].set_xlim(-0.6, len(snap) - 0.4)
+    _style_axis(axes[0], "Thứ trong tuần", "", "Hệ số nhân (1 = bình thường)", grid="y")
+    _style_axis(axes[1], "Ngày có SNAP, ngành FOODS", "", grid="y")
+    axes[0].legend(frameon=False, fontsize=9, loc="upper left")
+    bars = axes[2].bar(history.index, history, color="#257de0", width=0.6)
+    axes[2].bar_label(bars, [f"{v:.2f}" for v in history], padding=3, fontsize=9, color=INK)
+    axes[2].set_ylim(0, 1)
+    _style_axis(axes[2], "Lịch sử bán dự đoán 28 ngày sau", "Độ dài lịch sử lấy trung bình",
+                "Tương quan Spearman", grid="y")
+    fig.tight_layout()
+    _save_figure(figures_dir / "stage5_eda_shap.png")
 
 
 STEPS: tuple[str, ...] = ("verify", "errors", "compare", "shap", "ablation", "figures")

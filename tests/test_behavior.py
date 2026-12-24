@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +48,8 @@ from m5_forecasting.stage5 import (
     build_error_table,
     build_feature_store,
     build_validation_features,
+    compare_eda_with_shap,
+    compare_feature_directions,
     compare_models,
     compute_shap_values,
     decompose_errors,
@@ -54,6 +57,7 @@ from m5_forecasting.stage5 import (
     estimate_cause_ceilings,
     load_oof_artifact,
     load_stage5_context,
+    measure_shap_stability,
     run_behavioral_checks,
     run_error_step,
     run_feature_ablation,
@@ -955,3 +959,44 @@ def test_stage5_ablation_summary_uses_with_minus_without() -> None:
     assert out.loc["Đặc trưng giá và SNAP", "mean_diff"] == pytest.approx(0.015)
     assert out.loc["Target encoding (LOO)", "mean_diff"] == pytest.approx(0.105)
     assert out.loc["Ràng buộc đơn điệu theo giá", "diff_fold_1"] == pytest.approx(0.02)
+
+
+def test_stage5_shap_directions_flag_compensation_but_not_group_effect() -> None:
+    """Đặc trưng bù trừ phải lộ dấu ngược khi xét riêng và đúng dấu khi xét cả nhóm."""
+    zero_rate = np.linspace(0.0, 1.0, 50)
+    features = pd.DataFrame({"roll_mean_28": 1.0 - zero_rate, "zero_rate_28": zero_rate})
+    phi = pd.DataFrame({"roll_mean_28": -2.0 * zero_rate, "zero_rate_28": 0.5 * zero_rate})
+    out = compare_feature_directions(features, phi, 5.0 - 5.0 * zero_rate).set_index("feature")
+    assert out.loc["zero_rate_28", "rho_sales"] == pytest.approx(-1.0)
+    assert out.loc["zero_rate_28", "rho_shap"] == pytest.approx(1.0)
+    assert out.loc["zero_rate_28 (cả nhóm)", "rho_shap"] == pytest.approx(-1.0)
+
+    ranks = measure_shap_stability([phi.to_numpy(), phi.to_numpy()], list(phi))
+    assert ranks["feature"].tolist() == ["roll_mean_28", "zero_rate_28"]
+    assert ranks[["rank_fold_0", "rank_fold_1"]].to_numpy().tolist() == [[1, 1], [2, 2]]
+
+
+def test_stage5_eda_shap_alignment_recovers_known_multipliers(
+    stage5_project: tuple[M5Paths, Stage5Context, np.ndarray],
+) -> None:
+    """Cài sẵn hệ số cuối tuần và SNAP vào `phi` thì bảng phải trả lại đúng hệ số đó."""
+    _, ctx, _ = stage5_project
+    features = build_validation_features(build_feature_store(ctx), ctx, fold_pos=1)
+    # Dữ liệu tổng hợp không có ngày SNAP nên đặt xen kẽ để cả hai nhóm đều có dòng.
+    calendar = ctx.calendar_df.copy()
+    snap_days = np.arange(len(calendar)) % 2
+    calendar[["snap_CA", "snap_TX", "snap_WI"]] = np.column_stack([snap_days] * 3)
+    ctx = replace(ctx, calendar_df=calendar)
+    features["snap_active"] = (features.index.to_numpy() // ctx.oof_shape[1]) % 2
+    phi = pd.DataFrame(0.0, index=features.index, columns=features.columns)
+    phi.loc[features["wday"] <= 2, "wday"] = np.log(1.2)
+    phi["snap_active"] = np.log(1.1) * features["snap_active"]
+    series_pos = features.index.to_numpy() % ctx.oof_shape[1]
+    out = compare_eda_with_shap(features, phi, series_pos, ctx).set_index("group")
+    assert out.loc[["T7", "CN", "T2"], "shap_factor"].tolist() == pytest.approx([1.2, 1.2, 1.0])
+    recent = ctx.sales_mat[:, -365:].sum(axis=0)
+    wday = ctx.calendar_df.set_index("d").loc[ctx.day_cols, "wday"].to_numpy()[-365:]
+    assert out.loc["T7", "eda_ratio"] == pytest.approx(recent[wday == 1].mean() / recent.mean())
+    snap = out.loc[out["pattern"] == "SNAP", "shap_factor"].dropna()
+    assert len(snap) > 0
+    assert snap.to_numpy() == pytest.approx(np.full(len(snap), 1.1))

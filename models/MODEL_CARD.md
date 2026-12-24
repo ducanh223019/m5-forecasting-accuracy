@@ -98,7 +98,7 @@ RMSSE cấp 12 có trọng số doanh thu của `E08`:
   | Hệ số ngành hàng (OOF) | −0,005 | [−0,051; +0,042] | 3/5 |
   | Blend với LightGBM (OOF) | +0,001 | [−0,004; +0,007] | 4/5 |
 
-- **SHAP:** trung bình trượt 56, 28, 14 ngày chiếm 55% tổng ảnh hưởng; top-20 không có biến lạ hay dấu hiệu rò rỉ.
+- **SHAP:** trung bình trượt 56, 28, 14 ngày chiếm 55% tổng ảnh hưởng; top-20 không có biến lạ hay dấu hiệu rò rỉ. Các quy luật chính trong EDA đều xuất hiện cùng chiều; chi tiết ở [`docs/XAI.md`](../docs/XAI.md).
 - **CheckList:** đảo dòng đạt 100%; tăng lịch sử bán thì dự báo tăng 93%; lịch sử toàn 0 cho dự báo dưới 0,5 đạt 70%; giảm giá 20% mà dự báo không giảm chỉ đạt 53%, và tổng dự báo giảm 19% (sai chiều).
 
 ---
