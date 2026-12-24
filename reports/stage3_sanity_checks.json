@@ -1,0 +1,90 @@
+{
+  "stage": "Stage 3 (T04 — Quality Gate 3)",
+  "all_passed": true,
+  "checks": {
+    "check_1_initial_loss_and_metric": {
+      "name": "Check #1 — Initial Loss & Metric Sanity",
+      "passed": true,
+      "wrmsse_finite_ok": true,
+      "non_negative_ok": true,
+      "scale_order_of_magnitude_ok": true,
+      "e00_min_pred": 0.0,
+      "e01_min_pred": 3.4009473893092945e-05,
+      "fold0_train_mean": 1.1109895706176758,
+      "fold0_init_pred_mean": 1.1119511602499612,
+      "init_to_train_ratio": 1.0008655253457968,
+      "train_mean_5fold": 1.1157566547393798,
+      "e00_oof_mean": 1.2773443460464478,
+      "e01_oof_mean": 1.2394180297851562,
+      "e00_oof_to_train_ratio": 1.1448234170243976,
+      "e01_oof_to_train_ratio": 1.11083185076289,
+      "e00_val_wrmsse_mean": 1.1235179301229385,
+      "e01_val_wrmsse_mean": 0.8496027796592591
+    },
+    "check_2_zero_input_baseline": {
+      "name": "Check #2 — Input-Independent (Zero-Input) Baseline",
+      "passed": true,
+      "e01_val_wrmsse_mean": 0.8496027796592591,
+      "zero_input_val_wrmsse_mean": 2.353575937920503,
+      "zero_input_val_wrmsse_std": 0.07515674594727265,
+      "zero_input_fold_wrmsse": [
+        2.2319907945126496,
+        2.299785765680115,
+        2.39829329769713,
+        2.414970478279674,
+        2.422839353432946
+      ],
+      "e01_fold_wrmsse": [
+        0.9055346167352959,
+        0.8460122103895319,
+        0.9234538383705884,
+        0.8366433458249763,
+        0.7363698869759029
+      ],
+      "wrmsse_improvement_abs": 1.5039731582612437,
+      "wrmsse_improvement_pct": 63.90162025492477,
+      "folds_won": 5,
+      "n_folds": 5,
+      "zero_input_pred_mean": 1.115756660673733,
+      "runtime_sec": 52.66606580000007
+    },
+    "check_3_single_subset_overfit": {
+      "name": "Check #3 — Single-Subset Overfit Check",
+      "passed": true,
+      "subset_store_id": "CA_1",
+      "n_subset_skus": 100,
+      "n_subset_days": 90,
+      "n_subset_rows": 9000,
+      "overfit_rounds": 800,
+      "overfit_hyperparams": {
+        "min_child_samples": 1,
+        "reg_alpha": 0.0,
+        "reg_lambda": 0.0,
+        "num_leaves": 127,
+        "learning_rate": 0.1
+      },
+      "initial_train_rmsse_mean": 1.2335331604823403,
+      "final_train_rmsse_mean": 0.05767698891138458,
+      "rmsse_reduction_pct": 95.3242449608058,
+      "initial_train_rmse": 2.457414831549811,
+      "final_train_rmse": 0.11301651437775691,
+      "runtime_sec": 2.64476840000043
+    }
+  },
+  "runtime_profile": "local",
+  "configured_max_ram_mb": 24576.0,
+  "reproducibility": {
+    "seed": 42,
+    "python_version": "3.12.16",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "packages": {
+      "numpy": "2.5.5",
+      "pandas": "3.1.1",
+      "scikit-learn": "1.9.1",
+      "scipy": "1.18.1",
+      "lightgbm": "4.7.0",
+      "pandera": "0.37.1"
+    }
+  }
+}

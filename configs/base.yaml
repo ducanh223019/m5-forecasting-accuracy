@@ -54,6 +54,8 @@ features:
 
 satisficing_thresholds:
   max_train_time_sec: 2700.0
+  # Ngưỡng chuẩn cho phiên chạy Google Colab (< 12 GB); khi chạy máy cục bộ
+  # ghi đè linh hoạt theo phần cứng qua configs/local.yaml (vd: 24576 MB cho 32 GB RAM).
   max_ram_mb: 12288.0
   min_pred: 0.0
 

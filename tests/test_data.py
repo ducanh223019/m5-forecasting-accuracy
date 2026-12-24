@@ -821,8 +821,137 @@ def test_generate_temporal_folds_artifact_with_isolated_configs(tmp_path: Path) 
             valid_end_day=1914,
         )
 
-    with pytest.raises(NotImplementedError):
-        prepare_dataset()
+
+def test_prepare_dataset_unlocks_stage3_preserves_locked_folds_and_guards_test(
+    tmp_path: Path,
+) -> None:
+    """Kiểm tra `prepare_dataset()` mở khóa GĐ 3, bảo toàn `folds.csv` đã khóa và chặn `L1.1`."""
+    from m5_forecasting.config import M5Paths
+    from m5_forecasting.dataset import validate_locked_folds_frame
+
+    raw_dir = tmp_path / "data_raw"
+    raw_dir.mkdir()
+    (raw_dir / ".gitkeep").write_text("", encoding="utf-8")
+
+    cal_df = _make_stage2_calendar(n_days=30, start_day=1)
+    cal_df.to_csv(raw_dir / "calendar.csv", index=False)
+
+    prices_df = pd.DataFrame(
+        {
+            "store_id": ["CA_1", "TX_1"],
+            "item_id": ["ITEM_1", "ITEM_2"],
+            "wm_yr_wk": [11101, 11101],
+            "sell_price": [2.5, 4.0],
+        }
+    )
+    prices_df.to_csv(raw_dir / "sell_prices.csv", index=False)
+
+    sales_df = _make_stage2_wide_sales(
+        [
+            ("ITEM_1", "FOODS_1", "FOODS", "CA_1", "CA", [1 + (d % 4) for d in range(30)]),
+            ("ITEM_2", "HOBBIES_1", "HOBBIES", "TX_1", "TX", [2 + (d % 3) for d in range(30)]),
+        ]
+    )
+    sales_df.to_csv(raw_dir / "sales_train_validation.csv", index=False)
+    # Cố tình ghi tệp hỏng cho evaluation/submission để chứng minh không bao giờ mở (`L1.1`).
+    (raw_dir / "sales_train_evaluation.csv").write_bytes(b"\x00\xffSEALED_TEST_DO_NOT_OPEN")
+    (raw_dir / "sample_submission.csv").write_bytes(b"\x00\xffSUBMISSION_SENTINEL")
+
+    paths = M5Paths.from_root(tmp_path)
+    cfg = {
+        "data": {"valid_end_day": 30},
+        "cv": {"n_splits": 2, "horizon": 5, "embargo_days": 0, "mode": "expanding"},
+    }
+
+    # Lần 1: chưa có folds.csv -> sinh mới và kiểm định hợp đồng.
+    res_1 = prepare_dataset(paths=paths, config=cfg)
+    assert res_1["folds_created"] is True
+    assert res_1["n_folds"] == 2
+    assert res_1["n_series"] == 2
+    assert res_1["valid_end_day"] == 30
+    folds_path = Path(res_1["folds_path"])
+    assert folds_path.is_file()
+    first_content = folds_path.read_text(encoding="utf-8")
+
+    # Lần 2: folds.csv đã tồn tại -> chỉ kiểm định, tuyệt đối không ghi đè tệp đã khóa.
+    res_2 = prepare_dataset(paths=paths, config=cfg)
+    assert res_2["folds_created"] is False
+    assert folds_path.read_text(encoding="utf-8") == first_content
+
+    # Kiểm tra bắt lỗi vi phạm rò rỉ L1.1 / L3.1 / L3.2 trong `validate_locked_folds_frame`.
+    bad_l11 = pd.DataFrame(
+        {"fold": [0, 0, 0], "d_num": [1, 2, 31], "split": ["train", "train", "val"]}
+    )
+    with pytest.raises(ValueError, match="L1.1"):
+        validate_locked_folds_frame(bad_l11, valid_end_day=30)
+
+    bad_l31 = pd.DataFrame(
+        {"fold": [0, 0, 0], "d_num": [1, 5, 5], "split": ["train", "train", "val"]}
+    )
+    with pytest.raises(ValueError, match="L3.1"):
+        validate_locked_folds_frame(bad_l31, valid_end_day=30)
+
+    bad_l32 = pd.DataFrame(
+        {
+            "fold": [0, 0, 0, 1, 1, 1],
+            "d_num": [1, 2, 5, 1, 2, 5],
+            "split": ["train", "train", "val", "train", "train", "val"],
+        }
+    )
+    with pytest.raises(ValueError, match="L3.2"):
+        validate_locked_folds_frame(bad_l32, valid_end_day=30)
+
+    # Kiểm tra bắt lỗi trùng `(fold, d_num)` (`L1.4`), lệch horizon và vi phạm `embargo_days`.
+    bad_dup_train = pd.DataFrame(
+        {"fold": [0, 0, 0, 0], "d_num": [1, 2, 2, 5], "split": ["train", "train", "train", "val"]}
+    )
+    with pytest.raises(ValueError, match="L1.4"):
+        validate_locked_folds_frame(bad_dup_train, valid_end_day=30)
+
+    bad_dup_val = pd.DataFrame(
+        {"fold": [0, 0, 0, 0], "d_num": [1, 2, 5, 5], "split": ["train", "train", "val", "val"]}
+    )
+    with pytest.raises(ValueError, match="L1.4"):
+        validate_locked_folds_frame(bad_dup_val, valid_end_day=30)
+
+    bad_horizon = pd.DataFrame(
+        {
+            "fold": [0, 0, 0, 0, 1, 1, 1],
+            "d_num": [1, 2, 3, 4, 1, 2, 5],
+            "split": ["train", "train", "val", "val", "train", "train", "val"],
+        }
+    )
+    with pytest.raises(ValueError, match="Inconsistent validation horizon"):
+        validate_locked_folds_frame(bad_horizon, valid_end_day=30)
+
+    bad_embargo = pd.DataFrame(
+        {"fold": [0, 0, 0], "d_num": [1, 5, 6], "split": ["train", "train", "val"]}
+    )
+    with pytest.raises(ValueError, match="L3.1"):
+        validate_locked_folds_frame(bad_embargo, valid_end_day=30, embargo_days=2)
+
+    # Kiểm tra `prepare_dataset()` gộp sâu `base.yaml` + `cv_temporal.yaml` với `config` bộ phận.
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir(exist_ok=True)
+    (cfg_dir / "base.yaml").write_text(
+        "project:\n  seed: 42\ndata:\n  valid_end_day: 30\n",
+        encoding="utf-8",
+    )
+    (cfg_dir / "cv_temporal.yaml").write_text(
+        "cv:\n  n_splits: 4\n  horizon: 4\n  embargo_days: 2\n"
+        "  mode: expanding\n  folds_filename: custom_folds.csv\n",
+        encoding="utf-8",
+    )
+    partial_res = prepare_dataset(paths=paths, config={"cv": {"n_splits": 2}})
+    assert partial_res["folds_created"] is True
+    assert Path(partial_res["folds_path"]).name == "custom_folds.csv"
+    assert partial_res["n_folds"] == 2
+    partial_folds = pd.read_csv(partial_res["folds_path"])
+    f0 = partial_folds[partial_folds["fold"] == 0]
+    gap = int(f0[f0["split"] == "val"]["d_num"].min()) - int(
+        f0[f0["split"] == "train"]["d_num"].max()
+    )
+    assert gap - 1 == 2
 
 
 def test_structural_zero_transformer_and_pipeline_integration() -> None:

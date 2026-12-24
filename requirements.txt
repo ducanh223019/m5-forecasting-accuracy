@@ -7,6 +7,9 @@ pandas==3.1.1
 scikit-learn==1.9.1
 scipy==1.18.1
 lightgbm==4.7.0
+catboost==1.2.10
+xgboost==3.5.0
+optuna==5.1.0
 matplotlib==3.11.2
 shap==0.54.1
 
@@ -18,3 +21,7 @@ pydantic==2.14.4
 # Optional Tracking & Interactive Local Demo UI (pin exact == version once installed in Stage 4/6)
 mlflow>=2.14,<4.0
 gradio>=4.44,<7.0
+
+# Notebook & Profiling
+psutil==7.2.2
+ipykernel==7.4.0
