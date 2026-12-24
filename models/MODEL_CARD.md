@@ -2,7 +2,7 @@
 
 > Tài liệu này tuân thủ khung chuẩn **Model Cards for Model Reporting** (Mitchell et al., 2019 — [arXiv:1810.03993](https://arxiv.org/abs/1810.03993)).
 >
-> **Trạng thái hiện tại:** Khung báo cáo chuẩn bị sẵn ở Giai đoạn 1 (`Gate 0–1`). Mọi chỉ số định lượng sẽ được cập nhật chính thức bởi **TV3** sau khi hoàn tất Giai đoạn 4–5 (và mở tập Test `d_1914..d_1941` đúng 1 lần duy nhất).
+> **Trạng thái hiện tại:** Đã có kết quả đánh giá trên OOF của 5 fold (Mục 6). Tập Test `d_1914..d_1941` chưa mở; chờ nhóm chốt mô hình cuối (`E08` hay `E10`).
 
 ---
 
@@ -53,31 +53,49 @@
 
 ---
 
-## 6. Kết Quả Định Lượng & Phân Tích Lỗi (Điền ở Giai đoạn 5)
+## 6. Kết Quả Định Lượng & Phân Tích Lỗi
 
-### 6.1 Bảng Tổng Hợp Chính (5-Fold CV & Final Test)
+Số liệu tính trên OOF của 5 fold (`d_1774..d_1913`), tạo bằng `python -m m5_forecasting.stage5`; bảng gốc ở `reports/stage5_*.csv`. **Tập Test chưa mở.**
 
-| Mô hình | Val WRMSSE (mean ± std) | Final Test WRMSSE (`d_1914..d_1941`) | Bootstrap 95% CI (so với Naive) | p-value (Wilcoxon / DM) | Train Time (s) | Peak RAM (MB) |
+### 6.1 Bảng tổng hợp chính
+
+| Mô hình | Val WRMSSE (mean ± std) | Final Test | Hiệu so với Naive, CI 95% theo fold | p (Diebold–Mariano) | Train time (s) | Peak RAM (MB) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `SeasonalNaiveBaseline(7)` (`E00`) | *TBD* | *TBD* | — | — | *TBD* | *TBD* |
-| `LightGBM Tweedie Baseline` (`E01`) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `Full System Ensemble` (`En`) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| Seasonal Naive (`E00`) | 1,1235 ± 0,1916 | Chưa mở | — | — | 9,8 | 1.537 |
+| LightGBM Tweedie baseline (`E01`) | 0,8496 ± 0,0657 | Chưa mở | −0,274 [−0,501; −0,047] | 0,035 | 2.000,5 | 6.329 |
+| XGBoost Tweedie (`E08`) | 0,6683 ± 0,0619 | Chưa mở | −0,455 [−0,718; −0,192] | 0,001 | 595,6 | 13.579 |
+| Ensemble + hệ số ngành hàng (`E10`) | 0,6650 ± 0,0395 | Chưa mở | −0,459 [−0,699; −0,218] | < 0,001 | 2.966,4 | 13.579 |
 
-### 6.2 Hiệu Năng Rã Nhóm (Disaggregated Evaluation — Stage 5)
-- `State` (`CA` / `TX` / `WI`): *TBD (Stage 5)*
-- `Category` (`FOODS` / `HOBBIES` / `HOUSEHOLD`): *TBD (Stage 5)*
-- `Hierarchy Levels` (Level 1 Total vs Level 12 Bottom): *TBD (Stage 5)*
-- `SBC Classes` (`Smooth` / `Intermittent` / `Erratic` / `Lumpy` / `Cold-start`): *TBD (Stage 5)*
+- **Chưa chứng minh được `E10` tốt hơn `E08`:** hiệu −0,0033, CI 95% [−0,052; +0,046], thắng 3/5 fold, p = 0,51. `E10` thua ở fold 4 (0,592 so với 0,550), fold gần Test nhất.
+- **Wilcoxon trên 5 fold** có p nhỏ nhất là 0,0625 nên không dùng để kết luận ở mức 0,05.
+- **Chi phí của `E10`** tính đầu-cuối (`E08` + `E09` + bước blend), vượt ngưỡng 2.700 s. RAM đỉnh của `E08` vượt ngưỡng 12.288 MB trong `configs/base.yaml`, nhưng đạt mức 24.576 MB cho máy cục bộ.
+- **Điểm OOF hơi lạc quan** vì `E08` dừng sớm trên chính fold kiểm định.
+- OOF của `E08` được lưu trước khi có bước đặt 0 cho SKU chưa mở bán; áp bước này làm trung bình đổi +0,00005.
 
-### 6.3 Tóm Tắt Error Analysis (100 mẫu) & Ablation Study (Stage 5)
-- **Phân bổ 5 nguyên nhân gốc (100 mẫu Validation):** `stockout_zero_inflation` (*TBD%*), `promo_price_spike` (*TBD%*), `holiday_event_shift` (*TBD%*), `cold_start_new_item` (*TBD%*), `outlier_bulk_order` (*TBD%*).
-- **Ablation Study:** Ghi nhận $\Delta \text{WRMSSE}$ khi lần lượt tắt từng khối tại `notebooks/02-error-analysis.ipynb`.
-- **Kiểm định XAI (SHAP) & CheckList (MFT/INV/DIR):** Xác nhận không có đặc trưng rò rỉ `L2` chi phối bất thường; pass 100% kiểm thử hành vi.
+### 6.2 Hiệu năng rã nhóm
+RMSSE cấp 12 có trọng số doanh thu của `E08`:
+
+| Trục | Kết quả |
+| :--- | :--- |
+| Bang | `CA` 1,035 · `TX` 1,006 · `WI` 1,092 |
+| Cửa hàng kém nhất | `WI_2` 1,210 · `CA_2` 1,197 |
+| Ngành hàng | `FOODS` 1,059 · `HOBBIES` 1,048 · `HOUSEHOLD` 1,011 |
+| SBC | Smooth 0,942 · Erratic 0,939 · Lumpy 1,076 · Intermittent 1,085 |
+| Dưới 56 ngày bán | 6,147 (Naive 8,435), dự báo cao 25%, 134 cửa sổ, gần như không có doanh thu |
+| Cấp phân cấp (WRMSSE) | Cấp 1: 0,412 · Cấp 12: 1,043 |
+
+### 6.3 Phân tích lỗi, ablation, SHAP và CheckList
+- **100 mẫu lỗi lớn nhất** (nhãn do luật gợi ý, **chưa có người rà soát**; một mẫu có thể có nhiều nhãn): lễ/SNAP 31, hết hàng 8, đơn mua sỉ 3, cold-start 1, giảm giá 0, không nhãn nào 64. Nhãn lễ/SNAP phần lớn là trùng hợp: dời lịch đi 7–21 ngày vẫn gắn nhãn 18,6–20,9% cửa sổ, so với 22,3% ở lịch thật.
+- **Ablation từ OOF** (âm là có ích): lag/rolling −0,142; lọc số 0 −0,006; giá và SNAP −0,005; hệ số ngành hàng −0,005; blend +0,001; target encoding +0,084 nên đã loại. Bốn thành phần đặc trưng đo khi thêm dần trên LightGBM, không phải bỏ ra khỏi hệ thống cuối.
+- **SHAP:** trung bình trượt 56, 28, 14 ngày chiếm 55% tổng ảnh hưởng; top-20 không có biến lạ hay dấu hiệu rò rỉ.
+- **CheckList:** đảo dòng đạt 100%; tăng lịch sử bán thì dự báo tăng 93%; lịch sử toàn 0 cho dự báo dưới 0,5 đạt 70%; giảm giá 20% mà dự báo không giảm chỉ đạt 53%.
 
 ---
 
 ## 7. Hạn Chế Đạo Đức & Vận Hành (Ethical & Operational Caveats)
 
 - **Thiên lệch trọng số doanh thu:** Vì WRMSSE đánh trọng số theo doanh thu đô-la, mô hình ưu tiên độ chính xác trên nhóm mặt hàng doanh thu cao (ví dụ `FOODS` và bang `CA`) và có thể có RMSSE cao hơn trên các SKU `HOBBIES` bán thưa giá trị thấp — cần theo dõi qua báo cáo rã nhóm ở Mục 3.
+- **Không dùng để mô phỏng khuyến mãi:** mô hình chưa học được phản ứng với giảm giá (CheckList chỉ đạt 53%).
+- **Phản ứng chậm khi nhu cầu đổi đột ngột:** dự báo bám theo mức bán trung bình gần đây, thể hiện ở cả 5 ca waterfall.
 - **Rủi ro vòng lặp phản hồi (*Feedback Loop*):** Nếu triển khai thực tế mà không tách biệt ngày `0` do hết hàng (*stockout*) khỏi ngày `0` do không có nhu cầu, mô hình có nguy cơ khuếch đại tình trạng thiếu hàng.
 - **Hướng mở rộng nếu triển khai thực tế:** Nếu đưa mô hình ra hệ thống bán lẻ thực tế, cần theo dõi trôi phân bố (`PSI`/`KS-test`), đánh giá `Realized WRMSSE` sau mỗi chu kỳ 28 ngày và lọc các đợt đứt hàng (*stockout*) trước khi tái huấn luyện.

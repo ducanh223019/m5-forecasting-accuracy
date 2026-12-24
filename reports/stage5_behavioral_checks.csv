@@ -1,0 +1,5 @@
+check,kind,pass_rate,median_ratio
+"Lịch sử toàn 0 thì dự báo < 0,5",MFT,0.69915,0.5928802013397216
+"Đảo dòng, dự báo giữ nguyên",INV,1.0,1.0
+"Lịch sử bán x1,5 thì dự báo tăng",DIR,0.92845,1.4354902982711792
+Giảm giá 20% thì dự báo không giảm,DIR,0.5277000000000001,1.009646725654602
