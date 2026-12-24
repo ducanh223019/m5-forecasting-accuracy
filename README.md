@@ -65,8 +65,7 @@ m5-forecasting-accuracy/
     ├── config.py             # Đường dẫn, nạp YAML & `seed_everything(42)`
     ├── dataset.py            # Đọc dữ liệu, ép kiểu & sinh `folds.csv` theo thời gian
     ├── features.py           # Tạo đặc trưng nhân quả (lag >= 28, LOO target encoding)
-    ├── train.py              # Baseline GĐ 3 (E00–E01), Sanity Checks & ghi log thí nghiệm
-    ├── stage4.py             # Vòng lặp 1-biến GĐ 4 (E02–E10: FE, CatBoost/XGB, Optuna, OOF Blend)
+    ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm (E00–E10)
     ├── evaluate.py           # Tính WRMSSE 12 cấp, kiểm định thống kê & Error Analysis
     └── demo.py               # Demo sản phẩm trực tiếp cục bộ (Gradio / Notebook)
 ```
@@ -97,10 +96,10 @@ uv run pytest -q
 ```bash
 python -m m5_forecasting                   # Chạy trọn DAG: data -> train -> evaluate
 python -m m5_forecasting --stage data      # Xác thực dữ liệu thô & khóa folds.csv (d_1..d_1913)
-python -m m5_forecasting --stage train --config configs/local.yaml  # Chạy GĐ 3 (E00–E01) trên máy local
-python -m m5_forecasting.stage4 --config configs/stage4.yaml        # Chạy chuỗi vòng lặp 1-biến GĐ 4 (E02–E10)
+python -m m5_forecasting --stage train --config configs/local.yaml        # Chạy GĐ 3 (E00–E01) trên máy local
+python -m m5_forecasting.train --mode stage4 --config configs/stage4.yaml # Chạy chuỗi vòng lặp 1-biến GĐ 4 (E02–E10)
 ```
-> *Lưu ý điểm dừng hiện tại (**Hoàn tất GĐ 4 / Gate 4 PASS — `T05` của TV2**):* Toàn bộ GĐ 3 (`prepare_dataset()`, `run_training()` với `E00–E01` + 3 Sanity Checks) và GĐ 4 (`m5_forecasting/stage4.py` với chuỗi 1-biến `E02..E10`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`) đã hoàn tất nghiệm thu. Entrypoint `run_evaluation()` (`--stage evaluate`) vẫn được khóa an toàn bằng `NotImplementedError` chờ GĐ 5 của TV3; tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
+> *Lưu ý điểm dừng hiện tại (**Hoàn tất GĐ 4 / Gate 4 PASS — `T05` của TV2**):* Toàn bộ GĐ 3 (`prepare_dataset()`, `run_training()` với `E00–E01` + 3 Sanity Checks) và GĐ 4 (`run_stage4_suite()` trong `m5_forecasting/train.py` với chuỗi 1-biến `E02..E10`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`) đã hoàn tất nghiệm thu. Entrypoint `run_evaluation()` (`--stage evaluate`) vẫn được khóa an toàn bằng `NotImplementedError` chờ GĐ 5 của TV3; tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).

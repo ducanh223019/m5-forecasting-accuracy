@@ -37,11 +37,17 @@ from m5_forecasting.features import (
     StructuralZeroTransformer,
     build_feature_pipeline,
 )
-from m5_forecasting.stage4 import (
+from m5_forecasting.train import (
     E03_LAG_ROLLING_NAMES,
+    E01FeatureBuilder,
+    ExperimentRecord,
+    M5HierarchyMatrixEvaluator,
+    SeasonalNaiveBaseline,
     Stage4FeatureSpec,
     Stage4FeatureStore,
+    _extract_fold_splits,
     _normalize_selected_experiments,
+    _resolve_stage3_config,
     _try_load_cached_meta,
     apply_causal_release_zero_mask,
     compute_causal_lag_rolling_2d,
@@ -49,19 +55,11 @@ from m5_forecasting.stage4 import (
     compute_price_calendar_snap_2d,
     compute_train_release_mask,
     evaluate_cold_start_bound,
-    run_e10_oof_blend_and_reconciliation,
-    run_stage4_suite,
-)
-from m5_forecasting.train import (
-    E01FeatureBuilder,
-    ExperimentRecord,
-    M5HierarchyMatrixEvaluator,
-    SeasonalNaiveBaseline,
-    _extract_fold_splits,
-    _resolve_stage3_config,
     evaluate_m5_hierarchy_matrix,
     log_experiment,
     predict_seasonal_naive_matrix,
+    run_e10_oof_blend_and_reconciliation,
+    run_stage4_suite,
     run_training,
 )
 
@@ -1495,7 +1493,7 @@ def test_stage4_end_to_end_e02_to_e10_smoke_and_nested_lofo_blend(tmp_path: Path
 
 def test_stage4_fold_checkpoint_roundtrip_and_cleanup(tmp_path: Path) -> None:
     """Kiểm tra lưu/nạp checkpoint theo fold và tự dọn sau khi hoàn tất."""
-    from m5_forecasting.stage4 import (
+    from m5_forecasting.train import (
         _cleanup_checkpoint_dir,
         _fold_checkpoint_dir,
         _load_fold_checkpoint,
@@ -1830,3 +1828,68 @@ def test_stage4_cli_normalization_portable_cache_and_missing_e10_error(tmp_path:
     prepare_dataset(paths=e10_paths, config=e10_cfg)
     with pytest.raises(FileNotFoundError, match="Cannot run E10 OOF blend"):
         run_stage4_suite(config=e10_cfg, paths=e10_paths, experiments=["E10"])
+
+
+def test_train_cli_mode_routing_and_baseline_flag_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Kiểm tra CLI `m5_forecasting.train.main` điều phối `baseline`/`stage4` và chặn cờ sai."""
+    from m5_forecasting import train as train_mod
+
+    # 1. Không cho phép `--experiments` hoặc `--force` trong chế độ `--mode baseline`.
+    with pytest.raises(SystemExit) as exc_exp:
+        train_mod.main(["--mode", "baseline", "--experiments", "E02"])
+    assert exc_exp.value.code == 2
+
+    with pytest.raises(SystemExit) as exc_force:
+        train_mod.main(["--mode", "baseline", "--force"])
+    assert exc_force.value.code == 2
+
+    # 2. Điều phối `--mode baseline` sang `run_training()` với cấu hình YAML tùy chỉnh.
+    cfg_file = tmp_path / "override.yaml"
+    cfg_file.write_text("project:\n  seed: 99\n", encoding="utf-8")
+    recorded: dict[str, object] = {}
+
+    def _fake_run_training(config: dict | None = None, paths: M5Paths | None = None) -> dict:
+        recorded["baseline_cfg"] = config
+        recorded["baseline_paths"] = paths
+        return {}
+
+    def _fake_run_stage4(
+        config: dict | None = None,
+        paths: M5Paths | None = None,
+        experiments: list[str] | None = None,
+        force: bool = False,
+    ) -> dict:
+        recorded["stage4_cfg"] = config
+        recorded["stage4_experiments"] = experiments
+        recorded["stage4_force"] = force
+        return {
+            "experiments": {
+                "E02": {
+                    "model_name": "lightgbm_tweedie",
+                    "val_wrmsse_mean": 0.84,
+                    "val_wrmsse_std": 0.06,
+                    "train_time_sec": 1.0,
+                    "peak_ram_mb": 100.0,
+                    "decision": "keep",
+                }
+            }
+        }
+
+    monkeypatch.setattr(train_mod, "run_training", _fake_run_training)
+    monkeypatch.setattr(train_mod, "run_stage4_suite", _fake_run_stage4)
+
+    assert train_mod.main(["--mode", "baseline", "--config", str(cfg_file)]) == 0
+    assert recorded["baseline_cfg"] == {"project": {"seed": 99}}
+
+    assert (
+        train_mod.main(
+            ["--mode", "stage4", "--config", str(cfg_file), "--experiments", "E02,E03", "--force"]
+        )
+        == 0
+    )
+    assert recorded["stage4_cfg"] == {"project": {"seed": 99}}
+    assert recorded["stage4_experiments"] == ["E02", "E03"]
+    assert recorded["stage4_force"] is True
