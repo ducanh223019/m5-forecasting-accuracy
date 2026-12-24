@@ -33,9 +33,17 @@ data/processed/*
 !data/processed/.gitkeep
 !data/processed/folds.csv
 models/.checkpoints/
-reports/figures/*
-!reports/figures/.gitkeep
-!reports/figures/*.png
+
+# Allow figures in reports/figures/ and all nested subfolders (ignore non-figure junk)
+reports/figures/**
+!reports/figures/**/
+!reports/figures/**/.gitkeep
+!reports/figures/**/*.png
+!reports/figures/**/*.jpg
+!reports/figures/**/*.jpeg
+!reports/figures/**/*.svg
+!reports/figures/**/*.pdf
+!reports/figures/**/*.webp
 
 # Local environment & OS artifacts
 .env
