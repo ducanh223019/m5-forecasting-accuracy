@@ -43,19 +43,23 @@ from m5_forecasting.evaluate import (
 from m5_forecasting.stage5 import (
     E08_SPEC,
     Stage5Context,
+    _sample_train_days,
     build_error_table,
     build_feature_store,
     build_validation_features,
     compare_models,
     compute_shap_values,
+    decompose_errors,
     disaggregate_scores,
     estimate_cause_ceilings,
     load_oof_artifact,
     load_stage5_context,
     run_behavioral_checks,
     run_error_step,
+    run_feature_ablation,
     score_oof,
     select_error_sample,
+    summarize_retrain_ablation,
     verify_oof_scores,
 )
 from m5_forecasting.train import ExperimentRecord, SeasonalNaiveBaseline, log_experiment
@@ -885,3 +889,69 @@ def test_stage5_error_step_keeps_sheet_already_reviewed_by_a_person(
 
     run_error_step({"E08": 0.5 * oof}, ctx, tmp_path)
     assert sheet_path.read_text(encoding="utf-8") == reviewed_text
+
+
+def test_stage5_error_decomposition_separates_bias_from_noise(
+    stage5_project: tuple[M5Paths, Stage5Context, np.ndarray],
+) -> None:
+    """Dự báo lệch đều một mức lớn thì gần như toàn bộ sai số phải là lệch mức."""
+    _, ctx, oof = stage5_project
+    parts = ["level_bias", "poisson_noise", "other"]
+    normal = decompose_errors(oof, ctx, build_error_table(oof, ctx))
+    assert normal[parts].sum(axis=1).to_numpy() == pytest.approx(np.ones(len(normal)))
+    assert (normal[parts] >= -1e-9).all().all()
+
+    truth = np.stack([ctx.sales_mat[:, sp["val_idx"]] for sp in ctx.fold_splits])
+    shifted = truth + 1000.0
+    biased = decompose_errors(shifted, ctx, build_error_table(shifted, ctx))
+    assert biased.loc[0, "level_bias"] > 0.99
+
+
+def test_stage5_monotone_variant_never_lowers_forecast_when_price_drops(
+    stage5_project: tuple[M5Paths, Stage5Context, np.ndarray],
+) -> None:
+    """Biến thể đơn điệu phải chạy cùng `full` và giữ tổng dự báo không giảm khi giảm giá."""
+    _, ctx, _ = stage5_project
+    result = run_feature_ablation(
+        ctx, {"full": E08_SPEC}, day_stride=1, num_rounds=5, n_threads=2
+    ).set_index(["variant", "fold"])
+    assert sorted(result.index.unique("variant")) == ["full", "monotone_price"]
+    assert (result.loc["monotone_price", "price_cut_total_ratio"] >= 1.0).all()
+    assert np.isfinite(result["wrmsse"]).all()
+
+
+def test_stage5_day_sampling_keeps_every_event_and_total_weight() -> None:
+    """Bỏ sót Giáng sinh từng làm fold 0 sai nặng, nên ngày sự kiện phải luôn có mặt."""
+    is_event = np.zeros(400, dtype=bool)
+    is_event[[30, 101, 330]] = True
+    days, weights = _sample_train_days(np.arange(365), is_event, day_stride=5)
+    assert {30, 101, 330} <= set(days.tolist())
+    assert (np.diff(days) > 0).all()
+    assert days[-1] == 364
+    assert weights.sum() == pytest.approx(365.0)
+    assert (weights[np.isin(days, [30, 101, 330])] == 1.0).all()
+
+
+def test_stage5_ablation_summary_uses_with_minus_without() -> None:
+    """Hiệu âm phải nghĩa là thành phần có ích, kể cả với thành phần được thêm vào `full`."""
+    scores = {
+        "full": [0.70, 0.72],
+        "no_lag_rolling": [0.90, 0.95],
+        "no_price_snap": [0.69, 0.70],
+        "no_zero_filter": [0.70, 0.73],
+        "add_target_encoding": [0.80, 0.83],
+        "monotone_price": [0.71, 0.74],
+    }
+    frame = pd.DataFrame(
+        [
+            {"variant": name, "fold": fold, "wrmsse": value}
+            for name, values in scores.items()
+            for fold, value in enumerate(values)
+        ]
+    )
+    out = summarize_retrain_ablation(frame).set_index("component")
+    assert out.loc["Đặc trưng lag/rolling", "mean_diff"] == pytest.approx(-0.215)
+    assert out.loc["Đặc trưng lag/rolling", "wins_with"] == 2
+    assert out.loc["Đặc trưng giá và SNAP", "mean_diff"] == pytest.approx(0.015)
+    assert out.loc["Target encoding (LOO)", "mean_diff"] == pytest.approx(0.105)
+    assert out.loc["Ràng buộc đơn điệu theo giá", "diff_fold_1"] == pytest.approx(0.02)

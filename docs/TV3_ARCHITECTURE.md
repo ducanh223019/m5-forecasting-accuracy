@@ -59,13 +59,14 @@ Mọi bước từ S1 đến S5 chỉ dùng OOF trên `d_1774..d_1913`. Chỉ S6
 so với số đã ghi khoảng `1e-9`, tính cả từng fold và từng cấp. Kết quả ở
 `reports/stage5_oof_rescore.csv`; lệnh trả mã thoát `1` nếu có thí nghiệm lệch quá `1e-4`.
 
-**S1, S2, S4, S5 đã chạy trên dữ liệu thật.** Lệnh trên tạo lại toàn bộ bảng `reports/stage5_*.csv` và hình
+**S1, S2, S4, S5 đã chạy trên dữ liệu thật.** Trừ ablation, lệnh trên tạo lại các bảng `reports/stage5_*.csv` và hình
 `reports/figures/GD5/` trong khoảng 1 phút; notebook 02 trình bày kết quả. Còn lại:
 
 - **Người rà soát 100 mẫu:** sửa nhãn trong `reports/stage5_error_sample_100.csv`, đặt `reviewed = True`.
   Chạy lại chương trình không ghi đè bảng đã có dòng được rà soát.
-- **Ablation** lấy từ OOF sẵn có (`E01–E05`, `E08`, `E10`), không huấn luyện lại. Vì vậy phần đặc trưng đo trên
-  LightGBM theo thứ tự thêm dần, chưa phải bỏ từng thành phần khỏi hệ thống cuối như plan §5.2.
+- **Ablation** (`--steps ablation`, khoảng 40 phút trên CPU) huấn luyện lại bản thu nhỏ của `E08` rồi bỏ từng nhóm
+  đặc trưng theo plan §5.2. Mẫu ngày Train phải giữ mọi ngày sự kiện: bản thử lấy cách đều 5 ngày bỏ sót cả bốn
+  ngày Giáng sinh và làm WRMSSE fold 0 tăng lên 1,19.
 - **Luật gợi ý đã sửa một lần sau khi xem kết quả:** đơn mua sỉ cần từ 10 cái trở lên, vì bản đầu gắn nhãn cả
   chuỗi chỉ bán 1 cái. Nhãn lễ/SNAP giữ nguyên nhưng phải đọc cùng `stage5_holiday_placebo.csv`.
 

@@ -86,16 +86,27 @@ RMSSE cấp 12 có trọng số doanh thu của `E08`:
 
 ### 6.3 Phân tích lỗi, ablation, SHAP và CheckList
 - **100 mẫu lỗi lớn nhất** (nhãn do luật gợi ý, **chưa có người rà soát**; một mẫu có thể có nhiều nhãn): lễ/SNAP 31, hết hàng 8, đơn mua sỉ 3, cold-start 1, giảm giá 0, không nhãn nào 64. Nhãn lễ/SNAP phần lớn là trùng hợp: dời lịch đi 7–21 ngày vẫn gắn nhãn 18,6–20,9% cửa sổ, so với 22,3% ở lịch thật.
-- **Ablation từ OOF** (âm là có ích): lag/rolling −0,142; lọc số 0 −0,006; giá và SNAP −0,005; hệ số ngành hàng −0,005; blend +0,001; target encoding +0,084 nên đã loại. Bốn thành phần đặc trưng đo khi thêm dần trên LightGBM, không phải bỏ ra khỏi hệ thống cuối.
+- **Thành phần sai số cấp 12:** khoảng 53% ngang mức nhiễu ngẫu nhiên tối thiểu (Poisson), 15% do lệch mức bán, 32% còn lại.
+- **Ablation** (hiệu WRMSSE "có − không có", âm là có ích). Bốn dòng đầu huấn luyện lại bản thu nhỏ của `E08` (1/5 số ngày thường, mọi ngày sự kiện, 250 cây, một seed); bản đủ đặc trưng đạt 0,701.
+
+  | Thành phần | Hiệu | CI 95% | Fold có ích |
+  | :--- | :---: | :---: | :---: |
+  | Lag/rolling | −0,191 | [−0,295; −0,088] | 5/5 |
+  | Giá và SNAP | −0,029 | [−0,127; +0,069] | 3/5 |
+  | Lọc số 0 cấu trúc | −0,012 | [−0,043; +0,019] | 4/5 |
+  | Target encoding (đã loại) | +0,150 | [+0,033; +0,267] | 0/5 |
+  | Hệ số ngành hàng (OOF) | −0,005 | [−0,051; +0,042] | 3/5 |
+  | Blend với LightGBM (OOF) | +0,001 | [−0,004; +0,007] | 4/5 |
+
 - **SHAP:** trung bình trượt 56, 28, 14 ngày chiếm 55% tổng ảnh hưởng; top-20 không có biến lạ hay dấu hiệu rò rỉ.
-- **CheckList:** đảo dòng đạt 100%; tăng lịch sử bán thì dự báo tăng 93%; lịch sử toàn 0 cho dự báo dưới 0,5 đạt 70%; giảm giá 20% mà dự báo không giảm chỉ đạt 53%.
+- **CheckList:** đảo dòng đạt 100%; tăng lịch sử bán thì dự báo tăng 93%; lịch sử toàn 0 cho dự báo dưới 0,5 đạt 70%; giảm giá 20% mà dự báo không giảm chỉ đạt 53%, và tổng dự báo giảm 19% (sai chiều).
 
 ---
 
 ## 7. Hạn Chế Đạo Đức & Vận Hành (Ethical & Operational Caveats)
 
 - **Thiên lệch trọng số doanh thu:** Vì WRMSSE đánh trọng số theo doanh thu đô-la, mô hình ưu tiên độ chính xác trên nhóm mặt hàng doanh thu cao (ví dụ `FOODS` và bang `CA`) và có thể có RMSSE cao hơn trên các SKU `HOBBIES` bán thưa giá trị thấp — cần theo dõi qua báo cáo rã nhóm ở Mục 3.
-- **Không dùng để mô phỏng khuyến mãi:** mô hình chưa học được phản ứng với giảm giá (CheckList chỉ đạt 53%).
+- **Không dùng để mô phỏng khuyến mãi:** giảm giá 20% làm tổng dự báo giảm 19%, tức là sai chiều. Đã thử ràng buộc đơn điệu theo giá trên bản thu nhỏ: đúng chiều nhưng WRMSSE trung bình tăng 0,026 (xấu hơn ở 4/5 fold), nên chưa áp dụng.
 - **Phản ứng chậm khi nhu cầu đổi đột ngột:** dự báo bám theo mức bán trung bình gần đây, thể hiện ở cả 5 ca waterfall.
 - **Rủi ro vòng lặp phản hồi (*Feedback Loop*):** Nếu triển khai thực tế mà không tách biệt ngày `0` do hết hàng (*stockout*) khỏi ngày `0` do không có nhu cầu, mô hình có nguy cơ khuếch đại tình trạng thiếu hàng.
 - **Hướng mở rộng nếu triển khai thực tế:** Nếu đưa mô hình ra hệ thống bán lẻ thực tế, cần theo dõi trôi phân bố (`PSI`/`KS-test`), đánh giá `Realized WRMSSE` sau mỗi chu kỳ 28 ngày và lọc các đợt đứt hàng (*stockout*) trước khi tái huấn luyện.

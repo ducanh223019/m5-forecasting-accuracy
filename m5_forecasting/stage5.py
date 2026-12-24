@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,7 @@ from m5_forecasting.stage4 import (
     Stage4FeatureStore,
     _precompute_fold_wrmsse_context,
     apply_causal_release_zero_mask,
+    compute_train_release_mask,
 )
 from m5_forecasting.train import (
     M5HierarchyMatrixEvaluator,
@@ -309,6 +311,24 @@ E08_SPEC = Stage4FeatureSpec(
     filter_structural_zeros=True, use_lag_rolling=True, use_price_snap_interactions=True
 )
 
+# Các biến thể ablation: mỗi biến thể khác `full` đúng một nhóm đặc trưng.
+ABLATION_SPECS: dict[str, Stage4FeatureSpec] = {
+    "full": E08_SPEC,
+    "no_lag_rolling": replace(E08_SPEC, use_lag_rolling=False),
+    "no_price_snap": replace(E08_SPEC, use_price_snap_interactions=False),
+    "no_zero_filter": replace(E08_SPEC, filter_structural_zeros=False),
+    "add_target_encoding": replace(E08_SPEC, use_loo_te=True),
+}
+# Cùng đặc trưng với `full`, thêm ràng buộc "giá giảm thì dự báo không giảm".
+MONOTONE_VARIANT = "monotone_price"
+PRICE_FEATURES: tuple[str, ...] = (
+    "sell_price",
+    "price_rel_to_hist",
+    "price_momentum_7d",
+    "price_rel_to_max",
+    "price_rel_to_dept",
+)
+
 
 class _ValOnlyFeatureStore(Stage4FeatureStore):
     """Kho đặc trưng dùng từ điển sự kiện của toàn bộ Train nhưng chỉ dựng ít ngày Train.
@@ -364,6 +384,157 @@ def predict_e08_fold(
     return apply_causal_release_zero_mask(
         pred, ctx.price_mat[:, ctx.fold_splits[fold_pos]["val_idx"]]
     )
+
+
+def _sample_train_days(
+    train_idx: np.ndarray, is_event: np.ndarray, day_stride: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Chọn ngày Train để học nhanh hơn, trả về chỉ số ngày và trọng số của từng ngày.
+
+    Giữ mọi ngày có sự kiện với trọng số 1. Nếu chỉ nhảy cách đều thì có thể sót hết các ngày Giáng
+    sinh, và mô hình không biết hôm đó cửa hàng đóng cửa. Ngày thường lấy mỗi `day_stride` ngày một
+    ngày, đếm lùi từ cuối, với trọng số bằng nghịch đảo tỷ lệ lấy mẫu.
+    """
+    ordinary = train_idx[~is_event[train_idx]]
+    picked = ordinary[::-1][::day_stride][::-1]
+    days = np.concatenate([train_idx[is_event[train_idx]], picked])
+    weights = np.concatenate(
+        [np.ones(len(days) - len(picked)), np.full(len(picked), len(ordinary) / len(picked))]
+    )
+    order = np.argsort(days, kind="mergesort")
+    return days[order], weights[order]
+
+
+def run_feature_ablation(
+    ctx: Stage5Context,
+    specs: dict[str, Stage4FeatureSpec] | None = None,
+    day_stride: int = 5,
+    num_rounds: int = 250,
+    n_threads: int = 16,
+) -> pd.DataFrame:
+    """Huấn luyện lại XGBoost khi bật/tắt từng nhóm đặc trưng, mỗi lần đổi đúng một thứ.
+
+    Đây là bản thu nhỏ của `E08` để chạy được trên CPU: giữ toàn bộ khoảng lịch sử nhưng lấy mẫu
+    ngày bằng `_sample_train_days()`, và học nhanh gấp đôi với một nửa số cây. Số cây cố định, không
+    dừng sớm, nên tập Validation không tham gia chọn mô hình. Chỉ đọc chênh lệch giữa các biến thể,
+    không so điểm tuyệt đối với `E08`.
+
+    Tham số:
+        ctx: Ngữ cảnh từ `load_stage5_context()`.
+        specs: Các biến thể đặc trưng; mặc định `ABLATION_SPECS`. Có `full` thì chạy thêm
+            `MONOTONE_VARIANT` trên cùng ma trận.
+        day_stride: Lấy mỗi bao nhiêu ngày thường một ngày.
+        num_rounds: Số cây cố định.
+        n_threads: Số luồng CPU.
+
+    Trả về:
+        Bảng `variant`, `fold`, `wrmsse`, `price_cut_total_ratio` (tổng dự báo khi giảm giá 20% chia
+        tổng dự báo gốc; `NaN` nếu không đo), `n_features`, `train_rows`, `seconds`.
+    """
+    store = build_feature_store(ctx)
+    params = {
+        "objective": "reg:tweedie",
+        "tweedie_variance_power": 1.1,
+        "tree_method": "hist",
+        "learning_rate": 0.1,
+        "max_depth": 8,
+        "min_child_weight": 50.0,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "reg_alpha": 0.1,
+        "reg_lambda": 1.0,
+        "max_bin": 256,
+        "seed": DEFAULT_SEED,
+        "nthread": n_threads,
+    }
+    calendar = ctx.calendar_df.set_index("d").loc[ctx.day_cols]
+    is_event = calendar["event_name_1"].notna().to_numpy()
+    rows: list[dict[str, Any]] = []
+    for f_pos, split in enumerate(ctx.fold_splits):
+        train_idx, day_weights = _sample_train_days(split["train_idx"], is_event, day_stride)
+        on_sale = np.isfinite(ctx.price_mat[:, split["val_idx"]]).T.ravel()
+        for name, spec in (specs if specs is not None else ABLATION_SPECS).items():
+            mats = store.build_fold_matrices(train_idx, split["val_idx"], spec)
+            # Dòng Train xếp theo ngày trước nên trọng số ngày được lặp theo số chuỗi mỗi ngày.
+            rows_per_day = np.full(len(train_idx), ctx.oof_shape[1])
+            if spec.filter_structural_zeros:
+                released, _ = compute_train_release_mask(
+                    store.price_mat, store.day_wm_yr_wk, train_idx
+                )
+                rows_per_day = released.sum(axis=0)
+            dtrain = xgb.QuantileDMatrix(
+                mats.pop("X_tr"),
+                label=mats["y_tr"],
+                weight=np.repeat(day_weights, rows_per_day),
+                nthread=n_threads,
+            )
+            features = pd.DataFrame(mats["X_va"], columns=mats["feature_names"], copy=False)
+            constraint = tuple(-1 if col in PRICE_FEATURES else 0 for col in features)
+            runs = {name: params}
+            if name == "full":
+                runs[MONOTONE_VARIANT] = params | {"monotone_constraints": constraint}
+            for variant, run_params in runs.items():
+                started = time.perf_counter()
+                booster = xgb.train(run_params, dtrain, num_boost_round=num_rounds)
+                pred = predict_e08_fold(booster, features, ctx, f_pos)
+                fold = ctx.fold_contexts[f_pos]
+                mse = np.mean((fold["agg_true"] - ctx.evaluator.agg_matrix @ pred) ** 2, axis=1)
+                price_ratio = np.nan
+                if name == "full":
+                    checks = run_behavioral_checks(booster, features[on_sale].iloc[::20])
+                    price_ratio = checks.set_index("check").loc[PRICE_CHECK, "total_ratio"]
+                rows.append(
+                    {
+                        "variant": variant,
+                        "fold": int(split["fold"]),
+                        "wrmsse": float(
+                            np.sum(np.sqrt(mse / fold["safe_denom"]) * fold["weights"])
+                        ),
+                        "price_cut_total_ratio": float(price_ratio),
+                        "n_features": features.shape[1],
+                        "train_rows": mats["n_train_rows"],
+                        "seconds": round(time.perf_counter() - started, 1),
+                    }
+                )
+                print(rows[-1], flush=True)
+            del mats, dtrain, booster, features
+    return pd.DataFrame(rows)
+
+
+# (thành phần, biến thể có, biến thể không có).
+RETRAIN_COMPONENTS: tuple[tuple[str, str, str], ...] = (
+    ("Đặc trưng lag/rolling", "full", "no_lag_rolling"),
+    ("Đặc trưng giá và SNAP", "full", "no_price_snap"),
+    ("Lọc số 0 cấu trúc", "full", "no_zero_filter"),
+    ("Target encoding (LOO)", "add_target_encoding", "full"),
+    ("Ràng buộc đơn điệu theo giá", MONOTONE_VARIANT, "full"),
+)
+
+
+def summarize_retrain_ablation(results: pd.DataFrame) -> pd.DataFrame:
+    """Tính hiệu WRMSSE "có − không có" từng fold và t-CI 95% từ bảng `run_feature_ablation()`."""
+    wide = results.pivot(index="fold", columns="variant", values="wrmsse")
+    rows = []
+    for component, with_variant, without_variant in RETRAIN_COMPONENTS:
+        with_scores = wide[with_variant].to_numpy()
+        without_scores = wide[without_variant].to_numpy()
+        test = compare_paired_folds(with_scores, without_scores)
+        rows.append(
+            {
+                "component": component,
+                "with_wrmsse": float(with_scores.mean()),
+                "without_wrmsse": float(without_scores.mean()),
+                "wins_with": test["wins_a"],
+                "mean_diff": test["mean_diff"],
+                "ci_low": test["ci_low"],
+                "ci_high": test["ci_high"],
+                **{
+                    f"diff_fold_{fold}": float(diff)
+                    for fold, diff in zip(wide.index, with_scores - without_scores, strict=True)
+                },
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def _wrmsse_level_12_rows(ctx: Stage5Context) -> tuple[np.ndarray, np.ndarray]:
@@ -480,6 +651,51 @@ def estimate_cause_ceilings(
                 "mean_level12_weight": float(error_table.loc[flag, "weight"].sum() / n_folds),
                 "wrmsse_if_perfect": score,
                 "ceiling_gain": base - score,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def decompose_errors(
+    oof: np.ndarray, ctx: Stage5Context, error_table: pd.DataFrame
+) -> pd.DataFrame:
+    """Tách sai số bình phương cấp 12 thành lệch mức, nhiễu ngẫu nhiên tối thiểu và phần còn lại.
+
+    Nhiễu tối thiểu lấy theo Poisson: dù biết đúng mức bán trung bình, sai số bình phương mỗi ngày
+    vẫn bằng chính mức đó. Nhu cầu thật thường biến động hơn Poisson nên đây là mức thận trọng.
+    Mức bán lấy từ dự báo. Ba phần được chia tỷ lệ trong từng cửa sổ rồi lấy trung bình theo
+    `contribution`.
+
+    Trả về:
+        Bảng `group`, `share_error`, `level_bias`, `poisson_noise`, `other` (cộng bằng 1).
+    """
+    parts = []
+    for f_pos, split in enumerate(ctx.fold_splits):
+        pred = oof[f_pos].astype(np.float64)
+        error = ctx.sales_mat[:, split["val_idx"]] - pred
+        mse = np.maximum(np.mean(error**2, axis=1), 1e-12)
+        bias = np.mean(error, axis=1) ** 2 / mse
+        noise = np.minimum(np.maximum(pred.mean(axis=1), 0.0) / mse, 1.0 - bias)
+        parts.append(np.column_stack([bias, noise, 1.0 - bias - noise]))
+    shares = np.vstack(parts)
+    impact = error_table["contribution"].to_numpy()
+    labelled = error_table[list(ERROR_TAXONOMY)].any(axis=1).to_numpy()
+    rows = []
+    for name, mask in (
+        ("Tất cả", np.ones(len(impact), dtype=bool)),
+        ("Có nhãn nguyên nhân", labelled),
+        ("Không nhãn", ~labelled),
+    ):
+        if not mask.any() or impact[mask].sum() <= 0.0:
+            continue
+        mean = np.average(shares[mask], axis=0, weights=impact[mask])
+        rows.append(
+            {
+                "group": name,
+                "share_error": float(impact[mask].sum() / impact.sum()),
+                "level_bias": float(mean[0]),
+                "poisson_noise": float(mean[1]),
+                "other": float(mean[2]),
             }
         )
     return pd.DataFrame(rows)
@@ -664,6 +880,9 @@ def compute_shap_values(
     return contribs[:, :-1], contribs[:, -1]
 
 
+PRICE_CHECK = "Giảm giá 20% thì dự báo không giảm"
+
+
 def run_behavioral_checks(booster: xgb.Booster, features: pd.DataFrame) -> pd.DataFrame:
     """Chạy CheckList (MFT, INV, DIR) trên mô hình thật bằng cách sửa đặc trưng đầu vào.
 
@@ -672,7 +891,8 @@ def run_behavioral_checks(booster: xgb.Booster, features: pd.DataFrame) -> pd.Da
         features: Các dòng đặc trưng Validation của SKU đã mở bán.
 
     Trả về:
-        Bảng `check`, `kind`, `pass_rate` (tỷ lệ dòng đạt) và `median_ratio` (dự báo mới / gốc).
+        Bảng `check`, `kind`, `pass_rate` (tỷ lệ dòng đạt), `median_ratio` (trung vị mới / gốc)
+        và `total_ratio` (tổng dự báo mới / tổng dự báo gốc).
     """
     def predict(frame: pd.DataFrame) -> np.ndarray:
         return booster.predict(xgb.DMatrix(frame.to_numpy()))
@@ -695,15 +915,15 @@ def run_behavioral_checks(booster: xgb.Booster, features: pd.DataFrame) -> pd.Da
 
     cheaper = features.copy()
     cheaper["sell_price"] *= 0.8
-    for col in ("price_rel_to_hist", "price_momentum_7d", "price_rel_to_max", "price_rel_to_dept"):
+    for col in PRICE_FEATURES[1:]:
         cheaper[col] = (1.0 + cheaper[col]) * 0.8 - 1.0
     cheaper_pred = predict(cheaper)
 
     checks = [
-        ("Lịch sử toàn 0 thì dự báo < 0,5", "MFT", no_sales_pred < 0.5, no_sales_pred / base),
-        ("Đảo dòng, dự báo giữ nguyên", "INV", shuffled == base[order], shuffled / base[order]),
-        ("Lịch sử bán x1,5 thì dự báo tăng", "DIR", more_pred > base, more_pred / base),
-        ("Giảm giá 20% thì dự báo không giảm", "DIR", cheaper_pred >= base, cheaper_pred / base),
+        ("Lịch sử toàn 0 thì dự báo < 0,5", "MFT", no_sales_pred < 0.5, no_sales_pred, base),
+        ("Đảo dòng, dự báo giữ nguyên", "INV", shuffled == base[order], shuffled, base[order]),
+        ("Lịch sử bán x1,5 thì dự báo tăng", "DIR", more_pred > base, more_pred, base),
+        (PRICE_CHECK, "DIR", cheaper_pred >= base, cheaper_pred, base),
     ]
     return pd.DataFrame(
         [
@@ -711,9 +931,10 @@ def run_behavioral_checks(booster: xgb.Booster, features: pd.DataFrame) -> pd.Da
                 "check": name,
                 "kind": kind,
                 "pass_rate": float(np.mean(ok)),
-                "median_ratio": float(np.median(ratio)),
+                "median_ratio": float(np.median(new / old)),
+                "total_ratio": float(new.sum(dtype=np.float64) / old.sum(dtype=np.float64)),
             }
-            for name, kind, ok, ratio in checks
+            for name, kind, ok, new, old in checks
         ]
     )
 
@@ -750,6 +971,9 @@ def run_error_step(oofs: dict[str, np.ndarray], ctx: Stage5Context, reports_dir:
         select_error_sample(table).to_csv(sheet_path, index=False)
     estimate_cause_ceilings(oofs["E08"], ctx, table).to_csv(
         reports_dir / "stage5_cause_ceilings.csv", index=False
+    )
+    decompose_errors(oofs["E08"], ctx, table).to_csv(
+        reports_dir / "stage5_error_decomposition.csv", index=False
     )
     measure_holiday_placebo(oofs["E08"], ctx).to_csv(
         reports_dir / "stage5_holiday_placebo.csv", index=False
@@ -869,7 +1093,7 @@ def run_shap_step(
     importance["share"] = importance["mean_abs_shap"] / importance["mean_abs_shap"].sum()
     importance.to_csv(paths.reports_dir / "stage5_shap_importance.csv", index=False)
     pd.concat(checks).groupby(["check", "kind"], sort=False)[
-        ["pass_rate", "median_ratio"]
+        ["pass_rate", "median_ratio", "total_ratio"]
     ].mean().reset_index().to_csv(paths.reports_dir / "stage5_behavioral_checks.csv", index=False)
     pd.DataFrame(cases).to_csv(paths.reports_dir / "stage5_shap_cases.csv", index=False)
 
@@ -972,21 +1196,25 @@ def plot_stage5_figures(reports_dir: Path, figures_dir: Path) -> None:
     ax.legend(frameon=False, fontsize=9, loc="lower left")
     _save_figure(figures_dir / "stage5_level_scores.png")
 
-    # 3. Ablation: hiệu WRMSSE từng fold và trung bình.
-    fig, ax = plt.subplots(figsize=(8, 4))
-    rows = np.arange(len(ablation))
+    # 3. Ablation: đặc trưng lấy từ bản huấn luyện lại, bước ghép mô hình lấy từ OOF.
+    parts = summarize_retrain_ablation(pd.read_csv(reports_dir / "stage5_ablation_retrain.csv"))
+    parts = parts.set_index("component")
+    blend_steps = ablation.loc[["Blend với LightGBM", "Hệ số nhân theo ngành hàng"]]
+    both = pd.concat([parts, blend_steps])[[*diff_cols, "mean_diff"]]
+    both = both.sort_values("mean_diff", kind="mergesort")
+    fig, ax = plt.subplots(figsize=(8, 4.6))
+    rows = np.arange(len(both))
     for col in diff_cols:
-        ax.scatter(ablation[col], rows, s=28, color="#9dc8f7", zorder=2)
-    ax.scatter(ablation["mean_diff"], rows, s=80, color="#257de0", edgecolor="white", zorder=3)
-    for row, mean in zip(rows, ablation["mean_diff"], strict=True):
-        ax.annotate(f"{mean:+.4f}", (mean, row), xytext=(0, 9), textcoords="offset points",
+        ax.scatter(both[col], rows, s=28, color="#9dc8f7", zorder=2)
+    ax.scatter(both["mean_diff"], rows, s=80, color="#257de0", edgecolor="white", zorder=3)
+    for row, mean in zip(rows, both["mean_diff"], strict=True):
+        ax.annotate(f"{mean:+.3f}", (mean, row), xytext=(0, 9), textcoords="offset points",
                     ha="center", fontsize=9, color=INK)
     ax.axvline(0, color="#c2c2c2", linewidth=1)
-    ax.set_yticks(rows, [f"{c} ({b})" for c, b in zip(ablation.index, ablation["base_model"],
-                                                      strict=True)])
-    ax.set_ylim(len(ablation) - 0.5, -0.7)
-    _style_axis(ax, "Đặc trưng lag/rolling đóng góp lớn nhất (nhạt: từng fold, đậm: trung bình)",
-                "Thay đổi WRMSSE khi thêm thành phần (âm là có ích)")
+    ax.set_yticks(rows, both.index)
+    ax.set_ylim(len(both) - 0.5, -0.7)
+    _style_axis(ax, "Đóng góp của từng thành phần (nhạt: từng fold, đậm: trung bình)",
+                "Thay đổi WRMSSE khi có thành phần (âm là có ích)")
     _save_figure(figures_dir / "stage5_ablation.png")
 
     # 4. Cận trên cải thiện theo nguyên nhân.
@@ -1007,7 +1235,9 @@ def plot_stage5_figures(reports_dir: Path, figures_dir: Path) -> None:
     _save_figure(figures_dir / "stage5_cause_ceilings.png")
 
 
-STEPS: tuple[str, ...] = ("verify", "errors", "compare", "shap", "figures")
+STEPS: tuple[str, ...] = ("verify", "errors", "compare", "shap", "ablation", "figures")
+# `ablation` huấn luyện lại 30 mô hình trên CPU nên chỉ chạy khi được gọi tên.
+DEFAULT_STEPS: tuple[str, ...] = ("verify", "errors", "compare", "shap", "figures")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1018,8 +1248,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--steps",
-        default=",".join(STEPS),
-        help=f"Comma-separated steps from {', '.join(STEPS)} (default: all).",
+        default=",".join(DEFAULT_STEPS),
+        help=f"Comma-separated steps from {', '.join(STEPS)} "
+        "(default: all except ablation, which retrains 30 models on CPU).",
     )
     steps = [step.strip() for step in parser.parse_args(argv).steps.split(",")]
     unknown = sorted(set(steps) - set(STEPS))
@@ -1050,6 +1281,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_comparison_step(oofs, ctx, paths.reports_dir)
     if "shap" in steps:
         run_shap_step(oofs["E08"], ctx, paths, figures_dir)
+    if "ablation" in steps:
+        retrain = run_feature_ablation(ctx)
+        retrain.to_csv(paths.reports_dir / "stage5_ablation_retrain.csv", index=False)
+        summarize_retrain_ablation(retrain).to_csv(
+            paths.reports_dir / "stage5_ablation_summary.csv", index=False
+        )
     if "figures" in steps:
         plot_stage5_figures(paths.reports_dir, figures_dir)
     print(f"Finished steps: {', '.join(steps)}")
