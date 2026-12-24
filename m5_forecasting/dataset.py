@@ -1753,9 +1753,18 @@ def generate_stage2_eda_figures(
     axes[0].set_xticklabels(cats)
     axes[0].set_ylabel("Tỷ lệ (%)")
     axes[0].set_xlabel("Ngành hàng (cat_id)")
-    axes[0].set_title("Phân rã tỷ lệ số 0 theo ngành hàng")
+    axes[0].set_title(
+        "Phân rã tỷ lệ số 0 theo ngành hàng\n(Xanh lá: tỷ lệ có điều kiện trên ngày đã mở bán)",
+        fontsize=10.5,
+    )
     axes[0].set_ylim(0, 100)
-    axes[0].legend(loc="upper right", fontsize=8)
+    axes[0].legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        ncol=1,
+        fontsize=8.5,
+        frameon=False,
+    )
 
     by_cat_sbc = sbc["by_category_active"]
     row_sums = by_cat_sbc.sum(axis=1).replace(0, 1)
@@ -1780,48 +1789,79 @@ def generate_stage2_eda_figures(
         bottom += vals
     axes[1].set_ylabel("Tỷ trọng chuỗi (%)")
     axes[1].set_xlabel("Ngành hàng (cat_id)")
-    axes[1].set_title("Phân loại Syntetos–Boylan (trên giai đoạn mở bán)")
-    axes[1].set_ylim(0, 105)
-    axes[1].legend(loc="upper right", fontsize=8, ncol=2)
+    axes[1].set_title("Phân loại Syntetos–Boylan\n(trên giai đoạn đã mở bán)", fontsize=10.5)
+    axes[1].set_ylim(0, 102)
+    axes[1].legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        ncol=4,
+        fontsize=8.5,
+        frameon=False,
+    )
 
-    fig.suptitle("Độ Thưa Dữ Liệu (Zero-Inflation) & Phân Loại Nhu Cầu SBC (d_1..d_1913)")
-    fig.tight_layout()
+    fig.suptitle("Độ Thưa Dữ Liệu (Zero-Inflation) & Phân Loại Nhu Cầu SBC (d_1..d_1913)", y=0.98)
+    fig.tight_layout(rect=(0.0, 0.02, 1.0, 0.94))
     p1 = out_dir / "eda_zero_inflation_sbc.png"
     fig.savefig(p1, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     generated_paths.append(p1)
 
     # 2. Cấu trúc phân cấp, mùa vụ theo lịch & hiệu ứng SNAP/sự kiện
-    fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+    fig, axes = plt.subplots(2, 2, figsize=(13.5, 9.4))
     wday_df = hc["wday_profile"].sort_values("wday", kind="mergesort")
     wday_labels = (
         wday_df["weekday"].astype(str).tolist()
         if "weekday" in wday_df.columns
         else [f"T{int(w)}" for w in wday_df["wday"]]
     )
+    wday_vals = wday_df["total_sales_mean"].to_numpy(dtype=float)
     axes[0, 0].plot(
         wday_labels,
-        wday_df["total_sales_mean"],
+        wday_vals,
         marker="o",
         linewidth=2,
         color="#4C72B0",
     )
+    w_span = max(float(np.ptp(wday_vals)) if len(wday_vals) else 0.0, 1.0)
+    axes[0, 0].set_ylim(
+        float(np.min(wday_vals)) - 0.14 * w_span,
+        float(np.max(wday_vals)) + 0.14 * w_span,
+    )
     axes[0, 0].set_title("Doanh số trung bình theo ngày trong tuần (wday)")
     axes[0, 0].set_ylabel("Tổng đơn vị bán / ngày")
-    axes[0, 0].tick_params(axis="x", rotation=25)
+    axes[0, 0].tick_params(axis="x", rotation=22)
 
     month_df = hc["month_profile"].sort_values("month", kind="mergesort")
+    m_nums = month_df["month"].astype(int).to_numpy()
+    m_vals = month_df["total_sales_mean"].to_numpy(dtype=float)
     axes[0, 1].plot(
-        month_df["month"].astype(int),
-        month_df["total_sales_mean"],
+        m_nums,
+        m_vals,
         marker="s",
         linewidth=2,
         color="#55A868",
     )
-    axes[0, 1].set_xticks(month_df["month"].astype(int))
-    axes[0, 1].set_title("Doanh số trung bình theo tháng trong năm")
+    m_min, m_max = float(np.min(m_vals)), float(np.max(m_vals))
+    m_span = max(m_max - m_min, 1.0)
+    axes[0, 1].set_ylim(m_min - 0.22 * m_span, m_max + 0.18 * m_span)
+    axes[0, 1].set_xticks(m_nums)
+    axes[0, 1].set_title(
+        "Doanh số TB/ngày theo tháng (T1–T4 gồm 2016; từ T5 chỉ 2011–2015)",
+        fontsize=10.5,
+    )
     axes[0, 1].set_xlabel("Tháng")
     axes[0, 1].set_ylabel("Tổng đơn vị bán / ngày")
+    if 5 in m_nums:
+        m5_val = float(m_vals[np.where(m_nums == 5)[0][0]])
+        axes[0, 1].annotate(
+            "T5 thiếu 2016\n(cắt 24/04/2016)",
+            xy=(5, m5_val),
+            xytext=(5.45, m5_val + 0.10 * m_span),
+            fontsize=8,
+            color="#B22222",
+            arrowprops={"arrowstyle": "->", "color": "#B22222", "lw": 1.0},
+            bbox={"boxstyle": "round,pad=0.25", "fc": "#FFF5F5", "ec": "#C44E52", "lw": 0.8},
+        )
 
     snap_df = hc["snap_lift_df"]
     if not snap_df.empty:
@@ -1832,37 +1872,60 @@ def generate_stage2_eda_figures(
         axes[1, 0].bar(
             sx + 0.18, snap_df["snap_on_mean"], width=0.36, label="Có SNAP", color="#DD8452"
         )
+        max_snap = float(
+            max(snap_df["snap_off_mean"].max(), snap_df["snap_on_mean"].max(), 1.0)
+        )
+        axes[1, 0].set_ylim(0, max_snap * 1.18)
         for i, row in snap_df.reset_index(drop=True).iterrows():
             axes[1, 0].text(
                 i + 0.18,
-                row["snap_on_mean"] * 1.01,
+                row["snap_on_mean"] + max_snap * 0.02,
                 f"+{row['lift_pct']:.1f}%",
                 ha="center",
                 va="bottom",
-                fontsize=8,
+                fontsize=8.5,
+                fontweight="bold",
             )
         axes[1, 0].set_xticks(sx)
         axes[1, 0].set_xticklabels(snap_df["state_id"].astype(str))
-        axes[1, 0].legend(loc="upper right", fontsize=8)
+        axes[1, 0].legend(loc="upper right", fontsize=8.5, frameon=True)
     axes[1, 0].set_title("Hiệu ứng ngày phát trợ cấp SNAP theo bang")
     axes[1, 0].set_ylabel("Doanh số trung bình / ngày")
 
     ev_df = hc["event_lift_df"].sort_values("lift_pct", ascending=True, kind="mergesort")
-    colors_ev = ["#C44E52" if v < 0 else "#4C72B0" for v in ev_df["lift_pct"]]
-    axes[1, 1].barh(ev_df["event_type"].astype(str), ev_df["lift_pct"], color=colors_ev)
+    ev_vals = ev_df["lift_pct"].to_numpy(dtype=float)
+    colors_ev = ["#C44E52" if v < 0 else "#4C72B0" for v in ev_vals]
+    axes[1, 1].barh(ev_df["event_type"].astype(str), ev_vals, color=colors_ev)
     axes[1, 1].axvline(0.0, color="black", linestyle="--", linewidth=1)
+    ev_min, ev_max = float(min(ev_vals.min(), 0.0)), float(max(ev_vals.max(), 0.0))
+    ev_span = max(ev_max - ev_min, 1.0)
+    axes[1, 1].set_xlim(ev_min - 0.18 * ev_span, ev_max + 0.18 * ev_span)
+    for idx_ev, val in enumerate(ev_vals):
+        if val == 0.0:
+            axes[1, 1].text(0.015 * ev_span, idx_ev, "0.0%", va="center", ha="left", fontsize=8)
+        elif val > 0:
+            axes[1, 1].text(
+                val + 0.015 * ev_span, idx_ev, f"+{val:.1f}%", va="center", ha="left", fontsize=8
+            )
+        else:
+            axes[1, 1].text(
+                val - 0.015 * ev_span, idx_ev, f"{val:.1f}%", va="center", ha="right", fontsize=8
+            )
     axes[1, 1].set_title("Mức thay đổi doanh số theo nhóm sự kiện (%)")
     axes[1, 1].set_xlabel("Chênh lệch so với ngày thường (%)")
 
-    fig.suptitle("Đặc Trưng Thời Gian, Trợ Cấp SNAP & Sự Kiện (42.840 Chuỗi Phân Cấp)")
-    fig.tight_layout()
+    fig.suptitle(
+        "Đặc Trưng Thời Gian, Trợ Cấp SNAP & Sự Kiện (Tổng 30.490 Chuỗi Đáy, d_1..d_1913)",
+        y=0.985,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
     p2 = out_dir / "eda_hierarchy_calendar_snap.png"
     fig.savefig(p2, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     generated_paths.append(p2)
 
     # 3. Số 0 cấu trúc theo bang & tóm tắt giá bán theo ngành hàng
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.4))
     per_state = sz["per_state"].sort_values("state_id", kind="mergesort")
     states = per_state["state_id"].astype(str).tolist()
     tot_s = per_state["total_cells"].replace(0, 1)
@@ -1881,11 +1944,17 @@ def generate_stage2_eda_figures(
         label="Ngày có bán (> 0)",
         color="#55A868",
     )
-    axes[0].set_ylim(0, 105)
+    axes[0].set_ylim(0, 102)
     axes[0].set_ylabel("Tỷ trọng quan sát (%)")
     axes[0].set_xlabel("Bang (state_id)")
     axes[0].set_title("Tách số 0 cấu trúc vs số 0 nhu cầu theo bang")
-    axes[0].legend(loc="upper right", fontsize=8)
+    axes[0].legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        ncol=2,
+        fontsize=8.5,
+        frameon=False,
+    )
 
     price_df = hc["price_summary_df"].sort_values("cat_id", kind="mergesort")
     px = np.arange(len(price_df))
@@ -1904,6 +1973,8 @@ def generate_stage2_eda_figures(
         label="Giá trung vị ($)",
         color="#8172B3",
     )
+    max_price = float(max(price_df["mean_price"].max(), price_df["median_price"].max(), 1.0))
+    ax_p.set_ylim(0, max_price * 1.18)
     ax_p.set_xticks(px)
     ax_p.set_xticklabels(price_df["cat_id"].astype(str))
     ax_p.set_ylabel("Giá bán lẻ ($ USD)")
@@ -1911,30 +1982,54 @@ def generate_stage2_eda_figures(
     ax_p.set_title("Giá bán lẻ & tần suất đổi giá hàng tuần theo ngành hàng")
 
     ax_p2 = ax_p.twinx()
+    wow_pct = (price_df["wow_change_rate"] * 100.0).to_numpy(dtype=float)
+    max_rate = float(max(wow_pct.max() if len(wow_pct) else 0.0, 0.5))
     ax_p2.plot(
         px,
-        price_df["wow_change_rate"] * 100.0,
+        wow_pct,
         color="#C44E52",
         marker="D",
-        linewidth=2,
+        markersize=8,
+        linestyle="none",
         label="Tỷ lệ đổi giá tuần (%)",
+        zorder=5,
     )
+    for i_p, rate_val in enumerate(wow_pct):
+        ax_p2.text(
+            i_p,
+            rate_val + max_rate * 0.055,
+            f"{rate_val:.2f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+            color="#B22222",
+        )
+    ax_p2.set_ylim(0, max_rate * 1.25)
     ax_p2.set_ylabel("Tỷ lệ đổi giá giữa 2 tuần (%)")
     ax_p2.grid(False)
 
     h1, l1 = ax_p.get_legend_handles_labels()
     h2, l2 = ax_p2.get_legend_handles_labels()
-    ax_p.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8)
+    ax_p.legend(
+        h1 + h2,
+        l1 + l2,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        ncol=3,
+        fontsize=8.5,
+        frameon=False,
+    )
 
-    fig.suptitle("Phân Tích Số 0 Cấu Trúc (Structural Zeros) & Biến Động Giá Bán")
-    fig.tight_layout()
+    fig.suptitle("Phân Tích Số 0 Cấu Trúc (Structural Zeros) & Biến Động Giá Bán", y=0.98)
+    fig.tight_layout(rect=(0.0, 0.03, 1.0, 0.94))
     p3 = out_dir / "eda_structural_zeros_and_prices.png"
     fig.savefig(p3, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     generated_paths.append(p3)
 
     # 4. ROC-AUC của Adversarial Validation & top đặc trưng dịch chuyển phân phối
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.2))
     folds_x = np.arange(1, len(adv["fold_aucs"]) + 1)
     axes[0].plot(
         folds_x,
@@ -1942,7 +2037,7 @@ def generate_stage2_eda_figures(
         marker="o",
         linewidth=2,
         color="#C44E52",
-        label=f"Có `month` (OOF AUC = {adv['roc_auc']:.4f})",
+        label=f"Có month (OOF AUC = {adv['roc_auc']:.4f})",
     )
     axes[0].plot(
         folds_x,
@@ -1950,27 +2045,45 @@ def generate_stage2_eda_figures(
         marker="s",
         linewidth=2,
         color="#4C72B0",
-        label=f"Bỏ `month` (OOF AUC = {adv['roc_auc_no_month']:.4f})",
+        label=f"Bỏ month (OOF AUC = {adv['roc_auc_no_month']:.4f})",
     )
     axes[0].axhline(0.50, color="black", linestyle="--", linewidth=1, label="Ngẫu nhiên (0.50)")
     axes[0].set_xticks(folds_x)
-    axes[0].set_ylim(0.45, 1.02)
+    axes[0].set_ylim(0.45, 1.04)
     axes[0].set_xlabel("Fold StratifiedKFold")
     axes[0].set_ylabel("ROC-AUC")
     axes[0].set_title("ROC-AUC đối kháng theo từng Fold")
-    axes[0].legend(loc="best", fontsize=8)
+    axes[0].legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        ncol=2,
+        fontsize=8.5,
+        frameon=False,
+    )
 
     top_feat_df = adv["top_features_no_month"].head(10).iloc[::-1]
+    imp_vals = top_feat_df["importance"].to_numpy(dtype=float)
     axes[1].barh(
         top_feat_df["feature"].astype(str),
-        top_feat_df["importance"],
+        imp_vals,
         color="#4C72B0",
     )
-    axes[1].set_xlabel("Độ quan trọng trung bình (Split Gain/Count)")
-    axes[1].set_title("Top 10 đặc trưng dịch chuyển (phiên bản bỏ `month`)")
+    max_imp = float(max(imp_vals.max() if len(imp_vals) else 0.0, 1.0))
+    axes[1].set_xlim(0, max_imp * 1.15)
+    for idx_f, imp_val in enumerate(imp_vals):
+        axes[1].text(
+            imp_val + max_imp * 0.015,
+            idx_f,
+            f"{imp_val:.0f}",
+            va="center",
+            ha="left",
+            fontsize=8,
+        )
+    axes[1].set_xlabel("Số lần tách nhánh trung bình (Split Count)")
+    axes[1].set_title("Top 10 đặc trưng dịch chuyển (phiên bản bỏ month)")
 
-    fig.suptitle("Adversarial Validation: d_1886..d_1913 vs d_1830..d_1885")
-    fig.tight_layout()
+    fig.suptitle("Adversarial Validation: d_1886..d_1913 vs d_1830..d_1885", y=0.98)
+    fig.tight_layout(rect=(0.0, 0.03, 1.0, 0.94))
     p4 = out_dir / "eda_adversarial_validation.png"
     fig.savefig(p4, dpi=dpi, bbox_inches="tight")
     plt.close(fig)

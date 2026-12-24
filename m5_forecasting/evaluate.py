@@ -1,7 +1,7 @@
 """Đánh giá `WRMSSE` 12 cấp chính xác, kiểm định thống kê và phân tích lỗi cho M5.
 
 Nằm ở bước `evaluate` (Giai đoạn 5) của luồng `data -> train -> evaluate` (kế hoạch 8 giai đoạn).
-Phụ trách: TV3 (`Evaluation, XAI, Serving & Deployment Lead`, theo `docs/RUBRIC_AND_TEAM_PLAN.md`).
+Phụ trách: TV3 (`Evaluation, XAI & Demo Lead`, theo `docs/RUBRIC_AND_TEAM_PLAN.md`).
 Ràng buộc chống rò rỉ chính: trọng số đô-la và mẫu số `RMSSE` chỉ tính từ tập `train` (`L2`),
 không đụng tới tập kiểm thử niêm phong `d_1914..d_1941` (`L1.1`).
 """
@@ -534,8 +534,9 @@ def check_satisficing_metrics(
 ) -> dict[str, bool]:
     """Đánh giá các chỉ số thỏa mãn (Satisficing Metrics) theo ngưỡng trên/dưới.
 
-    Theo khung Andrew Ng: ngoài chỉ số tối ưu `WRMSSE`, mô hình phải vượt qua các ràng buộc
-    về thời gian huấn luyện, bộ nhớ RAM đỉnh, độ trễ `p95` và tính không âm của dự báo.
+    Theo khung Andrew Ng: ngoài chỉ số tối ưu `WRMSSE`, mô hình phải vượt qua 3 ràng buộc
+    cốt lõi về thời gian huấn luyện, bộ nhớ RAM đỉnh và tính không âm của dự báo (hỗ trợ
+    thêm khóa độ trễ tùy chọn nếu được truyền vào).
 
     Tham số:
         metrics: Từ điển các giá trị đo được từ lần chạy.

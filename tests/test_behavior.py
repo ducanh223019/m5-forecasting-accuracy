@@ -1,9 +1,9 @@
-"""Kiểm thử lớp 3: độ chính xác `WRMSSE`, kiểm định thống kê, CheckList và `FastAPI` phục vụ.
+"""Kiểm thử lớp 3: độ chính xác `WRMSSE`, kiểm định thống kê, CheckList và Demo cục bộ.
 
 Vị trí trong DAG `data -> train -> evaluate`: bảo đảm tính đúng đắn của nhánh `evaluate` và
-lớp phục vụ mô hình (kế hoạch GĐ 5–6). Phụ trách: TV3 (`Evaluation, XAI & Serving Lead`).
+hợp đồng dự báo đơn chuỗi cho Demo trực tiếp (GĐ 5–6). Phụ trách: TV3 (`Evaluation, XAI & Demo`).
 Quy tắc chống rò rỉ chính: tính trọng số 12 cấp `WRMSSE` chỉ trên cửa sổ cuối của tập `train`
-(chống rò rỉ `L2`) và kiểm soát đầu vào/đầu ra nghiêm ngặt tại `/predict`.
+(chống rò rỉ `L2`) và xác thực đầu vào/đầu ra chặt cho `predict_single_series()`.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
+from m5_forecasting.demo import ForecastRequest, predict_single_series
 from m5_forecasting.evaluate import (
     M5_HIERARCHY_LEVEL_COLS,
     aggregate_hierarchy_levels,
@@ -30,7 +31,6 @@ from m5_forecasting.evaluate import (
     generate_error_analysis_template,
     paired_wilcoxon_or_ttest,
 )
-from m5_forecasting.serve import create_app
 from m5_forecasting.train import ExperimentRecord, SeasonalNaiveBaseline, log_experiment
 
 
@@ -209,13 +209,11 @@ def test_statistical_rigor_satisficing_error_template_and_experiment_log(tmp_pat
         metrics={
             "train_time_sec": 120.0,
             "peak_ram_mb": 2048.0,
-            "p95_latency_ms": 12.0,
             "min_pred": 0.0,
         },
         thresholds={
             "max_train_time_sec": 2700.0,
             "max_ram_mb": 12288.0,
-            "max_latency_ms": 100.0,
             "min_pred": 0.0,
         },
     )
@@ -325,34 +323,24 @@ def test_seasonal_naive_checklist_mft_inv_dir() -> None:
     np.testing.assert_allclose(preds_scaled, preds * 2.5)
 
 
-def test_fastapi_health_and_predict_contract_and_latency() -> None:
-    """Kiểm tra hợp đồng JSON `/health`, `/predict` không âm và độ trễ `< 100 ms`."""
-    app = create_app()
-    client = TestClient(app)
-
-    health_resp = client.get("/health")
-    assert health_resp.status_code == 200
-    health_body = health_resp.json()
-    assert health_body["status"] == "ok"
-    assert health_body["model_loaded"] is False
-
-    payload = {
-        "store_id": "CA_1",
-        "item_id": "HOBBIES_1_001",
-        "start_date": "2016-04-25",
-        "horizon": 14,
-        "recent_sales": [1.0, 2.0, 0.0, 3.0, 4.0, 5.0, 2.0],
-        "sell_price": 3.5,
-    }
-    pred_resp = client.post("/predict", json=payload)
-    assert pred_resp.status_code == 200
-    body = pred_resp.json()
-    assert body["store_id"] == "CA_1"
-    assert body["item_id"] == "HOBBIES_1_001"
-    assert body["horizon"] == 14
-    assert len(body["predictions"]) == 14
-    assert all(p >= 0.0 for p in body["predictions"])
-    assert body["latency_ms"] < 100.0
+def test_demo_predict_single_series_contract_and_non_negativity() -> None:
+    """Kiểm tra hợp đồng `predict_single_series()` trả dự báo không âm đúng `horizon`."""
+    req = ForecastRequest(
+        store_id="CA_1",
+        item_id="HOBBIES_1_001",
+        start_date="2016-04-25",
+        horizon=14,
+        recent_sales=[1.0, 2.0, 0.0, 3.0, 4.0, 5.0, 2.0],
+        sell_price=3.5,
+    )
+    resp = predict_single_series(req)
+    assert resp.store_id == "CA_1"
+    assert resp.item_id == "HOBBIES_1_001"
+    assert resp.horizon == 14
+    assert len(resp.predictions) == 14
+    assert all(p >= 0.0 for p in resp.predictions)
+    assert resp.model_version.endswith("-baseline")
+    assert resp.elapsed_ms >= 0.0
 
 
 @pytest.mark.parametrize(
@@ -367,9 +355,8 @@ def test_fastapi_health_and_predict_contract_and_latency() -> None:
         {"sell_price": 0.0},
     ],
 )
-def test_fastapi_predict_rejects_invalid_json_payloads(overrides: dict[str, object]) -> None:
-    """Kiểm tra `POST /predict` trả HTTP 422 khi `horizon`, ngày, giá hoặc chuỗi bán hàng sai."""
-    client = TestClient(create_app())
+def test_demo_request_rejects_invalid_inputs(overrides: dict[str, object]) -> None:
+    """Kiểm tra `ForecastRequest` ném `ValidationError` khi đầu vào vi phạm ràng buộc."""
     base_payload: dict[str, object] = {
         "store_id": "CA_1",
         "item_id": "HOBBIES_1_001",
@@ -378,20 +365,20 @@ def test_fastapi_predict_rejects_invalid_json_payloads(overrides: dict[str, obje
         "recent_sales": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
     }
     base_payload.update(overrides)
-    resp = client.post("/predict", json=base_payload)
-    assert resp.status_code == 422
+    with pytest.raises(ValidationError):
+        ForecastRequest(**base_payload)
 
 
-def test_fastapi_predict_rejects_nan_recent_sales() -> None:
-    """Kiểm tra `POST /predict` từ chối JSON chứa `NaN` trong `recent_sales` (HTTP 422)."""
-    client = TestClient(create_app())
-    raw_json = (
-        '{"store_id": "CA_1", "item_id": "HOBBIES_1_001", '
-        '"start_date": "2016-04-25", "horizon": 7, '
-        '"recent_sales": [1.0, NaN, 2.0, 3.0, 4.0, 5.0, 6.0]}'
-    )
-    resp = client.post("/predict", content=raw_json, headers={"Content-Type": "application/json"})
-    assert resp.status_code == 422
+def test_demo_request_rejects_nan_recent_sales() -> None:
+    """Kiểm tra `ForecastRequest` từ chối giá trị `NaN` trong chuỗi `recent_sales`."""
+    with pytest.raises(ValidationError):
+        ForecastRequest(
+            store_id="CA_1",
+            item_id="HOBBIES_1_001",
+            start_date="2016-04-25",
+            horizon=7,
+            recent_sales=[1.0, float("nan"), 2.0, 3.0, 4.0, 5.0, 6.0],
+        )
 
 
 def test_paired_ttest_constant_nonzero_diff_without_runtime_warning() -> None:
@@ -437,17 +424,16 @@ def test_hierarchy_weights_and_evaluation_retain_window_inactive_series() -> Non
         [1.0, 2.0],
     ],
 )
-def test_fastapi_predict_returns_500_for_invalid_custom_predictor_outputs(
+def test_demo_predict_rejects_invalid_custom_predictor_outputs(
     bad_output: list[float],
 ) -> None:
-    """Kiểm tra API trả HTTP 500 khi bộ dự báo tùy biến sinh `NaN`, `Inf` hoặc sai độ dài."""
-    client = TestClient(create_app(predictor=lambda _req: bad_output))
-    payload = {
-        "store_id": "CA_1",
-        "item_id": "HOBBIES_1_001",
-        "start_date": "2016-04-25",
-        "horizon": 7,
-        "recent_sales": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
-    }
-    resp = client.post("/predict", json=payload)
-    assert resp.status_code == 500
+    """Kiểm tra `predict_single_series` ném `ValueError` khi predictor sinh `NaN`/`Inf`/sai cỡ."""
+    req = ForecastRequest(
+        store_id="CA_1",
+        item_id="HOBBIES_1_001",
+        start_date="2016-04-25",
+        horizon=7,
+        recent_sales=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+    )
+    with pytest.raises(ValueError, match="non-finite or invalid-length"):
+        predict_single_series(req, predictor=lambda _req: bad_output)

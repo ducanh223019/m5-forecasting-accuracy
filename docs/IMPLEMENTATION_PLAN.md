@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart TD
-    S0["Giai đoạn 0: Định hình bài toán M5 & Thiết kế WRMSSE + 4 Satisficing"] --> G0{"Cổng 0: Cần ML? Metric & Inference Constraints rõ?"}
+    S0["Giai đoạn 0: Định hình bài toán M5 & Thiết kế WRMSSE + 3 Satisficing"] --> G0{"Cổng 0: Cần ML? Metric & Inference Constraints rõ?"}
     G0 -->|Chưa đạt| S0
     G0 -->|Đạt| S1["Giai đoạn 1: Khung CCDS v2, requirements.txt, YAML configs, seed=42"]
     S1 --> G1{"Cổng 1: 2-lệnh tái lập & ruff/pytest pass?"}
@@ -26,9 +26,8 @@ flowchart TD
     S5 --> G5{"Cổng 5: Sạch L2/Shortcut & Test (d_1914..d_1941) khớp CV?"}
     G5 -->|Lỗi dữ liệu| S2
     G5 -->|Lỗi đặc trưng/mô hình| S4
-    G5 -->|Đạt| S6["Giai đoạn 6: Kiểm thử 3 lớp, FastAPI + Gradio Demo & Monitoring"]
+    G5 -->|Đạt| S6["Giai đoạn 6: Kiểm thử 3 lớp & Demo Sản Phẩm Trực Tiếp (Gradio/Notebook)"]
     S6 --> S7["Giai đoạn 7: Báo cáo 10 phần, REFORMS/Pineau, MODEL_CARD & Bảo vệ"]
-    S6 -.->|"Phát hiện Data/Concept Drift"| S2
 ```
 
 > **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–4 (`Gate 0–4 PASS`)** — bao gồm toàn bộ GĐ 2 của TV1 (`01-eda.ipynb`, `DATASHEET.md`, kiểm toán `L1.1–L3.3`, `data/processed/folds.csv`, `StructuralZeroTransformer`), GĐ 3 của **TV2** (`T04`: `E00` = `1.1235 ± 0.1916`, `E01` = `0.8496 ± 0.0657`, **PASS 3/3 Sanity Checks** tại `reports/stage3_sanity_checks.json`), và **GĐ 4 của TV2 (`T05`)**: chuỗi vòng lặp khoa học 1-biến **`E02..E10`** trên `folds.csv` cố định (`m5_forecasting/stage4.py`, `configs/stage4.yaml`), đạt đơn mô hình tốt nhất **`E08` XGBoost CUDA** (`0.6683 ± 0.0619`, `595.6 s`), **`E09` LightGBM Optuna** (`0.6807 ± 0.0639`, `2,263.9 s`, `< 12 GB` RAM), và ứng viên cuối **`E10` Nested LOFO OOF Blend (`0.856 XGB + 0.144 LGBM Tuned`) + Category-Scale Reconciliation** = **`0.6650 ± 0.0395`** (`-21.7%` so với `E01`, `-40.8%` so với `E00`, giảm `36.2%` độ lệch chuẩn giữa các fold, **PASS 100% Satisficing**). Tập kiểm thử cuối `d_1914..d_1941` vẫn niêm phong tuyệt đối và `run_evaluation()` tiếp tục khóa an toàn bằng `NotImplementedError` cho GĐ 5 của TV3.
@@ -57,15 +56,14 @@ Bài toán M5 yêu cầu dự báo doanh số đơn vị theo ngày cho chân tr
   - Không dùng `sales` trong cửa sổ $[t_0-27, t_0+28]$ khi dự báo đồng loạt 28 ngày (loại bỏ rò rỉ `L3.1` & `L2`).
   - Không dùng giá trị `sales` hoặc `sell_price` thuộc kỳ Validation/Test để tính trọng số doanh thu WRMSSE (`L2`).
 
-### 0.3 Hệ Chỉ Số Đánh Giá (`1 Optimizing + 4 Satisficing` — Andrew Ng)
+### 0.3 Hệ Chỉ Số Đánh Giá (`1 Optimizing + 3 Satisficing` — Andrew Ng)
 
 | Vai trò | Tên chỉ số | Công thức / Định nghĩa chính xác | Ngưỡng chấp nhận |
 | :--- | :--- | :--- | :--- |
 | **Optimizing (1)** | **Hierarchical WRMSSE (12 levels)** | Tổng có trọng số doanh thu trên 12 cấp phân cấp (mỗi cấp chuẩn hóa tổng trọng số $= 1/12$, tổng toàn hệ thống $= 1.0$) của $\text{RMSSE}_j$ | **Càng nhỏ càng tốt** (so sánh mọi Exp `E00..En`) |
 | **Satisficing #1** | **CV Runtime (5 folds)** | Tổng thời gian chạy huấn luyện + suy luận 5-fold CV chuẩn | **`< 45 phút` (`<= 2700 s`)** |
 | **Satisficing #2** | **Peak RAM** | Mức tiêu thụ RAM đỉnh trong quá trình tạo đặc trưng & huấn luyện | **Chuẩn Google Colab: `< 12 GB` (`<= 12288 MB`, `configs/base.yaml`); chạy local ghi đè linh hoạt theo phần cứng máy qua `configs/local.yaml` (vd: `<= 24 GB` / `24576 MB` cho máy 32 GB RAM)** |
-| **Satisficing #3** | **API p95 Latency** | Độ trễ phân vị thứ 95 cho endpoint `POST /predict` đơn chuỗi (28 ngày) | **`< 100 ms`** |
-| **Satisficing #4** | **Physical & Cold-Start Bound** | $\min(\hat{y}) \ge 0.0$, không có `NaN/Inf`, sai số trên nhóm SKU mới phát hành không vượt quá 1.25× Seasonal Naive | **Pass 100% kiểm thử** |
+| **Satisficing #3** | **Physical & Cold-Start Bound** | $\min(\hat{y}) \ge 0.0$, không có `NaN/Inf`, sai số trên nhóm SKU mới phát hành không vượt quá 1.25× Seasonal Naive | **Pass 100% kiểm thử** |
 
 Công thức **RMSSE** cho từng chuỗi $j$ (với $n$ ngày lịch sử huấn luyện và chân trời $h = 28$):
 $$\text{RMSSE}_j = \sqrt{\frac{\frac{1}{h}\sum_{t=n+1}^{n+h}(y_{j,t} - \hat{y}_{j,t})^2}{\frac{1}{n-1}\sum_{t=2}^{n}(y_{j,t} - y_{j,t-1})^2}}, \qquad \text{WRMSSE} = \sum_{l=1}^{12} \sum_{j \in \mathcal{S}_l} w_{l,j} \cdot \text{RMSSE}_{l,j}, \quad \sum_{j \in \mathcal{S}_l} w_{l,j} = \frac{1}{12}$$
@@ -78,7 +76,7 @@ Trong đó trọng số $w_{l,j}$ được tính từ tổng doanh thu đô-la (
 ### 0.5 Cổng Kiểm Soát 0 (Quality Gate 0)
 - [x] Đã chứng minh rõ lý do bài toán M5 đòi hỏi ML thay vì heuristic.
 - [x] Đã khóa đặc tả `Input → Output`, ràng buộc `lag >= 28` và `Inference-Time Audit`.
-- [x] Đã cài đặt toán học chính xác `1 Optimizing (WRMSSE 12 levels)` + `4 Satisficing Metrics` trong `configs/base.yaml` và `m5_forecasting/evaluate.py`.
+- [x] Đã cài đặt toán học chính xác `1 Optimizing (WRMSSE 12 levels)` + `3 Satisficing Metrics` trong `configs/base.yaml` và `m5_forecasting/evaluate.py`.
 - [x] Đã định nghĩa Proxy sàn (`SeasonalNaiveBaseline`) và Project Charter trong `README.md`.
 
 ---
@@ -91,12 +89,12 @@ Trong đó trọng số $w_{l,j}$ được tính từ tổng doanh thu đô-la (
 Dự án áp dụng **CCDS v2 dạng phẳng (`m5_forecasting/`)** cài đặt ở chế độ editable (`pip install -e .` / `uv sync`), tách bạch hoàn toàn:
 - **Dữ liệu thô bất biến:** `data_raw/` (chỉ đọc, tuyệt đối không chỉnh sửa thủ công hay ghi đè; phân giải đường dẫn qua `resolve_raw_data_dir()`).
 - **Dữ liệu trung gian & xử lý:** `data/interim/` (bảng ép kiểu `downcast_dtypes`), `data/processed/` (tập đặc trưng & `folds.csv` cố định).
-- **Mã nguồn module hóa (`m5_forecasting/`):** `config.py`, `dataset.py`, `features.py`, `train.py`, `evaluate.py`, `serve.py`. Notebook (`notebooks/01-eda.ipynb`, `notebooks/02-error-analysis.ipynb`) chỉ gọi lại các hàm/lớp từ `m5_forecasting`, không viết lặp logic xử lý dữ liệu trong cell rời rạc.
+- **Mã nguồn module hóa (`m5_forecasting/`):** `config.py`, `dataset.py`, `features.py`, `train.py`, `evaluate.py`, `demo.py`. Notebook (`notebooks/01-eda.ipynb`, `notebooks/02-error-analysis.ipynb`) chỉ gọi lại các hàm/lớp từ `m5_forecasting`, không viết lặp logic xử lý dữ liệu trong cell rời rạc.
 
 ### 1.2 Quản lý Môi trường, Cấu hình YAML & Tính Tất định
 - **Quản lý thư viện (`requirements.txt` + `pyproject.toml`):** Sử dụng `requirements.txt` và `pyproject.toml` (Python `>=3.11`), hỗ trợ cài đặt chuẩn bằng `pip install -r requirements.txt` (đáp ứng tiêu chí chấm điểm Rubric) và tùy chọn `uv sync` cho cài đặt nhanh.
 - **Cấu hình YAML tách biệt (`configs/`):**
-  - `configs/base.yaml`: đường dẫn, `seed=42`, `horizon=28`, `num_hierarchy_levels=12`, ngưỡng 4 chỉ số Satisficing.
+  - `configs/base.yaml`: đường dẫn, `seed=42`, `horizon=28`, `num_hierarchy_levels=12`, ngưỡng 3 chỉ số Satisficing.
   - `configs/cv_temporal.yaml`: `n_splits=5`, `horizon=28`, `embargo_days=0`, `mode="expanding"`.
   - `configs/baseline.yaml`: cấu hình Tier-1 Seasonal Naive và Tier-2 LightGBM Tweedie (`objective="tweedie"`, `tweedie_variance_power=1.1`).
 - **Tính tất định (`seed_everything(42)`):** Khóa `PYTHONHASHSEED`, `random`, `numpy`, và `torch` (nếu có) ngay đầu mọi pipeline.
@@ -106,7 +104,7 @@ Dự án áp dụng **CCDS v2 dạng phẳng (`m5_forecasting/`)** cài đặt �
 Để đảm bảo xóa toàn bộ đầu ra sinh tự động rồi chạy lại **đúng 1 lệnh** sẽ dựng lại y hệt kết quả báo cáo:
 1. **Phân tách Tĩnh vs Sinh tự động (*Immutable vs Generated*):** Giữ nguyên `data_raw/`, mã nguồn `m5_forecasting/`, `configs/`, `docs/`, `references/DATASHEET.md`, `models/MODEL_CARD.md`. Khi kiểm chứng chạy sạch, chỉ xóa các artifacts sinh ra (`data/interim/*`, `data/processed/*`, `models/*.joblib`, `models/oof_*.npy`, `reports/experiments.csv`, `reports/figures/*.png`).
 2. **1 lệnh điều phối DAG (`python -m m5_forecasting`):** Gọi `seed_everything(42)` $\rightarrow$ `dataset` $\rightarrow$ `train` $\rightarrow$ `evaluate` theo đúng thứ tự tô-pô (`--stage all|data|train|evaluate`), tự động xuất toàn bộ biểu đồ vào `reports/figures/` mà không phụ thuộc chạy tay notebook.
-3. **Khóa thư viện & thuật toán:** `requirements.txt` pin phiên bản chính xác (`==`) cho 12 thư viện lõi; LightGBM bắt buộc `deterministic: true`, `force_col_wise: true` và khóa 4 seed (`random_state`, `data_random_seed`, `feature_fraction_seed`, `bagging_seed`); mọi phép sắp xếp dùng `kind="mergesort"`; Optuna dùng `TPESampler(seed=42)`.
+3. **Khóa thư viện & thuật toán:** `requirements.txt` pin phiên bản chính xác (`==`) cho 10 thư viện lõi; LightGBM bắt buộc `deterministic: true`, `force_col_wise: true` và khóa 4 seed (`random_state`, `data_random_seed`, `feature_fraction_seed`, `bagging_seed`); mọi phép sắp xếp dùng `kind="mergesort"`; Optuna dùng `TPESampler(seed=42)`.
 4. **Chuẩn đối chiếu theo phần cứng & ghi dấu vết môi trường:** Trên **cùng CPU + OS**, kết quả khớp **100% bit-for-bit** (`max |diff| == 0.0`). Khi đổi OS/CPU hoặc GPU, cho phép sai số dấu phẩy động $\le 10^{-4}$ trên WRMSSE mà không đổi thứ hạng hay kết luận khoa học; mọi lần chạy ghi kèm `get_reproducibility_metadata()`.
 
 ### 1.4 Cổng Kiểm Soát 1 (Quality Gate 1 — Cổng Tái Lập 2 Lệnh)
@@ -120,7 +118,7 @@ Dự án áp dụng **CCDS v2 dạng phẳng (`m5_forecasting/`)** cài đặt �
 > **Tham chiếu:** Karpathy Step 1 (*"Become one with the data"*), Banachewicz & Massaron (*Adversarial Validation*), Kapoor & Narayanan (2023, *Patterns*, 8 loại Leakage), Gebru et al. (2021, *Datasheets for Datasets*).
 
 ### 2.1 Giao thức EDA 5 Câu Hỏi Thực Dụng (Thực thi trong `notebooks/01-eda.ipynb`)
-1. **Kiểm tra mẫu thô trực tiếp ($\ge 50$ dòng):** In ít nhất 50 bản ghi từ `sales_train_evaluation.csv`, `calendar.csv`, `sell_prices.csv` để kiểm tra định dạng ngày (`d_1..d_1941`), mã SKU, giá trị `NaN` ở `sell_price` (chỉ ra ngày sản phẩm chưa được mở bán) và ký tự đặc biệt trong `event_name_1/2`.
+1. **Kiểm tra mẫu thô trực tiếp ($\ge 50$ dòng):** In ít nhất 50 bản ghi từ `sales_train_validation.csv` (`d_1..d_1913`), `calendar.csv` và `sell_prices.csv` (lọc `wm_yr_wk <= 11613`) để kiểm tra định dạng ngày, mã SKU, giá trị `NaN` ở `sell_price` (chỉ ra ngày sản phẩm chưa được mở bán) và ký tự đặc biệt trong `event_name_1/2`. Tuyệt đối **không mở** `sales_train_evaluation.csv` (`d_1914..d_1941`) để bảo vệ chốt chống rò rỉ `L1.1`.
 2. **Phân bố biến mục tiêu $Y$ (`sales`) & Độ thưa (Intermittency):**
    - Thống kê tỷ lệ ngày bán bằng `0` theo từng bang/ngành hàng (`FOODS`, `HOBBIES`, `HOUSEHOLD`).
    - Phân loại chuỗi theo chuẩn **Syntetos–Boylan (SBC)** dựa trên khoảng cách trung bình giữa các kỳ có nhu cầu ($ADI$) và bình phương hệ số biến thiên ($CV^2$): *Smooth, Intermittent, Erratic, Lumpy* — cơ sở chọn hàm mất mát **Tweedie / Poisson** thay vì MSE thuần túy.
@@ -242,7 +240,7 @@ Sau mỗi thí nghiệm trên 5-fold CV, đối chiếu bộ 3 chỉ số **(Sà
 ### 4.4 Cổng Kiểm Soát 4 (Quality Gate 4)
 - [x] Nhật ký `reports/experiments.csv` ghi nhận đầy đủ cả thí nghiệm `keep` (`E01, E02, E03, E05, E08, E09, E10`) và `discard` (`E04, E06a, E06b, E07`) kèm `E00` baseline trên cùng `folds.csv` cố định và `seed=42`.
 - [x] Mọi ứng viên (`E00..E10`) đều lưu mảng dự đoán OOF sạch rò rỉ `(5, 30490, 28)` + metadata JSON + trọng số mô hình từng fold tại `models/` (và lịch sử `e09_optuna_study.json`).
-- [x] Mô hình ứng viên cuối cùng (`E10` Strict Nested LOFO OOF Ensemble + Reconciliation = `0.6650 ± 0.0395`, đơn mô hình tốt nhất `E08` = `0.6683 ± 0.0619`, `E09` = `0.6807 ± 0.0639`) vượt qua toàn bộ ngưỡng Satisficing (`<= 2700 s`, `<= 24576 MB` local — riêng `E02..E07, E09, E10` đạt cả `< 12288 MB` Colab, `min_pred >= 0.0`, `all_preds_finite=True`, Cold-Start `<= 0.87×` SKU mới / `<= 0.91×` chưa thấy trong Train vs `SeasonalNaive`, PASS `<= 1.25×`), thắng `E01` trên cả `5/5` folds (`std` giảm từ `0.0657` xuống `0.0395`). *(Lưu ý cho TV3 ở GĐ 5 Ablation: Category-Scale Reconciliation cải thiện mạnh Folds 1–3 nhưng làm tăng sai số Fold 0/4 so với Pure Bottom-Up `0.5496` ở Fold 4 — cần kiểm định giữ/bỏ hệ số nhân ngành hàng trước khi mở Test tháng 5.)*
+- [x] Mô hình ứng viên cuối cùng (`E10` Strict Nested LOFO OOF Ensemble + Reconciliation = `0.6650 ± 0.0395`, đơn mô hình tốt nhất `E08` = `0.6683 ± 0.0619`, `E09` = `0.6807 ± 0.0639`) vượt qua toàn bộ 3 Satisficing Metrics (`<= 2700 s`, `<= 24576 MB` local — riêng `E02..E07, E09, E10` đạt cả `< 12288 MB` Colab, `min_pred >= 0.0`, `all_preds_finite=True`, Cold-Start `<= 0.87×` SKU mới / `<= 0.91×` chưa thấy trong Train vs `SeasonalNaive`, PASS `<= 1.25×`), thắng `E01` trên cả `5/5` folds (`std` giảm từ `0.0657` xuống `0.0395`). *(Lưu ý cho TV3 ở GĐ 5 Ablation: Category-Scale Reconciliation cải thiện mạnh Folds 1–3 nhưng làm tăng sai số Fold 0/4 so với Pure Bottom-Up `0.5496` ở Fold 4 — cần kiểm định giữ/bỏ hệ số nhân ngành hàng trước khi mở Test tháng 5.)*
 
 ---
 
@@ -291,7 +289,7 @@ Báo cáo không bao giờ chỉ nêu một con số điểm đơn lẻ mà bắ
 ### 5.5 Mở Tập Test Đúng Một Lần Duy Nhất (`d_1914..d_1941`)
 Chỉ sau khi chốt toàn bộ pipeline, siêu tham số và trọng số ensemble trên OOF CV:
 - Huấn luyện lại trên toàn bộ lịch sử `d_1..d_1913` (hoặc ensemble các mô hình fold với cấu hình đã khóa).
-- Đánh giá **duy nhất 1 lần** trên `sales_train_evaluation.csv` (`d_1914..d_1941`), ghi nhận WRMSSE 12 cấp cuối cùng, Bootstrap 95% CI và 4 Satisficing Metrics để đưa vào báo cáo & `MODEL_CARD.md`.
+- Đánh giá **duy nhất 1 lần** trên `sales_train_evaluation.csv` (`d_1914..d_1941`), ghi nhận WRMSSE 12 cấp cuối cùng, Bootstrap 95% CI và 3 Satisficing Metrics để đưa vào báo cáo & `MODEL_CARD.md`.
 
 ### 5.6 Cổng Kiểm Soát 5 (Quality Gate 5)
 - [ ] Kết quả Test (`d_1914..d_1941`) nhất quán với Val CV 5-fold (không sụp đổ hiệu năng).
@@ -299,31 +297,24 @@ Chỉ sau khi chốt toàn bộ pipeline, siêu tham số và trọng số ensem
 
 ---
 
-## Giai đoạn 6: Đóng Gói, Kiểm Thử 3 Lớp, Triển Khai & Giám Sát
+## Giai đoạn 6: Kiểm Thử 3 Lớp & Demo Sản Phẩm Trực Tiếp (Offline)
 
-> **Tham chiếu:** Made With ML (3-layer testing), FastAPI + Pydantic, Gradio/Streamlit, CRISP-ML(Q) Phase 6 & Chip Huyen (*Monitoring & Drift*).
+> **Tham chiếu:** Made With ML (3-layer testing), Pydantic, Gradio / Notebook Demo. *(Tinh gọn phù hợp quy mô đồ án môn học: loại bỏ hạ tầng Deploy/REST API/Monitoring vận hành phức tạp, giữ trọn vẹn kiểm thử tự động và Demo trực tiếp cục bộ đạt `1.0` điểm Báo cáo.)*
 
 ### 6.1 Bộ Kiểm Thử Tự Động 3 Lớp (`tests/` — chạy với `pytest`)
 1. **Lớp 1 — `tests/test_data.py` (Pandera Data Contracts):** Kiểm tra schema `calendar`, `sales_long`, `sell_prices`, `folds` (`sales >= 0`, `sell_price > 0`, `wday in 1..7`, `snap_* in {0,1}`, `split in {"train", "val"}`, không có `NaN/Inf` bất hợp lệ).
-2. **Lớp 2 — `tests/test_pipeline.py` (Determinism & Anti-Leakage):** Kiểm tra `seed_everything(42)` tái lập y hệt, `resolve_raw_data_dir()`, tính bất biến nhân quả của `build_temporal_folds()` (`max(train_d) + embargo < min(val_d)`), `CausalLagRollingTransformer` từ chối `lag < 28`, `InFoldTargetEncoder` chạy LOO chuẩn trong `fit_transform` và phục vụ sạch khi thiếu cột `sales`, và các entrypoint bị khóa trước Gate.
-3. **Lớp 3 — `tests/test_behavior.py` (CheckList & Serving Contract):** Kiểm tra toán học `compute_rmsse`, `compute_wrmsse`, tổng hợp 12 cấp `evaluate_m5_hierarchy`, kiểm định thống kê, bộ test hành vi MFT/INV/DIR, và kiểm tra hợp đồng API `GET /health` + `POST /predict` (`latency_ms < 100 ms`, từ chối input sai qua HTTP 422).
+2. **Lớp 2 — `tests/test_pipeline.py` (Determinism & Anti-Leakage):** Kiểm tra `seed_everything(42)` tái lập y hệt, `resolve_raw_data_dir()`, tính bất biến nhân quả của `build_temporal_folds()` (`max(train_d) + embargo < min(val_d)`), `CausalLagRollingTransformer` từ chối `lag < 28`, `InFoldTargetEncoder` chạy LOO chuẩn trong `fit_transform` và chạy sạch khi thiếu cột `sales`, và các entrypoint bị khóa trước Gate.
+3. **Lớp 3 — `tests/test_behavior.py` (CheckList & Demo Contract):** Kiểm tra toán học `compute_rmsse`, `compute_wrmsse`, tổng hợp 12 cấp `evaluate_m5_hierarchy`, kiểm định thống kê, bộ test hành vi MFT/INV/DIR, và kiểm tra hợp đồng suy luận đơn chuỗi `predict_single_series()` (xác thực Pydantic từ chối ngày sai/giá âm/`NaN`, đầu ra $\ge 0$).
 
-### 6.2 Triển Khai Gọn Nhẹ (Serialization, REST API & Demo Trực Quan)
-- **Lưu trữ mô hình:** Xuất LightGBM/Sklearn Pipeline bằng `joblib` (hoặc ONNX nếu cần tối ưu CPU thuần), dùng **chính xác cùng 1 `Pipeline` (`m5_forecasting/features.py`)** ở cả lúc huấn luyện và lúc phục vụ để triệt tiêu *Training-Serving Skew*.
-- **Backend REST API (`m5_forecasting/serve.py`):** `FastAPI` + `Pydantic` (`ForecastRequest` kiểm tra `start_date` chuẩn ISO, `horizon` trong `[1, 28]`, `recent_sales >= 0` và hữu hạn, `sell_price > 0`; `ForecastResponse` bảo đảm `predictions >= 0.0` và trả `latency_ms`; tài liệu tự động tại `/docs`).
-- **Frontend Demo trực quan (`launch_demo`):** Giao diện **Gradio / Streamlit** cho phép chọn `store_id`, `item_id`, `start_date`, xem biểu đồ chuỗi lịch sử + 28 ngày dự báo + giải thích yếu tố đóng góp và bảng so sánh WRMSSE.
-- **Chạy cục bộ gọn nhẹ (Local `.venv`):** Khởi chạy trực tiếp `uvicorn m5_forecasting.serve:app --host 127.0.0.1 --port 8000` và giao diện Gradio/Streamlit ngay trong môi trường `.venv` chuẩn từ `requirements.txt`, phù hợp buổi bảo vệ đồ án mà không cần hạ tầng Docker phức tạp.
+### 6.2 Demo Sản Phẩm Trực Tiếp Gọn Nhẹ (`m5_forecasting/demo.py` — Offline)
+- **Lưu trữ & tái sử dụng Pipeline:** Xuất mô hình tốt nhất bằng `joblib`, dùng **chính xác cùng 1 `Pipeline` (`m5_forecasting/features.py`)** lúc huấn luyện và lúc chạy Demo để bảo đảm nhất quán đặc trưng.
+- **Hợp đồng dự báo đơn chuỗi (`predict_single_series()`):** Kiểm tra đầu vào bằng `Pydantic` (`ForecastRequest`: `start_date` chuẩn ISO, `horizon` trong `[1, 28]`, `recent_sales >= 0` hữu hạn, `sell_price > 0`) và bảo đảm `predictions >= 0.0`.
+- **Trình diễn trực tiếp cục bộ (không cần Web Server/Cloud):** Khởi chạy giao diện **Gradio cục bộ** (`launch_demo()` tại `127.0.0.1:7860`) hoặc **Notebook Demo** gọi trực tiếp `predict_single_series()`, cho phép chọn `store_id`/`item_id`, xem chuỗi 28 ngày lịch sử + 28 ngày dự báo + so sánh `SeasonalNaiveBaseline` + biểu đồ **SHAP Waterfall**.
 
-### 6.3 Kế Hoạch Giám Sát Hậu Triển Khai (2-Tier Monitoring & Drift Plan)
-- **Tầng 1 — Giám sát Vận hành (*Operational Monitoring*):**
-  - Theo dõi độ trễ `p50 / p95` (cảnh báo nếu `p95 >= 100 ms`), tỷ lệ mã lỗi HTTP `4xx` (input sai định dạng) và `5xx` (lỗi suy luận/hệ thống), tỷ lệ bản ghi có `sell_price` bị thiếu hoặc SKU mới (cold-start rate).
-- **Tầng 2 — Giám sát Thống kê (*Statistical & Concept Drift*):**
-  - **Covariate Shift $P(X)$:** Tính **PSI (Population Stability Index)** và **KS-test** hàng tuần trên phân phối `sell_price`, tỷ lệ ngày khuyến mãi và mức doanh số lịch sử 28 ngày gần nhất (cảnh báo mức vàng khi `PSI > 0.10`, mức đỏ khi `PSI > 0.25` hoặc `KS p < 0.01`).
-  - **Concept Drift $P(Y|X)$:** Khi có số liệu bán thực tế 28 ngày sau quay về (*realized ground truth*), tính **Realized WRMSSE** theo cửa hàng/ngành hàng.
-  - **Kiểm soát Feedback Loop:** Mô hình dự báo doanh số dùng để đặt hàng; nếu tồn kho thực tế bị thiếu do dự báo thấp gây *stockout*, doanh số thực tế ghi nhận bị ghìm về `0`, làm mô hình vòng sau càng dự báo thấp hơn (*downward spiral*). Biện pháp khắc phục: gắn cờ các chuỗi có chuỗi `0` bất thường sau đợt bán cao (`stockout flag`) và loại/hiệu chỉnh trước khi huấn luyện lại.
-- **Ngưỡng Kích hoạt Huấn luyện lại & Rollback:**
-  - *Retraining Trigger:* Thực hiện tái huấn luyện tự động theo chu kỳ 28 ngày (hoặc đột xuất khi `PSI > 0.25` hoặc Realized WRMSSE tăng $> 15\%$ so với Baseline CV).
-  - *Rollback Trigger:* Lập tức quay về phiên bản checkpoint ổn định trước đó (hoặc fallback về `SeasonalNaiveBaseline(7)`) nếu tỷ lệ lỗi HTTP `5xx > 1%`, `p95 > 150 ms` liên tục trong 5 phút, hoặc mô hình mới không vượt qua bộ kiểm thử CheckList & Satisficing trên dữ liệu mới nhất.
+### 6.3 Thảo Luận Hạn Chế Vận Hành & Hướng Mở Rộng (Đưa vào Báo cáo / `MODEL_CARD.md`)
+Trong phạm vi đồ án môn học, nhóm không triển khai hệ thống giám sát vận hành thật mà trình bày ngắn gọn phân tích định hướng trong Báo cáo & `MODEL_CARD.md` (điểm cộng tư duy hệ thống):
+- **Dịch chuyển phân bố & mùa vụ:** Theo dõi phân bố giá/nhu cầu (`PSI` / `KS-test`) và đối chiếu `Realized WRMSSE` sau mỗi chu kỳ 28 ngày, đặc biệt khi bước sang tháng 5 (phát hiện `L3.3`).
+- **Rủi ro vòng lặp đứt hàng (*Stockout Feedback Loop*):** Dữ liệu M5 không phân biệt được ngày `sales == 0` do hết hàng hay do không có khách mua; nếu đưa ra thực tế cần gắn cờ tồn kho trước khi tái huấn luyện.
 
 ---
 
@@ -337,11 +328,11 @@ Chỉ sau khi chốt toàn bộ pipeline, siêu tham số và trọng số ensem
 3. **Tổng quan nghiên cứu (Related Work):** So sánh phương pháp thống kê cổ điển (ETS/ARIMA/Croston cho intermittent demand), GBDT toàn cục (LightGBM/CatBoost với Tweedie loss), và phương pháp đối chiếu phân cấp (Bottom-Up, MinT).
 4. **Dữ liệu & Kiểm toán rò rỉ (Dataset & Leakage Audit):** Quy mô 30.490/42.840 chuỗi, phân tích SBC/zero-inflation, Adversarial Validation, và Bảng kiểm toán 8 loại Leakage (`DATASHEET.md`).
 5. **Phương pháp luận (Methodology):** Phân tách Tầng 1 Seasonal Naive, Tầng 2 LightGBM Tweedie, kiến trúc `Pipeline` đặc trưng nhân quả (`lag >= 28`), mô hình đa dạng & blending, phần cứng & thời gian chạy.
-6. **Thiết lập thực nghiệm & Kết quả chính:** Hệ chỉ số `WRMSSE + 4 Satisficing`, bảng kết quả `mean ± std` trên 5-fold Expanding CV, Bootstrap 95% CI, kiểm định thống kê (Wilcoxon / Diebold-Mariano / 5×2cv F-test) và kết quả Test mở 1 lần (`d_1914..d_1941`).
+6. **Thiết lập thực nghiệm & Kết quả chính:** Hệ chỉ số `WRMSSE + 3 Satisficing`, bảng kết quả `mean ± std` trên 5-fold Expanding CV, Bootstrap 95% CI, kiểm định thống kê (Wilcoxon / Diebold-Mariano / 5×2cv F-test) và kết quả Test mở 1 lần (`d_1914..d_1941`).
 7. **Nghiên cứu loại trừ (Ablation Study):** Bảng định lượng đóng góp từng khối (Structural Zero filter, Causal Lags, InFold TE, Price/SNAP, Ensemble).
 8. **Phân tích lỗi & Giải thích mô hình (Error Analysis & XAI):** Thống kê 100 mẫu lỗi theo 5 nguyên nhân gốc M5, các ca điển hình định tính, SHAP Summary & Waterfall chứng minh không có Shortcut/Leakage `L2`.
-9. **Hạn chế, Công bằng phân nhóm & Giám sát (`MODEL_CARD.md`):** Phân tích hiệu năng rã nhóm (*disaggregated metrics*) theo 3 bang, 3 ngành hàng, 4 lớp SBC và kế hoạch Monitoring & Drift.
-10. **Kết luận, Hướng cải tiến & Minh chứng Tái lập:** 2–3 hướng nâng cấp rút từ Error Analysis, bảng lệnh tái lập từng bước (`uv` & `pip`) và liên kết Demo FastAPI/Gradio.
+9. **Hạn chế, Công bằng phân nhóm & Hướng mở rộng (`MODEL_CARD.md`):** Phân tích hiệu năng rã nhóm (*disaggregated metrics*) theo 3 bang, 3 ngành hàng, 4 lớp SBC và thảo luận ngắn về Drift/Stockout Feedback Loop.
+10. **Kết luận, Hướng cải tiến & Minh chứng Tái lập:** 2–3 hướng nâng cấp rút từ Error Analysis, bảng lệnh tái lập từng bước (`uv` & `pip`) và hướng dẫn chạy Demo trực tiếp (Gradio / Notebook).
 
 ### 7.2 Bảng Đối Chiếu Chuẩn REFORMS (2024) & Pineau et al. (2021)
 
@@ -352,4 +343,4 @@ Chỉ sau khi chốt toàn bộ pipeline, siêu tham số và trọng số ensem
 
 ### 7.3 Bàn giao Cuối Giai đoạn 7
 - Hoàn thiện `models/MODEL_CARD.md` theo chuẩn Mitchell et al. (2019).
-- Hoàn thiện Slide thuyết trình, kịch bản Live Demo mượt mà (FastAPI `/docs` + Gradio/Streamlit) và luyện tập phản biện Vấn đáp cá nhân theo [`docs/RUBRIC_AND_TEAM_PLAN.md`](RUBRIC_AND_TEAM_PLAN.md).
+- Hoàn thiện Slide thuyết trình, kịch bản Live Demo mượt mà (Gradio cục bộ / Notebook Demo) và luyện tập phản biện Vấn đáp cá nhân theo [`docs/RUBRIC_AND_TEAM_PLAN.md`](RUBRIC_AND_TEAM_PLAN.md).

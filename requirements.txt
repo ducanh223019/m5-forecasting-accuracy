@@ -16,13 +16,9 @@ shap==0.54.1
 # Validation & Config
 pyyaml==6.0.3
 pandera==0.37.1
-
-# Serving & API
-fastapi==0.165.1
 pydantic==2.14.4
-uvicorn==0.55.0
 
-# Optional Tracking & Interactive UI (pin exact == version once installed in Stage 4/6)
+# Optional Tracking & Interactive Local Demo UI (pin exact == version once installed in Stage 4/6)
 mlflow>=2.14,<4.0
 gradio>=4.44,<7.0
 
