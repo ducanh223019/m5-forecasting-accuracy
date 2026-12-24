@@ -13,6 +13,7 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.ipynb_checkpoints/
 .coverage
 htmlcov/
 
@@ -38,12 +39,19 @@ models/.checkpoints/
 reports/figures/**
 !reports/figures/**/
 !reports/figures/**/.gitkeep
-!reports/figures/**/*.png
-!reports/figures/**/*.jpg
-!reports/figures/**/*.jpeg
-!reports/figures/**/*.svg
-!reports/figures/**/*.pdf
-!reports/figures/**/*.webp
+!reports/figures/**/*.[pP][nN][gG]
+!reports/figures/**/*.[jJ][pP][gG]
+!reports/figures/**/*.[jJ][pP][eE][gG]
+!reports/figures/**/*.[sS][vV][gG]
+!reports/figures/**/*.[pP][dD][fF]
+!reports/figures/**/*.[wW][eE][bB][pP]
+reports/figures/**/__pycache__/
+reports/figures/**/.ipynb_checkpoints/
+reports/figures/**/.pytest_cache/
+reports/figures/**/.ruff_cache/
+reports/figures/**/.mypy_cache/
+reports/figures/**/.venv/
+reports/figures/**/venv/
 
 # Local environment & OS artifacts
 .env

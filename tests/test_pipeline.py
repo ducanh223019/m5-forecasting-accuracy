@@ -1988,3 +1988,156 @@ def test_train_cli_mode_routing_and_baseline_flag_guard(
     assert "stage4" in recorded["stage4_cfg"]
     assert recorded["stage4_experiments"] is None
     assert recorded["stage4_force"] is False
+
+
+def test_gitignore_allows_nested_case_insensitive_figures_and_blocks_junk(
+    tmp_path: Path,
+) -> None:
+    """Kiểm tra `.gitignore` cho phép figure mọi cấp (hoa/thường) và chặn tệp rác/cache."""
+    import shutil
+    import subprocess
+
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        pytest.skip("git executable not available in PATH")
+
+    repo_root = M5Paths.from_root().root
+    gitignore_src = repo_root / ".gitignore"
+    assert gitignore_src.is_file()
+
+    sandbox = tmp_path / "gitignore_sandbox"
+    sandbox.mkdir()
+    shutil.copy2(gitignore_src, sandbox / ".gitignore")
+    subprocess.run([git_bin, "init", "-q"], cwd=sandbox, check=True)
+
+    allowed_paths = [
+        # Top-level figures (lowercase & uppercase/mixed-case with distinct names for NTFS)
+        "reports/figures/.gitkeep",
+        "reports/figures/top_lower.png",
+        "reports/figures/top_lower.jpg",
+        "reports/figures/top_lower.jpeg",
+        "reports/figures/top_lower.svg",
+        "reports/figures/top_lower.pdf",
+        "reports/figures/top_lower.webp",
+        "reports/figures/top_upper.PNG",
+        "reports/figures/top_upper.JPG",
+        "reports/figures/top_upper.JPEG",
+        "reports/figures/top_mixed.Svg",
+        "reports/figures/top_upper.PDF",
+        "reports/figures/top_mixed.WebP",
+        # Nested figures (1-3 levels deep, uppercase/mixed-case, spaces, dist/ subfolder)
+        "reports/figures/GD3-4/.gitkeep",
+        "reports/figures/GD3-4/chart.png",
+        "reports/figures/GD3-4/CHART_UP.PNG",
+        "reports/figures/GD3-4/sub/fig.jpg",
+        "reports/figures/GD3-4/sub/FIG_UP.PDF",
+        "reports/figures/GD3-4/sub/Plot.SVG",
+        "reports/figures/a/b/c/deep.jpeg",
+        "reports/figures/a/b/c/deep.webp",
+        "reports/figures/dist/sales_distribution.png",
+        "reports/figures/stage 4/my plot.png",
+        # Other tracked project contracts
+        "data_raw/.gitkeep",
+        "data_raw/README.md",
+        "data/processed/folds.csv",
+        "models/e08_xgboost_meta.json",
+        "reports/experiments.csv",
+    ]
+    ignored_paths = [
+        # Non-figure junk at top-level & nested under reports/figures/
+        "reports/figures/notes.txt",
+        "reports/figures/table.csv",
+        "reports/figures/chart.png.bak",
+        "reports/figures/temp.npy",
+        "reports/figures/.DS_Store",
+        "reports/figures/Thumbs.db",
+        "reports/figures/.env",
+        "reports/figures/GD3-4/notes.md",
+        "reports/figures/GD3-4/sub/meta.json",
+        "reports/figures/GD3-4/sub/scratch.tmp",
+        "reports/figures/GD3-4/sub/.DS_Store",
+        "reports/figures/GD3-4/sub/Thumbs.db",
+        "reports/figures/GD3-4/sub/.env",
+        # Tool/cache/venv directories nested inside reports/figures/ must stay ignored
+        "reports/figures/GD3-4/__pycache__/bad.png",
+        "reports/figures/GD3-4/.ipynb_checkpoints/bad.png",
+        "reports/figures/GD3-4/.pytest_cache/bad.png",
+        "reports/figures/GD3-4/.ruff_cache/bad.png",
+        "reports/figures/GD3-4/.mypy_cache/bad.png",
+        "reports/figures/GD3-4/.venv/bad.png",
+        "reports/figures/GD3-4/venv/bad.png",
+        # Other ignored project artifacts
+        "data_raw/sales_train_validation.csv",
+        "data/interim/tmp.parquet",
+        "data/processed/tmp.parquet",
+        "models/.checkpoints/fold_0.npz",
+    ]
+
+    for rel in (*allowed_paths, *ignored_paths):
+        fpath = sandbox / rel
+        fpath.parent.mkdir(parents=True, exist_ok=True)
+        fpath.write_bytes(b"fixture")
+
+    for ignorecase in ("true", "false"):
+        status_proc = subprocess.run(
+            [
+                git_bin,
+                "-c",
+                f"core.ignorecase={ignorecase}",
+                "status",
+                "--porcelain",
+                "-uall",
+                "--ignored",
+            ],
+            cwd=sandbox,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        status_map: dict[str, str] = {}
+        for line in status_proc.stdout.splitlines():
+            code = line[:2]
+            rel_path = line[3:].strip('"')
+            status_map[rel_path] = code
+
+        for rel in allowed_paths:
+            chk = subprocess.run(
+                [git_bin, "-c", f"core.ignorecase={ignorecase}", "check-ignore", "-q", rel],
+                cwd=sandbox,
+                capture_output=True,
+                text=True,
+            )
+            assert chk.returncode == 1, f"Expected allowed (ignorecase={ignorecase}): {rel}"
+            assert status_map.get(rel) == "??", (
+                f"Expected untracked '??' (ignorecase={ignorecase}) for {rel}, "
+                f"got {status_map.get(rel)!r}"
+            )
+
+        for rel in ignored_paths:
+            chk = subprocess.run(
+                [git_bin, "-c", f"core.ignorecase={ignorecase}", "check-ignore", "-q", rel],
+                cwd=sandbox,
+                capture_output=True,
+                text=True,
+            )
+            assert chk.returncode == 0, f"Expected ignored (ignorecase={ignorecase}): {rel}"
+            assert status_map.get(rel) != "??", (
+                f"Expected ignored (not '??') for {rel} (ignorecase={ignorecase})"
+            )
+
+    # Confirm `git add --dry-run` on reports/figures under case-sensitive mode stages only figures
+    add_proc = subprocess.run(
+        [git_bin, "-c", "core.ignorecase=false", "add", "--dry-run", "reports/figures"],
+        cwd=sandbox,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    staged = {
+        line.removeprefix("add '").removesuffix("'")
+        for line in add_proc.stdout.splitlines()
+        if line.startswith("add '")
+    }
+    expected_figures = {p for p in allowed_paths if p.startswith("reports/figures/")}
+    assert staged == expected_figures
+
