@@ -96,8 +96,8 @@
     "non_negative_ok": true,
     "all_passed": true
   },
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e07_catboost.npy",
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e07_catboost_meta.json",
+  "oof_path": "models/oof_e07_catboost.npy",
+  "meta_path": "models/e07_catboost_meta.json",
   "feature_spec": {
     "filter_structural_zeros": true,
     "use_lag_rolling": true,
@@ -168,11 +168,11 @@
   ],
   "reference_wrmsse": 0.6968222420203661,
   "model_files": [
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e07_catboost_fold_0.cbm",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e07_catboost_fold_1.cbm",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e07_catboost_fold_2.cbm",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e07_catboost_fold_3.cbm",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e07_catboost_fold_4.cbm"
+    "models/e07_catboost_fold_0.cbm",
+    "models/e07_catboost_fold_1.cbm",
+    "models/e07_catboost_fold_2.cbm",
+    "models/e07_catboost_fold_3.cbm",
+    "models/e07_catboost_fold_4.cbm"
   ],
   "reproducibility": {
     "seed": 42,

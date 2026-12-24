@@ -96,8 +96,8 @@
     "non_negative_ok": true,
     "all_passed": true
   },
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e10_oof_ensemble.npy",
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e10_oof_ensemble_meta.json",
+  "oof_path": "models/oof_e10_oof_ensemble.npy",
+  "meta_path": "models/e10_oof_ensemble_meta.json",
   "candidate_names": [
     "E09_lightgbm_tuned",
     "E06a_lightgbm_tweedie_12",

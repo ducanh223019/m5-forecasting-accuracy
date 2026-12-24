@@ -26,7 +26,7 @@ import time
 import tracemalloc
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 import lightgbm as lgb
@@ -106,6 +106,46 @@ HIERARCHY_METADATA_COLS: tuple[str, ...] = (
     "store_id",
     "state_id",
 )
+
+
+_META_SINGLE_PATH_KEYS: tuple[str, ...] = (
+    "oof_path",
+    "fallback_oof_path",
+    "meta_path",
+    "optuna_study_path",
+)
+_META_LIST_PATH_KEYS: tuple[str, ...] = ("model_files",)
+
+
+def _to_portable_artifact_path(path: Path | str, project_root: Path) -> str:
+    """Chuyển đường dẫn artifact sang dạng tương đối POSIX (`models/...`) để di động đa HĐH."""
+    p = Path(path)
+    try:
+        return p.resolve().relative_to(project_root.resolve()).as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def _prepare_portable_meta_payload(
+    result: dict[str, Any],
+    project_root: Path,
+) -> dict[str, Any]:
+    """Tạo bản sao metadata có đường dẫn tương đối chuẩn POSIX để lưu đĩa an toàn giữa các HĐH."""
+    payload = dict(result)
+    for key in _META_SINGLE_PATH_KEYS:
+        val = payload.get(key)
+        if isinstance(val, (str, Path)) and str(val).strip():
+            payload[key] = _to_portable_artifact_path(val, project_root)
+    for key in _META_LIST_PATH_KEYS:
+        vals = payload.get(key)
+        if isinstance(vals, list):
+            payload[key] = [
+                _to_portable_artifact_path(v, project_root)
+                if isinstance(v, (str, Path)) and str(v).strip()
+                else v
+                for v in vals
+            ]
+    return payload
 
 
 @dataclass(frozen=True)
@@ -1131,7 +1171,12 @@ def run_e00_seasonal_naive(
     }
 
     with meta_path.open("w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, ensure_ascii=False)
+        json.dump(
+            _prepare_portable_meta_payload(result, paths.root),
+            fh,
+            indent=2,
+            ensure_ascii=False,
+        )
 
     if log_to_csv:
         notes = (
@@ -1343,7 +1388,12 @@ def run_e01_lightgbm_baseline(
     }
 
     with meta_path.open("w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, ensure_ascii=False)
+        json.dump(
+            _prepare_portable_meta_payload(result, paths.root),
+            fh,
+            indent=2,
+            ensure_ascii=False,
+        )
 
     if log_to_csv:
         notes = (
@@ -1704,7 +1754,7 @@ def run_training(
 
     Nạp dữ liệu hợp lệ qua `load_stage2_raw_tables(..., valid_end_day <= 1913)`, khóa cứng
     `data/processed/folds.csv` (không ghi đè, không đọc `sales_train_evaluation.csv`), chạy
-    Baseline Tầng 1 (`E00`), Baseline Tầng 2 (`E01`), 3 Sanity Checks và kiểm tra 4 chỉ số
+    Baseline Tầng 1 (`E00`), Baseline Tầng 2 (`E01`), 3 Sanity Checks và kiểm tra 3 chỉ số
     Satisficing theo ngưỡng cấu hình (hỗ trợ profile Colab `12288 MB` và local `24576 MB`).
 
     Tham số:
@@ -2736,7 +2786,12 @@ def _save_experiment_artifacts(
         **extra_meta,
     }
     with meta_path.open("w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, ensure_ascii=False)
+        json.dump(
+            _prepare_portable_meta_payload(result, paths.root),
+            fh,
+            indent=2,
+            ensure_ascii=False,
+        )
 
     if log_to_csv:
         record = ExperimentRecord(
@@ -3847,7 +3902,12 @@ def run_optuna_lgbm_experiment(
     res["optuna_search_time_sec"] = search_time_sec
     res["optuna_best_params"] = best_trial_params
     with Path(res["meta_path"]).open("w", encoding="utf-8") as fh:
-        json.dump(res, fh, indent=2, ensure_ascii=False)
+        json.dump(
+            _prepare_portable_meta_payload(res, paths.root),
+            fh,
+            indent=2,
+            ensure_ascii=False,
+        )
     try:
         storage_obj = getattr(study, "_storage", None)
         engine = getattr(storage_obj, "engine", None)
@@ -4356,16 +4416,52 @@ def run_e10_oof_blend_and_reconciliation(
     )
 
 
+def _extract_portable_basename(stored_path: str | Path) -> str:
+    """Trích tên tệp cuối bất kể chuỗi dùng dấu phân tách Windows (`\\`) hay POSIX (`/`)."""
+    normalized = str(stored_path).strip().replace("\\", "/")
+    if not normalized or normalized.endswith("/"):
+        return ""
+    return PurePosixPath(normalized).name
+
+
 def _resolve_artifact_path(stored_path: str | Path | None, fallback_dir: Path) -> Path | None:
-    """Tìm tệp artifact ở đường dẫn lưu sẵn hoặc dự phòng theo tên tệp trong `fallback_dir`."""
+    """Tìm tệp artifact từ đường dẫn tương đối/tuyệt đối hoặc dự phòng trong `fallback_dir`.
+
+    Hỗ trợ xuyên nền tảng Windows <-> Linux/macOS/Colab ngay cả khi tệp JSON cũ lưu đường dẫn
+    tuyệt đối Windows (`D:\\...\\file.npy`) hoặc đường dẫn tương đối POSIX (`models/file.npy`).
+    Với đường dẫn tương đối, ưu tiên phân giải theo thư mục gốc của `fallback_dir` trước CWD
+    để tránh nạp nhầm tệp từ thư mục làm việc hiện hành.
+    """
     if not stored_path:
         return None
-    raw_p = Path(str(stored_path))
-    if raw_p.is_file():
-        return raw_p
-    sibling = fallback_dir / raw_p.name
-    if sibling.is_file():
-        return sibling
+    raw_str = str(stored_path).strip()
+    if not raw_str:
+        return None
+
+    norm_str = raw_str.replace("\\", "/")
+    is_win_abs = len(norm_str) >= 2 and norm_str[1] == ":"
+    is_posix_abs = PurePosixPath(norm_str).is_absolute()
+    is_any_abs = is_win_abs or is_posix_abs
+
+    if is_any_abs:
+        raw_p = Path(raw_str)
+        if raw_p.is_file():
+            return raw_p
+    else:
+        rel_candidate = fallback_dir.parent / PurePosixPath(norm_str)
+        if rel_candidate.is_file():
+            return rel_candidate
+
+    basename = _extract_portable_basename(raw_str)
+    if basename:
+        sibling = fallback_dir / basename
+        if sibling.is_file():
+            return sibling
+
+    if not is_any_abs:
+        cwd_candidate = Path(raw_str)
+        if cwd_candidate.is_file():
+            return cwd_candidate
     return None
 
 
@@ -4380,6 +4476,17 @@ def _try_load_cached_meta(meta_path: Path) -> dict[str, Any] | None:
         return None
     data["oof_path"] = str(oof_p)
     data["meta_path"] = str(meta_path)
+    for opt_key in ("fallback_oof_path", "optuna_study_path"):
+        if opt_key in data and data[opt_key]:
+            resolved_opt = _resolve_artifact_path(data[opt_key], meta_path.parent)
+            if resolved_opt is not None:
+                data[opt_key] = str(resolved_opt)
+    if isinstance(data.get("model_files"), list):
+        resolved_models: list[str] = []
+        for mf in data["model_files"]:
+            resolved_mf = _resolve_artifact_path(mf, meta_path.parent)
+            resolved_models.append(str(resolved_mf) if resolved_mf is not None else str(mf))
+        data["model_files"] = resolved_models
     return data
 
 
@@ -4409,6 +4516,11 @@ def _normalize_selected_experiments(
         raise ValueError(
             f"Unknown Stage 4 experiment ID(s): {invalid}. "
             f"Valid IDs: {list(all_ids)} (or alias 'E06')."
+        )
+    if not selected:
+        raise ValueError(
+            "At least one valid Stage 4 experiment ID must be specified when "
+            f"`experiments` is provided. Valid IDs: {list(all_ids)} (or alias 'E06')."
         )
     return selected
 
@@ -4944,11 +5056,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_training(config=override_cfg, paths=paths)
         return 0
 
-    exp_list = (
-        [e.strip() for e in str(args.experiments).split(",") if e.strip()]
-        if args.experiments
-        else None
-    )
+    exp_list: list[str] | None = None
+    if args.experiments is not None:
+        exp_list = [e.strip() for e in str(args.experiments).split(",") if e.strip()]
+        if not exp_list:
+            parser.error("--experiments must specify at least one experiment ID (e.g., E02,E03).")
     summary = run_stage4_suite(
         config=override_cfg or {},
         paths=paths,

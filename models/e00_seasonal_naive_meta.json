@@ -99,7 +99,7 @@
   "oof_mean": 1.2773443460464478,
   "all_preds_finite": true,
   "train_mean_5fold": 1.1157566547393798,
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e00_seasonal_naive_7.npy",
-  "fallback_oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e00_seasonal_naive_28.npy",
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e00_seasonal_naive_meta.json"
+  "oof_path": "models/oof_e00_seasonal_naive_7.npy",
+  "fallback_oof_path": "models/oof_e00_seasonal_naive_28.npy",
+  "meta_path": "models/e00_seasonal_naive_meta.json"
 }

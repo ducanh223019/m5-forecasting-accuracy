@@ -153,13 +153,13 @@
     "verbose": -1
   },
   "decision": "keep",
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e01_lightgbm_tweedie.npy",
+  "oof_path": "models/oof_e01_lightgbm_tweedie.npy",
   "model_files": [
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e01_lgbm_fold_0.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e01_lgbm_fold_1.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e01_lgbm_fold_2.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e01_lgbm_fold_3.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e01_lgbm_fold_4.txt"
+    "models/e01_lgbm_fold_0.txt",
+    "models/e01_lgbm_fold_1.txt",
+    "models/e01_lgbm_fold_2.txt",
+    "models/e01_lgbm_fold_3.txt",
+    "models/e01_lgbm_fold_4.txt"
   ],
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e01_lightgbm_tweedie_meta.json"
+  "meta_path": "models/e01_lightgbm_tweedie_meta.json"
 }

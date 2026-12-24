@@ -1462,8 +1462,15 @@ def test_stage4_end_to_end_e02_to_e10_smoke_and_nested_lofo_blend(tmp_path: Path
         bst_chk.load_model(mf_str)
         assert bst_chk.num_boosted_rounds() == int(expected_trees)
 
-    # Kiểm tra Optuna study lưu đầy đủ và trọng số Nested LOFO tổng bằng 1.0.
+    # Kiểm tra Optuna study lưu đầy đủ, JSON trên đĩa dùng đường dẫn tương đối chuẩn POSIX,
+    # và trọng số Nested LOFO tổng bằng 1.0.
+    import json
+
     assert Path(summary["experiments"]["E09"]["optuna_study_path"]).is_file()
+    e09_disk = json.loads(Path(summary["experiments"]["E09"]["meta_path"]).read_text("utf-8"))
+    assert e09_disk["oof_path"] == "models/oof_e09_lightgbm_tuned.npy"
+    assert e09_disk["optuna_study_path"] == "models/e09_optuna_study.json"
+    assert all(p.startswith("models/") and "\\" not in p for p in e09_disk["model_files"])
     e10_meta = summary["experiments"]["E10"]
     w_sum = sum(e10_meta["consensus_weights"].values())
     assert w_sum == pytest.approx(1.0, abs=1e-6)
@@ -1742,7 +1749,7 @@ def test_stage4_cli_normalization_portable_cache_and_missing_e10_error(tmp_path:
     """Kiểm tra chuẩn hóa `--experiments`, nạp cache di động và báo lỗi thiếu OOF cho E10."""
     import json
 
-    # 1. Mở rộng bí danh `E06`, không phân biệt hoa/thường và báo lỗi mã không hợp lệ.
+    # 1. Mở rộng bí danh `E06`, không phân biệt hoa/thường và báo lỗi mã không hợp lệ hoặc rỗng.
     assert _normalize_selected_experiments(["e06", "E10"], ("E06a", "E06b")) == {
         "E06a",
         "E06b",
@@ -1750,27 +1757,95 @@ def test_stage4_cli_normalization_portable_cache_and_missing_e10_error(tmp_path:
     }
     with pytest.raises(ValueError, match="Unknown Stage 4 experiment ID"):
         _normalize_selected_experiments(["E99"], ("E06a", "E06b"))
+    with pytest.raises(ValueError, match="At least one valid Stage 4 experiment ID"):
+        _normalize_selected_experiments([], ("E06a", "E06b"))
+    with pytest.raises(ValueError, match="At least one valid Stage 4 experiment ID"):
+        _normalize_selected_experiments(["  ", ""], ("E06a", "E06b"))
 
-    # 2. `_try_load_cached_meta` tìm được file OOF cùng thư mục ngay cả khi `oof_path` cũ đã dời.
-    models_dir = tmp_path / "moved_models"
+    # 2. `_try_load_cached_meta` nạp được cả đường dẫn POSIX cũ, đường dẫn Windows tuyệt đối
+    #    (giả lập chạy trên Linux/Colab) và đường dẫn tương đối `models/...`, đồng thời phân giải
+    #    đủ `model_files`, `optuna_study_path`, `fallback_oof_path`.
+    from m5_forecasting.train import _extract_portable_basename, _prepare_portable_meta_payload
+
+    assert (
+        _extract_portable_basename(
+            r"D:\m5-forcasting-accuracy-team\m5-forecasting-accuracy\models\oof_e08_xgboost.npy"
+        )
+        == "oof_e08_xgboost.npy"
+    )
+    assert _extract_portable_basename("/nonexistent/old/path/oof_e08.npy") == "oof_e08.npy"
+    assert _extract_portable_basename("models/oof_e08.npy") == "oof_e08.npy"
+    assert _extract_portable_basename("/") == ""
+
+    project_dir = tmp_path / "portable_proj"
+    models_dir = project_dir / "models"
     models_dir.mkdir(parents=True)
     oof_file = models_dir / "oof_e02_lightgbm_tweedie.npy"
+    fb_file = models_dir / "oof_e00_seasonal_naive_28.npy"
+    model_file = models_dir / "e02_lgbm_fold_0.txt"
+    study_file = models_dir / "e09_optuna_study.json"
     np.save(oof_file, np.zeros((2, 3, 4), dtype=np.float32))
-    meta_file = models_dir / "e02_lightgbm_tweedie_meta.json"
-    meta_file.write_text(
-        json.dumps(
-            {
-                "exp_id": "E02",
-                "val_wrmsse_mean": 0.8,
-                "decision": "keep",
-                "oof_path": "/nonexistent/old/path/oof_e02_lightgbm_tweedie.npy",
-            }
-        ),
-        encoding="utf-8",
+    np.save(fb_file, np.zeros((2, 3, 4), dtype=np.float32))
+    model_file.write_text("dummy_model", encoding="utf-8")
+    study_file.write_text("{}", encoding="utf-8")
+
+    # 2a. Khử đường dẫn tuyệt đối khi ghi JSON ra đĩa bằng `_prepare_portable_meta_payload`.
+    portable_payload = _prepare_portable_meta_payload(
+        {
+            "exp_id": "E02",
+            "val_wrmsse_mean": 0.8,
+            "decision": "keep",
+            "oof_path": str(oof_file),
+            "fallback_oof_path": str(fb_file),
+            "optuna_study_path": str(study_file),
+            "model_files": [str(model_file)],
+            "meta_path": str(models_dir / "e02_lightgbm_tweedie_meta.json"),
+        },
+        project_dir,
     )
-    loaded = _try_load_cached_meta(meta_file)
-    assert loaded is not None
-    assert Path(loaded["oof_path"]) == oof_file
+    assert portable_payload["oof_path"] == "models/oof_e02_lightgbm_tweedie.npy"
+    assert portable_payload["model_files"] == ["models/e02_lgbm_fold_0.txt"]
+    assert portable_payload["optuna_study_path"] == "models/e09_optuna_study.json"
+    assert "\\" not in portable_payload["oof_path"]
+
+    meta_file = models_dir / "e02_lightgbm_tweedie_meta.json"
+    for stored_oof, stored_model, stored_study in (
+        (
+            "/nonexistent/old/path/oof_e02_lightgbm_tweedie.npy",
+            "/nonexistent/old/path/e02_lgbm_fold_0.txt",
+            "/nonexistent/old/path/e09_optuna_study.json",
+        ),
+        (
+            r"D:\private\win\models\oof_e02_lightgbm_tweedie.npy",
+            r"D:\private\win\models\e02_lgbm_fold_0.txt",
+            r"D:\private\win\models\e09_optuna_study.json",
+        ),
+        (
+            "models/oof_e02_lightgbm_tweedie.npy",
+            "models/e02_lgbm_fold_0.txt",
+            "models/e09_optuna_study.json",
+        ),
+    ):
+        meta_file.write_text(
+            json.dumps(
+                {
+                    "exp_id": "E02",
+                    "val_wrmsse_mean": 0.8,
+                    "decision": "keep",
+                    "oof_path": stored_oof,
+                    "fallback_oof_path": r"D:\private\win\models\oof_e00_seasonal_naive_28.npy",
+                    "optuna_study_path": stored_study,
+                    "model_files": [stored_model],
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = _try_load_cached_meta(meta_file)
+        assert loaded is not None
+        assert Path(loaded["oof_path"]) == oof_file
+        assert Path(loaded["fallback_oof_path"]) == fb_file
+        assert Path(loaded["optuna_study_path"]) == study_file
+        assert [Path(p) for p in loaded["model_files"]] == [model_file]
 
     # 3. Chạy chỉ `E10` khi thiếu OOF ứng viên phải báo `FileNotFoundError`, không bỏ qua im lặng.
     raw_dir = tmp_path / "empty_e10" / "data_raw"
@@ -1837,7 +1912,8 @@ def test_train_cli_mode_routing_and_baseline_flag_guard(
     """Kiểm tra CLI `m5_forecasting.train.main` điều phối `baseline`/`stage4` và chặn cờ sai."""
     from m5_forecasting import train as train_mod
 
-    # 1. Không cho phép `--experiments` hoặc `--force` trong chế độ `--mode baseline`.
+    # 1. Không cho phép `--experiments` hoặc `--force` trong chế độ `--mode baseline`,
+    #    và từ chối `--experiments` rỗng/toàn khoảng trắng trong chế độ `--mode stage4`.
     with pytest.raises(SystemExit) as exc_exp:
         train_mod.main(["--mode", "baseline", "--experiments", "E02"])
     assert exc_exp.value.code == 2
@@ -1845,6 +1921,17 @@ def test_train_cli_mode_routing_and_baseline_flag_guard(
     with pytest.raises(SystemExit) as exc_force:
         train_mod.main(["--mode", "baseline", "--force"])
     assert exc_force.value.code == 2
+
+    with pytest.raises(SystemExit) as exc_empty:
+        train_mod.main(["--mode", "stage4", "--experiments", ""])
+    assert exc_empty.value.code == 2
+
+    with pytest.raises(SystemExit) as exc_blank:
+        train_mod.main(["--mode", "stage4", "--experiments", " , "])
+    assert exc_blank.value.code == 2
+
+    with pytest.raises(FileNotFoundError, match="Configuration file not found"):
+        train_mod.main(["--mode", "stage4", "--config", "configs/nonexistent_stage4.yaml"])
 
     # 2. Điều phối `--mode baseline` sang `run_training()` với cấu hình YAML tùy chỉnh.
     cfg_file = tmp_path / "override.yaml"
@@ -1893,3 +1980,11 @@ def test_train_cli_mode_routing_and_baseline_flag_guard(
     assert recorded["stage4_cfg"] == {"project": {"seed": 99}}
     assert recorded["stage4_experiments"] == ["E02", "E03"]
     assert recorded["stage4_force"] is True
+
+    # 3. Chạy `--mode stage4` từ ngoài repo vẫn phân giải đúng `configs/stage4.yaml`.
+    monkeypatch.chdir(tmp_path)
+    assert train_mod.main(["--mode", "stage4"]) == 0
+    assert isinstance(recorded["stage4_cfg"], dict)
+    assert "stage4" in recorded["stage4_cfg"]
+    assert recorded["stage4_experiments"] is None
+    assert recorded["stage4_force"] is False

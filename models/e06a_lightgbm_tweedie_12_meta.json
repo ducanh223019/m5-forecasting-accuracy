@@ -96,8 +96,8 @@
     "non_negative_ok": true,
     "all_passed": true
   },
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e06a_lightgbm_tweedie_12.npy",
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e06a_lightgbm_tweedie_12_meta.json",
+  "oof_path": "models/oof_e06a_lightgbm_tweedie_12.npy",
+  "meta_path": "models/e06a_lightgbm_tweedie_12_meta.json",
   "feature_spec": {
     "filter_structural_zeros": true,
     "use_lag_rolling": true,
@@ -186,11 +186,11 @@
   ],
   "reference_wrmsse": 0.6968222420203661,
   "model_files": [
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e06a_lgbm_fold_0.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e06a_lgbm_fold_1.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e06a_lgbm_fold_2.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e06a_lgbm_fold_3.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e06a_lgbm_fold_4.txt"
+    "models/e06a_lgbm_fold_0.txt",
+    "models/e06a_lgbm_fold_1.txt",
+    "models/e06a_lgbm_fold_2.txt",
+    "models/e06a_lgbm_fold_3.txt",
+    "models/e06a_lgbm_fold_4.txt"
   ],
   "reproducibility": {
     "seed": 42,

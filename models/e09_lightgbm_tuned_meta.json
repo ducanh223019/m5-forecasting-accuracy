@@ -96,8 +96,8 @@
     "non_negative_ok": true,
     "all_passed": true
   },
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e09_lightgbm_tuned.npy",
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_lightgbm_tuned_meta.json",
+  "oof_path": "models/oof_e09_lightgbm_tuned.npy",
+  "meta_path": "models/e09_lightgbm_tuned_meta.json",
   "feature_spec": {
     "filter_structural_zeros": true,
     "use_lag_rolling": true,
@@ -189,11 +189,11 @@
   ],
   "reference_wrmsse": 0.6968222420203661,
   "model_files": [
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_lgbm_fold_0.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_lgbm_fold_1.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_lgbm_fold_2.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_lgbm_fold_3.txt",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_lgbm_fold_4.txt"
+    "models/e09_lgbm_fold_0.txt",
+    "models/e09_lgbm_fold_1.txt",
+    "models/e09_lgbm_fold_2.txt",
+    "models/e09_lgbm_fold_3.txt",
+    "models/e09_lgbm_fold_4.txt"
   ],
   "reproducibility": {
     "seed": 42,
@@ -212,7 +212,7 @@
       "pandera": "0.37.1"
     }
   },
-  "optuna_study_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e09_optuna_study.json",
+  "optuna_study_path": "models/e09_optuna_study.json",
   "optuna_search_time_sec": 2708.687265100002,
   "optuna_best_params": {
     "learning_rate": 0.0771490849617587,

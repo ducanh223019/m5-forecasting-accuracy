@@ -96,8 +96,8 @@
     "non_negative_ok": true,
     "all_passed": true
   },
-  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e08_xgboost.npy",
-  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e08_xgboost_meta.json",
+  "oof_path": "models/oof_e08_xgboost.npy",
+  "meta_path": "models/e08_xgboost_meta.json",
   "feature_spec": {
     "filter_structural_zeros": true,
     "use_lag_rolling": true,
@@ -176,11 +176,11 @@
   ],
   "reference_wrmsse": 0.6968222420203661,
   "model_files": [
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e08_xgboost_fold_0.ubj",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e08_xgboost_fold_1.ubj",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e08_xgboost_fold_2.ubj",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e08_xgboost_fold_3.ubj",
-    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e08_xgboost_fold_4.ubj"
+    "models/e08_xgboost_fold_0.ubj",
+    "models/e08_xgboost_fold_1.ubj",
+    "models/e08_xgboost_fold_2.ubj",
+    "models/e08_xgboost_fold_3.ubj",
+    "models/e08_xgboost_fold_4.ubj"
   ],
   "reproducibility": {
     "seed": 42,
