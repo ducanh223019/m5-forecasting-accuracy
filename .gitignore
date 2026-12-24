@@ -26,18 +26,24 @@ data_raw/*
 !data_raw/README.md
 data_raw/*.csv
 
-# CCDS v2 data & model artifacts (keep .gitkeep & MODEL_CARD.md)
+# CCDS v2 data & model artifacts (track trained GD3-4 models/OOF/meta; ignore transient fold checkpoints)
 data/interim/*
 !data/interim/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
 !data/processed/folds.csv
-models/*
-!models/.gitkeep
-!models/MODEL_CARD.md
-reports/figures/*
+models/.checkpoints/
+
+# Allow figures in reports/figures/ and all nested subfolders (e.g., GD1-2/, GD3-4/)
+reports/figures/**
+!reports/figures/**/
 !reports/figures/.gitkeep
-!reports/figures/*.png
+!reports/figures/**/*.png
+!reports/figures/**/*.jpg
+!reports/figures/**/*.jpeg
+!reports/figures/**/*.svg
+!reports/figures/**/*.pdf
+!reports/figures/**/*.webp
 
 # Local environment & OS artifacts
 .env

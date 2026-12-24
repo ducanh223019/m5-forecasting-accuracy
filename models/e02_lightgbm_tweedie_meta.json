@@ -1,0 +1,192 @@
+{
+  "exp_id": "E02",
+  "hypothesis": "Loc so 0 cau truc (chi giu dong SKU da mo ban trong Train fold)",
+  "model_name": "lightgbm_tweedie",
+  "val_wrmsse_mean": 0.8435052306058841,
+  "val_wrmsse_std": 0.06204464354689385,
+  "fold_wrmsse": [
+    0.9068453005943397,
+    0.8347772861555287,
+    0.9106436994598113,
+    0.8228814542903228,
+    0.7423784125294184
+  ],
+  "fold_level_wrmsse": {
+    "0": {
+      "1": 0.6068416628262185,
+      "2": 0.6484257034227916,
+      "3": 0.7767797151255712,
+      "4": 0.6941477394966491,
+      "5": 0.854618412978162,
+      "6": 0.7868847006539907,
+      "7": 0.9094131268989962,
+      "8": 0.8861428753979848,
+      "9": 0.9713157798848747,
+      "10": 1.3220254366050814,
+      "11": 1.2493180083642912,
+      "12": 1.176230445477466
+    },
+    "1": {
+      "1": 0.5362376006147209,
+      "2": 0.6005932927236683,
+      "3": 0.6890902630365078,
+      "4": 0.5731675114296221,
+      "5": 0.7479610365243815,
+      "6": 0.6928404136853527,
+      "7": 0.8167848633566915,
+      "8": 0.7991327763681384,
+      "9": 0.9118769023426172,
+      "10": 1.2681613345408065,
+      "11": 1.2190538389004677,
+      "12": 1.1624276003433691
+    },
+    "2": {
+      "1": 0.7240008046001527,
+      "2": 0.7166053720987702,
+      "3": 0.7666017785430026,
+      "4": 0.7228064169452166,
+      "5": 0.81122381742395,
+      "6": 0.750330608237719,
+      "7": 0.8258416402811082,
+      "8": 0.8313249539991331,
+      "9": 0.8922313002564954,
+      "10": 1.3762220912543535,
+      "11": 1.296383008687566,
+      "12": 1.2141526011902686
+    },
+    "3": {
+      "1": 0.5867187859196854,
+      "2": 0.6505890325937635,
+      "3": 0.7376725783557676,
+      "4": 0.604803980896994,
+      "5": 0.665587187093015,
+      "6": 0.7056942950723832,
+      "7": 0.754637459787137,
+      "8": 0.8176357967201306,
+      "9": 0.8676541003549059,
+      "10": 1.187504305976233,
+      "11": 1.168527394979347,
+      "12": 1.1275525337345105
+    },
+    "4": {
+      "1": 0.4965946600383579,
+      "2": 0.5366116778838577,
+      "3": 0.6119556626781523,
+      "4": 0.5209161330655387,
+      "5": 0.6055913388354268,
+      "6": 0.5980106639004459,
+      "7": 0.676258121019556,
+      "8": 0.7001653266504051,
+      "9": 0.7722079535385244,
+      "10": 1.15325912072355,
+      "11": 1.138395789991936,
+      "12": 1.098574502027269
+    }
+  },
+  "train_time_sec": 1330.7282806000003,
+  "peak_ram_mb": 4500.16796875,
+  "min_pred": 0.00121562578715384,
+  "oof_mean": 1.245352029800415,
+  "all_preds_finite": true,
+  "decision": "keep",
+  "notes": "obj=tweedie; p=1.1; n_feats=17; n_est=200; best_iters=[200, 200, 200, 200, 200]; delta_vs_ref=-0.0061; folds=[0.9068, 0.8348, 0.9106, 0.8229, 0.7424]",
+  "satisficing": {
+    "train_time_ok": true,
+    "ram_ok": true,
+    "non_negative_ok": true,
+    "all_passed": true
+  },
+  "oof_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\oof_e02_lightgbm_tweedie.npy",
+  "meta_path": "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e02_lightgbm_tweedie_meta.json",
+  "feature_spec": {
+    "filter_structural_zeros": true,
+    "use_lag_rolling": false,
+    "use_loo_te": false,
+    "use_price_snap_interactions": false
+  },
+  "feature_names": [
+    "item_id",
+    "dept_id",
+    "cat_id",
+    "store_id",
+    "state_id",
+    "wday",
+    "month",
+    "year",
+    "mday",
+    "event_name_1",
+    "event_type_1",
+    "event_name_2",
+    "event_type_2",
+    "snap_CA",
+    "snap_TX",
+    "snap_WI",
+    "sell_price"
+  ],
+  "lgb_params": {
+    "objective": "tweedie",
+    "tweedie_variance_power": 1.1,
+    "metric": "rmse",
+    "learning_rate": 0.05,
+    "num_leaves": 63,
+    "min_child_samples": 50,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "random_state": 42,
+    "data_random_seed": 42,
+    "feature_fraction_seed": 42,
+    "bagging_seed": 42,
+    "deterministic": true,
+    "force_col_wise": true,
+    "n_jobs": -1,
+    "verbose": -1
+  },
+  "n_estimators_budget": 200,
+  "early_stopping_rounds": 50,
+  "fold_best_iterations": [
+    200,
+    200,
+    200,
+    200,
+    200
+  ],
+  "fold_times_sec": [
+    258.8149771999997,
+    257.81399240000246,
+    259.6847548000005,
+    278.7219183999987,
+    275.07272620000003
+  ],
+  "fold_train_rows": [
+    41760422,
+    42613542,
+    43466893,
+    44320517,
+    45174237
+  ],
+  "reference_wrmsse": 0.8496027796592591,
+  "model_files": [
+    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e02_lgbm_fold_0.txt",
+    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e02_lgbm_fold_1.txt",
+    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e02_lgbm_fold_2.txt",
+    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e02_lgbm_fold_3.txt",
+    "D:\\m5-forcasting-accuracy-team\\m5-forecasting-accuracy\\models\\e02_lgbm_fold_4.txt"
+  ],
+  "reproducibility": {
+    "seed": 42,
+    "python_version": "3.12.16",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "packages": {
+      "numpy": "2.5.5",
+      "pandas": "3.1.1",
+      "scikit-learn": "1.9.1",
+      "scipy": "1.18.1",
+      "lightgbm": "4.7.0",
+      "catboost": "1.2.10",
+      "xgboost": "3.5.0",
+      "optuna": "5.1.0",
+      "pandera": "0.37.1"
+    }
+  }
+}
