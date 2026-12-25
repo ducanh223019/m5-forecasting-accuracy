@@ -434,9 +434,7 @@ def test_hierarchy_weights_and_evaluation_retain_window_inactive_series() -> Non
     """Kiểm tra trọng số và đánh giá vẫn giữ chuỗi vắng mặt ở cửa sổ cuối (trọng số `0.0`)."""
     train_df, val_true_df, val_pred_df = _build_synthetic_hierarchy_frames()
     # Chỉ giữ `ITEM_4` đến `d_num <= 5` để vắng mặt khỏi 4 ngày cuối (`7..10`) của tập `train`.
-    filtered_train = train_df[
-        ~((train_df["item_id"] == "ITEM_4") & (train_df["d_num"] > 5))
-    ].copy()
+    filtered_train = train_df[~((train_df["item_id"] == "ITEM_4") & (train_df["d_num"] > 5))].copy()
 
     weights_df = compute_m5_hierarchy_weights(filtered_train, window_days=4)
     assert weights_df["weight"].sum() == pytest.approx(1.0)
@@ -1000,3 +998,37 @@ def test_stage5_eda_shap_alignment_recovers_known_multipliers(
     snap = out.loc[out["pattern"] == "SNAP", "shap_factor"].dropna()
     assert len(snap) > 0
     assert snap.to_numpy() == pytest.approx(np.full(len(snap), 1.1))
+
+
+@pytest.fixture(scope="module")
+def e08_demo():
+    """Nạp mô hình cuối một lần; bỏ qua nếu máy không có file mô hình hoặc dữ liệu thô."""
+    from m5_forecasting.demo import E08Demo
+
+    try:
+        return E08Demo()
+    except FileNotFoundError as exc:
+        pytest.skip(str(exc))
+
+
+def test_demo_e08_matches_locked_test_forecast(e08_demo) -> None:
+    """Dự báo trong demo phải trùng dự báo đã khóa và được chấm trên tập Test."""
+    locked_path = e08_demo.paths.reports_dir / "final_E08" / "du_bao_test.npz"
+    locked = np.load(locked_path)["E08"]
+    for (store, item), series in list(e08_demo.index.items())[::1500]:
+        request = ForecastRequest(
+            store_id=store,
+            item_id=item,
+            start_date="2016-04-25",
+            recent_sales=e08_demo.recent_sales(store, item),
+        )
+        np.testing.assert_allclose(e08_demo.predict(request), locked[series], atol=1e-5)
+
+
+def test_demo_e08_rejects_unknown_series_and_other_start_dates(e08_demo) -> None:
+    """Chuỗi không tồn tại hoặc ngày bắt đầu khác kỳ Test đều bị từ chối."""
+    base = {"store_id": "CA_1", "item_id": "FOODS_3_064", "recent_sales": [1.0] * 7}
+    with pytest.raises(ValueError):
+        e08_demo.predict(ForecastRequest(**base, start_date="2016-05-01"))
+    with pytest.raises(ValueError):
+        e08_demo.series_index("CA_1", "KHONG_CO")
