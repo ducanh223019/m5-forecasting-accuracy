@@ -117,12 +117,24 @@ Cả hai khoảng tin cậy đều nằm dưới 0, nên `E08` tốt hơn hai m�
 
 ## 4. Căn cứ chọn mô hình cuối
 
-| Mô hình | WRMSSE | Fold 4 |
-| :-- | :-: | :-: |
-| `E08` XGBoost | 0,668 ± 0,062 | **0,550** |
-| `E10` ghép `E08` với LightGBM đã tinh chỉnh, nhân hệ số ngành hàng | **0,665 ± 0,040** | 0,592 |
+Tiêu chí chính là WRMSSE trung bình trên 5 fold, kèm các ngưỡng bắt buộc: thời gian huấn luyện không quá 2.700 giây, RAM đỉnh trong giới hạn và dự báo không âm. Tập Test không dùng để chọn.
 
-Chọn `E08` vì ba lý do: hiệu `E10 − E08` chỉ −0,003 với CI 95% [−0,052; +0,046] và p = 0,51; `E10` thua ở fold 4, fold gần tập Test nhất; và `E10` phải bảo trì hai mô hình. Đổi lại, `E10` ổn định hơn giữa các fold. Quyết định chỉ dựa trên kiểm định, trước khi mở Test.
+| Ứng viên | WRMSSE | Fold 4 | Thời gian | RAM đỉnh |
+| :-- | :-: | :-: | :-: | :-: |
+| `E05` LightGBM | 0,697 ± 0,069 | 0,573 | 1.489 s | 11.352 MB |
+| `E09` LightGBM đã tinh chỉnh | 0,681 ± 0,064 | 0,556 | 2.264 s | 11.092 MB |
+| **`E08` XGBoost** | 0,668 ± 0,062 | **0,550** | 596 s | 13.579 MB |
+| `E10` ghép `E08` và `E09`, nhân hệ số ngành hàng | **0,665 ± 0,040** | 0,592 | **2.966 s** | 13.579 MB |
+
+`E10` có điểm trung bình thấp nhất và ổn định hơn giữa các fold, nhưng không được chọn:
+
+1. **Vượt ngưỡng thời gian:** tính cả `E08`, `E09` và bước ghép là 2.966 giây.
+2. **Chưa có bằng chứng tốt hơn:** hiệu `E10 − E08` chỉ −0,003, CI 95% [−0,052; +0,046], p = 0,51.
+3. **Thua ở fold 4** (fold gần tập Test nhất), và phải bảo trì hai mô hình.
+
+Fold 4 và độ phức tạp là tiêu chí phụ, dùng khi hai điểm trung bình gần nhau.
+
+**Ngưỡng RAM áp dụng là của máy cục bộ (24.576 MB).** `E08` vượt ngưỡng 12.288 MB của Colab; nếu áp ngưỡng Colab thì `E08` bị loại và ứng viên tốt nhất còn lại là `E09` (0,681). Thời gian của `E09` trong bảng chưa gồm 2.709 giây tìm tham số bằng Optuna.
 
 ## 5. Kết quả trên tập Test
 
