@@ -12,7 +12,7 @@ Tài liệu này trả lời hai câu hỏi: mô hình `E08` dựa vào đâu đ
 ## 1. Cách làm
 
 - **Mô hình:** XGBoost `E08`, mỗi fold dùng đúng mô hình của fold đó.
-- **Dữ liệu:** 4.000 dòng ngẫu nhiên mỗi fold, tổng 20.000 dòng, chỉ lấy SKU đã mở bán. Tập Test chưa mở.
+- **Dữ liệu:** 4.000 dòng ngẫu nhiên mỗi fold, tổng 20.000 dòng, chỉ lấy SKU đã mở bán. Không dùng tập Test.
 - **Công cụ:** SHAP tính bằng `pred_contribs` của XGBoost. Trước khi tính, chương trình kiểm tra mô hình tái tạo đúng OOF đã lưu.
 - **Cách đọc:** SHAP cộng ở thang log, nên `phi` nghĩa là nhân dự báo với `exp(phi)`. Ví dụ hệ số 1,18 là đẩy dự báo lên 18%.
 
