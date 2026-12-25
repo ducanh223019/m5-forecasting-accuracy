@@ -328,15 +328,61 @@ Hai ví dụ được chọn theo lịch sử bán đến `d_1913`, không theo 
 
 ## 11. Chi phí tính toán
 
+### 11.1 Thời gian train của các thí nghiệm (lượt chạy gốc, 5 fold)
+
+| Thí nghiệm | Nội dung | Thời gian train (s) | RAM đỉnh (MB) | WRMSSE |
+| :-- | :-- | :-: | :-: | :-: |
+| `E00` | Seasonal Naive | 9,8 | 1.537 | 1,124 |
+| `E01` | LightGBM cơ sở | 2.000,5 | 6.329 | 0,850 |
+| `E02` | Lọc số 0 cấu trúc | 1.330,7 | 4.500 | 0,844 |
+| `E03` | Thêm lag và rolling | 2.184,9 | 9.676 | 0,701 |
+| `E04` | Thêm target encoding (loại) | 1.635,2 | 10.120 | 0,786 |
+| `E05` | Thêm đặc trưng giá, SNAP, sự kiện | 1.488,6 | 11.352 | 0,697 |
+| `E06a` | Tweedie p = 1,2 | 1.484,6 | 11.761 | 0,698 |
+| `E06b` | Poisson | 1.657,7 | 11.361 | 0,742 |
+| `E07` | CatBoost (GPU) | 845,7 | 11.919 | 0,774 |
+| **`E08`** | **XGBoost (GPU)** | **595,6** | 13.579 | **0,668** |
+| `E09` | LightGBM tinh chỉnh | 2.263,9 | 11.092 | 0,681 |
+| `E10` | Riêng bước ghép mô hình | 106,9 | 1.675 | 0,665 |
+
+`E09` cần thêm 2.708,7 giây tìm tham số bằng Optuna. Các thí nghiệm không cùng thiết bị (`E07`, `E08` dùng GPU), nên **không so tốc độ giữa các thuật toán bằng bảng này**.
+
+### 11.2 Đo lại trên cùng một máy, chỉ dùng CPU
+
+Intel Core i9-14900K, 30,6 GB RAM. Thời gian train gồm dựng đặc trưng, huấn luyện, dự báo và chấm 5 fold, không gồm nạp CSV.
+
+| Mô hình | Train 5 fold (s) | RAM đỉnh (MB) | 1 mặt hàng × 28 ngày, p50 / p95 (ms) | 30.490 chuỗi × 28 ngày (ms) |
+| :-- | :-: | :-: | :-: | :-: |
+| Seasonal Naive | 4,7 | 4.016 | 0,002 / 0,003 | 0,3 |
+| LightGBM cơ sở | 883,6 | 7.441 | 0,18 / 0,21 | 467 |
+| **`E08`** | 2.297,8 | 19.621 | **0,13 / 0,14** | **175** |
+| `E09` | 933,5 | 16.039 | 0,17 / 0,18 | 636 |
+| `E10`, đầu-cuối | **3.270,9** | 19.621 | 0,38 / 0,42 | 861 |
+
+Trên CPU, `E08` train chậm hơn `E09` khoảng 2,5 lần nhưng dự báo nhanh nhất trong các mô hình có học. Mỗi mô hình chỉ đo một lượt train; `E08` bị dừng hai lần do gần hết RAM rồi chạy tiếp, nên số của nó có thể hơi cao.
+
+### 11.3 Thời gian dự báo
+
+| Bước | Thời gian |
+| :-- | :-: |
+| Nạp dữ liệu (một lần) | 5,5 giây |
+| Dựng đặc trưng (một lần) | 12,5 giây |
+| Dự báo 1 mặt hàng × 28 ngày, mô hình cuối | 0,21 ms (p95: 0,32 ms) |
+| Một lượt trong demo, gồm đọc đặc trưng | khoảng 3 ms |
+
+Số mili giây chỉ tính khi đặc trưng đã có sẵn, không gồm thời gian dựng đặc trưng.
+
+### 11.4 Mô hình cuối và các ngưỡng
+
+Mô hình cuối (`d_1..d_1913`, CPU, 212 cây) train trong **336,4 giây**, RAM đỉnh **17.079 MB**. Thử nghiệm `E08-W` cần train thêm 15 mô hình, khoảng 18 phút trên RTX 5070 Ti.
+
 | Ràng buộc | Đo được | Ngưỡng | Kết quả |
 | :-- | :-: | :-: | :-: |
-| Huấn luyện 5 fold của `E08` (GPU) | 595,6 giây | ≤ 2.700 giây | Đạt |
-| RAM đỉnh khi huấn luyện mô hình cuối (CPU) | 17.079 MB | ≤ 12.288 MB (Colab) | **Không đạt** |
+| Train 5 fold của `E08` | 595,6 s (GPU); 2.297,8 s (CPU) | ≤ 2.700 s | Đạt |
+| RAM đỉnh, mô hình cuối | 17.079 MB | ≤ 12.288 MB (Colab) | **Không đạt** |
 | | | ≤ 24.576 MB (máy cục bộ) | Đạt |
 | Dự báo không âm, không NaN | nhỏ nhất 0,019 | ≥ 0 | Đạt |
 | Mặt hàng mới so với Seasonal Naive | 0,73 lần | ≤ 1,25 lần | Đạt |
-
-Mô hình cuối huấn luyện trong 336,4 giây; dự báo một chuỗi 28 ngày khi đã có đặc trưng mất 0,21 ms (p95: 0,32 ms).
 
 ## 12. Hạn chế và hướng cải thiện
 
