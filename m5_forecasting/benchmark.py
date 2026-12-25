@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gc
 import json
 import os
 import platform
-import resource
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -29,6 +29,7 @@ from typing import Any
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
+import psutil
 import xgboost as xgb
 
 from m5_forecasting.config import M5Paths
@@ -50,6 +51,7 @@ from m5_forecasting.stage5 import (
 )
 from m5_forecasting.train import (
     E01FeatureBuilder,
+    get_process_peak_wset_mb,
     run_e00_seasonal_naive,
     run_e01_lightgbm_baseline,
 )
@@ -64,19 +66,33 @@ BENCHMARK_FOLD = 4
 
 
 def describe_machine() -> dict[str, Any]:
-    """Trả về CPU, số luồng và RAM để mỗi dòng kết quả tự ghi phần cứng."""
-    cpu = platform.processor()
+    """Trả về CPU, số luồng và RAM tương thích Windows + Linux để mỗi dòng tự ghi phần cứng."""
+    cpu = platform.processor() or platform.machine()
     cpuinfo = Path("/proc/cpuinfo")
     if cpuinfo.is_file():
         names = [ln for ln in cpuinfo.read_text().splitlines() if ln.startswith("model name")]
         cpu = names[0].split(":", 1)[1].strip() if names else cpu
-    ram_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3
+    elif os.name == "nt":
+        try:
+            import winreg
+
+            key_path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+                val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+                if str(val).strip():
+                    cpu = str(val).strip()
+        except OSError:
+            pass
+    ram_gb = psutil.virtual_memory().total / 1024**3
     return {"cpu": cpu, "threads": os.cpu_count(), "ram_gb": round(ram_gb, 1), "device": "cpu"}
 
 
 def peak_ram_mb() -> float:
-    """RAM đỉnh của tiến trình theo hệ điều hành (Linux trả về KB)."""
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    """RAM đỉnh của tiến trình theo hệ điều hành (Windows + Linux, dự phòng RSS)."""
+    os_peak = get_process_peak_wset_mb()
+    if os_peak is not None and os_peak > 0.0:
+        return float(os_peak)
+    return float(psutil.Process().memory_info().rss / (1024.0 * 1024.0))
 
 
 def run_training_benchmark(exp_id: str, work_dir: Path) -> dict[str, Any]:
@@ -147,6 +163,7 @@ def run_training_benchmark(exp_id: str, work_dir: Path) -> dict[str, Any]:
     else:
         raise ValueError(f"Unsupported experiment: {exp_id}")
 
+    gc.collect()
     logged = pd.read_csv(paths.reports_dir / "experiments.csv").set_index("exp_id").loc[exp_id]
     return {
         "exp_id": exp_id,
@@ -225,6 +242,7 @@ def run_inference_benchmark(
         prep["load_data"].append(loaded - start)
         prep["build_features"].append(built - loaded)
         prep["load_model_e08"].append(time.perf_counter() - built)
+        gc.collect()
     prep_rows = [
         {
             "step": step,

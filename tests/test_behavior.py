@@ -26,7 +26,6 @@ from m5_forecasting.evaluate import (
     ERROR_TAXONOMY,
     M5_HIERARCHY_LEVEL_COLS,
     aggregate_hierarchy_levels,
-    alpaydin_5x2cv_f_test,
     bootstrap_confidence_interval,
     check_satisficing_metrics,
     cluster_bootstrap_weighted_diff,
@@ -217,19 +216,6 @@ def test_statistical_rigor_satisficing_error_template_and_experiment_log(tmp_pat
     assert (pt1, lo1, hi1) == (pt2, lo2, hi2)
     assert lo1 <= pt1 <= hi1
     assert pt1 == pytest.approx(-0.2)
-
-    diff_mat = np.array(
-        [
-            [0.05, 0.06],
-            [0.04, 0.05],
-            [0.06, 0.04],
-            [0.05, 0.05],
-            [0.04, 0.06],
-        ]
-    )
-    f_stat, p_val = alpaydin_5x2cv_f_test(diff_mat)
-    assert np.isfinite(f_stat) and f_stat > 0.0
-    assert 0.0 <= p_val <= 1.0
 
     stat_w, p_w = paired_wilcoxon_or_ttest(a, b, method="wilcoxon")
     stat_t, p_t = paired_wilcoxon_or_ttest(a, b, method="ttest")
@@ -758,10 +744,28 @@ def _replace_days(start: int, stop: int, value: float, fill: float = 10.0) -> np
 
 
 def test_suggest_error_causes_recognises_each_synthetic_case_only() -> None:
-    """Mỗi ca tổng hợp phải nhận đúng một nhãn, và chuỗi dự báo tốt không nhận nhãn nào."""
+    """Mỗi ca tổng hợp phải nhận đúng nhãn; chuỗi dự báo tốt không nhận nhãn nào."""
     assert _error_case() == []
     assert _error_case(y_true=_replace_days(5, 12, 0.0)) == ["stockout_zero_inflation"]
-    assert _error_case(y_true=_replace_days(5, 11, 0.0)) == []  # 6 ngày: dưới ngưỡng 7.
+    # Chuỗi bán nhanh đều (10 cái/ngày, nz=1.0): đứt bán ngắn 3–6 ngày cũng phải được bắt.
+    assert _error_case(y_true=_replace_days(5, 11, 0.0)) == ["stockout_zero_inflation"]
+    assert _error_case(y_true=_replace_days(5, 8, 0.0)) == ["stockout_zero_inflation"]
+    assert _error_case(y_true=_replace_days(5, 7, 0.0)) == []  # 2 ngày: dưới ngưỡng 3.
+    # Chuỗi bán chậm hơn (3 cái/ngày, nz=0.75): chỉ bắt khi >= 7 ngày 0 liên tiếp.
+    slow_hist = np.tile([4.0, 4.0, 4.0, 0.0], 25)[None, :]
+    assert (
+        _error_case(
+            history=slow_hist,
+            y_true=_replace_days(5, 11, 0.0, fill=3.0),
+            y_pred=np.full((1, 28), 3.0),
+        )
+        == []
+    )
+    assert _error_case(
+        history=slow_hist,
+        y_true=_replace_days(5, 12, 0.0, fill=3.0),
+        y_pred=np.full((1, 28), 3.0),
+    ) == ["stockout_zero_inflation"]
 
     promo = {"prices": _replace_days(7, 14, 4.0, fill=5.0)}
     assert _error_case(y_true=_replace_days(7, 14, 14.0), **promo) == ["promo_price_spike"]

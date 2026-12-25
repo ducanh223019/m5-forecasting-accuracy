@@ -33,6 +33,9 @@ dev = [
     "ruff>=0.4",
     "ipykernel>=6.29",
 ]
+dl = [
+    "torch>=2.3",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

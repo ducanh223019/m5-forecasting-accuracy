@@ -1,0 +1,7 @@
+model,perturbed_cols,drop_pct,pass_rate,total_ratio,total_change_pct
+E08_fold4,sell_price,20,0.6432,0.9933,-0.67
+E08_fold4,price_rel_to_hist,20,0.4062,0.8607,-13.93
+E08_fold4,price_momentum_7d,20,0.594,0.8871,-11.29
+E08_fold4,price_rel_to_max,20,0.4472,0.9741,-2.59
+E08_fold4,price_rel_to_dept,20,0.6375,0.9805,-1.95
+E08_fold4,ALL_5_PRICE_COLS,20,0.4905,0.7711,-22.89

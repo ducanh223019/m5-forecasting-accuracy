@@ -9,11 +9,13 @@ không âm (`>= 0.0`), chạy hoàn toàn cục bộ (offline) không cần hạ
 from __future__ import annotations
 
 import datetime
+import gc
 import json
 import math
 import os
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -139,6 +141,49 @@ def predict_single_series(
     )
 
 
+def ensure_test_features(paths: M5Paths) -> Path:
+    """Dựng lại `features_test.npy` (gitignored) sạch từ `d_1..d_1913` nếu thiếu trên đĩa.
+
+    Chỉ đọc `sales_train_validation.csv`, `calendar.csv` và `sell_prices.csv` (không đụng nhãn Test
+    hay `khoa_cau_hinh.json`), giữ đúng pipeline `E08` (`use_full_calendar_events=False`).
+    """
+    final_dir = paths.reports_dir / "final_E08"
+    feature_path = final_dir / "features_test.npy"
+    if feature_path.exists():
+        return feature_path
+    model_path = final_dir / "e08_final.ubj"
+    raw = paths.raw_data_dir
+    required = [
+        model_path,
+        raw / "calendar.csv",
+        raw / "sell_prices.csv",
+        raw / "sales_train_validation.csv",
+    ]
+    if not all(p.exists() for p in required):
+        return feature_path
+
+    from m5_forecasting.final_test import feature_matrices, load_inputs
+
+    meta = json.loads((paths.models_dir / "e08_xgboost_meta.json").read_text("utf-8"))
+    data = load_inputs(paths, _TRAIN_END)
+    matrices = feature_matrices(data, _TRAIN_END)
+    if list(matrices["feature_names"]) != list(meta["feature_names"]):
+        raise RuntimeError("Danh sách đặc trưng dựng lại không khớp metadata E08.")
+    features = np.asarray(matrices.pop("X_va"), dtype=np.float32)
+    del matrices, data
+    gc.collect()
+    tmp_path = final_dir / f".features_test_{os.getpid()}.tmp.npy"
+    try:
+        np.save(tmp_path, features)
+        os.replace(tmp_path, feature_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+    del features
+    gc.collect()
+    return feature_path
+
+
 class E08Demo:
     """Mô hình `E08` cuối cùng cùng dữ liệu cần để dự báo, so sánh và giải thích từng chuỗi.
 
@@ -153,7 +198,8 @@ class E08Demo:
 
         self.paths = paths or M5Paths.from_root()
         final_dir = self.paths.reports_dir / "final_E08"
-        model_path, feature_path = final_dir / "e08_final.ubj", final_dir / "features_test.npy"
+        model_path = final_dir / "e08_final.ubj"
+        feature_path = ensure_test_features(self.paths)
         missing = [str(f) for f in (model_path, feature_path) if not f.exists()]
         if missing:
             raise FileNotFoundError(

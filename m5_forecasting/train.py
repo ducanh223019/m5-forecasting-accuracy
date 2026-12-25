@@ -1914,15 +1914,24 @@ E05_PRICE_SNAP_NAMES: tuple[str, ...] = (
     "days_to_next_event",
 )
 
+E11_TREND_STOCKOUT_NAMES: tuple[str, ...] = (
+    "trend_ratio_7_56",
+    "trend_ratio_14_56",
+    "suspected_stockout_28",
+    "nonzero_roll_mean_28",
+)
+
 
 @dataclass(frozen=True)
 class Stage4FeatureSpec:
-    """Cấu hình bật/tắt từng nhóm đặc trưng 1-biến cho các thí nghiệm `E02..E09`."""
+    """Cấu hình bật/tắt từng nhóm đặc trưng 1-biến cho các thí nghiệm `E02..E11`."""
 
     filter_structural_zeros: bool = False
     use_lag_rolling: bool = False
     use_loo_te: bool = False
     use_price_snap_interactions: bool = False
+    use_full_calendar_events: bool = False
+    use_trend_stockout_features: bool = False
 
     def feature_names(
         self,
@@ -1937,6 +1946,8 @@ class Stage4FeatureSpec:
             names.extend(E04_LOO_TE_NAMES)
         if self.use_price_snap_interactions:
             names.extend(E05_PRICE_SNAP_NAMES)
+        if self.use_trend_stockout_features:
+            names.extend(E11_TREND_STOCKOUT_NAMES)
         return names
 
     def categorical_indices(self) -> list[int]:
@@ -2139,6 +2150,89 @@ def compute_causal_lag_rolling_2d(
     return feats
 
 
+def compute_causal_trend_stockout_2d(
+    sales_mat: np.ndarray,
+    lag_cache: dict[str, np.ndarray],
+    min_lag: int = M5_FORECAST_HORIZON,
+) -> dict[str, np.ndarray]:
+    """Tính 4 đặc trưng xu hướng & nghi hết hàng nhân quả (`lag >= min_lag`, sạch `L3.1`/`L3.2`)."""
+    sales_f32 = np.asarray(sales_mat, dtype=np.float32)
+    base_shifted = _shift_2d_causal(sales_f32, min_lag)
+    n_series, n_days = base_shifted.shape
+
+    rm7 = lag_cache["roll_mean_7"]
+    rm14 = lag_cache["roll_mean_14"]
+    rm56 = lag_cache["roll_mean_56"]
+
+    trend_ratio_7_56 = np.where(
+        np.isfinite(rm7) & np.isfinite(rm56),
+        np.clip((rm7 + 0.1) / (rm56 + 0.1), 0.0, 5.0),
+        np.nan,
+    ).astype(np.float32)
+    trend_ratio_14_56 = np.where(
+        np.isfinite(rm14) & np.isfinite(rm56),
+        np.clip((rm14 + 0.1) / (rm56 + 0.1), 0.0, 5.0),
+        np.nan,
+    ).astype(np.float32)
+
+    # Độ dài chuỗi ngày 0 liên tiếp nhân quả trên `base_shifted` và max trong cửa sổ 28 ngày.
+    cur_run = np.zeros(n_series, dtype=np.int16)
+    zrun = np.zeros((n_series, n_days), dtype=np.int16)
+    is_zero_bool = base_shifted == 0.0
+    for col in range(n_days):
+        cur_run = np.where(is_zero_bool[:, col], cur_run + 1, 0)
+        zrun[:, col] = cur_run
+    max_zero_run_28 = _causal_rolling_max(zrun.astype(np.float32), window=28)
+    del zrun, is_zero_bool
+
+    is_zero_shifted = np.where(
+        np.isnan(base_shifted),
+        np.nan,
+        (base_shifted == 0.0).astype(np.float32),
+    ).astype(np.float32)
+    zero_rate_56, _ = _causal_rolling_mean_std(is_zero_shifted, window=56, compute_std=False)
+    del is_zero_shifted
+    suspected_stockout_28 = np.where(
+        np.isfinite(rm56)
+        & (max_zero_run_28 >= 3.0)
+        & ((rm56 >= 3.0) | ((rm56 >= 1.0) & (zero_rate_56 <= 0.3))),
+        1.0,
+        0.0,
+    ).astype(np.float32)
+    del max_zero_run_28, zero_rate_56
+
+    # Trung bình doanh số chỉ tính trên các ngày bán > 0 trong cửa sổ 28 ngày nhân quả.
+    pos_mask = (~np.isnan(base_shifted)) & (base_shifted > 0.0)
+    fin_mask = ~np.isnan(base_shifted)
+    pos_vals = np.where(pos_mask, base_shifted, 0.0).astype(np.float64)
+    cs_sum = np.cumsum(pos_vals, axis=1)
+    cs_pos = np.cumsum(pos_mask.astype(np.float64), axis=1)
+    cs_fin = np.cumsum(fin_mask.astype(np.float64), axis=1)
+    w = 28
+    if w < n_days:
+        w_sum = cs_sum.copy()
+        w_sum[:, w:] -= cs_sum[:, :-w]
+        w_pos = cs_pos.copy()
+        w_pos[:, w:] -= cs_pos[:, :-w]
+        w_fin = cs_fin.copy()
+        w_fin[:, w:] -= cs_fin[:, :-w]
+    else:
+        w_sum, w_pos, w_fin = cs_sum, cs_pos, cs_fin
+    safe_pos = np.where(w_pos > 0.0, w_pos, 1.0)
+    nonzero_roll_mean_28 = np.where(
+        w_fin == 0.0,
+        np.nan,
+        np.where(w_pos > 0.0, w_sum / safe_pos, 0.0),
+    ).astype(np.float32)
+
+    return {
+        "trend_ratio_7_56": trend_ratio_7_56,
+        "trend_ratio_14_56": trend_ratio_14_56,
+        "suspected_stockout_28": suspected_stockout_28,
+        "nonzero_roll_mean_28": nonzero_roll_mean_28,
+    }
+
+
 def compute_price_calendar_snap_2d(
     sales_val_df: pd.DataFrame,
     calendar_df: pd.DataFrame,
@@ -2146,11 +2240,14 @@ def compute_price_calendar_snap_2d(
     day_cols: Sequence[str],
     event_dist_cap: float = 30.0,
     include_daily_momentum: bool = True,
+    use_full_calendar_events: bool = False,
 ) -> dict[str, Any]:
     """Tính các đặc trưng lịch chu kỳ, động lượng giá nhân quả và tương tác `SNAP × cat_id` (`L2`).
 
     Tuyệt đối không sử dụng cột `sales`: mọi thống kê giá (`price_rel_to_hist`, `price_rel_to_max`,
     `price_momentum*`, `price_rel_to_dept`) đều chỉ nhìn giá từ `d_1` đến đúng ngày hiện tại `t`.
+    Khi `use_full_calendar_events=True`, khoảng cách tới/từ sự kiện được tính trên toàn bộ lịch
+    `calendar_df` (`d_1..d_1969`, thông tin biết trước công khai) để tránh cắt biên tại `d_1913`.
     """
     n_series, n_days = price_mat.shape
     cal_indexed = calendar_df.set_index(calendar_df["d"].astype(str))
@@ -2164,22 +2261,52 @@ def compute_price_calendar_snap_2d(
     # Trong lịch M5, wday=1 là Thứ Bảy và wday=2 là Chủ Nhật (đã xác nhận ở EDA GĐ 2).
     is_weekend = np.isin(wday.astype(np.int32), (1, 2)).astype(np.float32)
 
-    # Khoảng cách xác định đến/từ sự kiện `event_name_1` nằm trong phạm vi `day_cols` (chống L1.1).
-    if "event_name_1" in cal_sub.columns:
-        has_event = cal_sub["event_name_1"].notna().to_numpy(dtype=bool)
-    else:
-        has_event = np.zeros(n_days, dtype=bool)
     cap = float(event_dist_cap)
-    day_idx = np.arange(n_days, dtype=np.int32)
-    prev_ev = np.maximum.accumulate(np.where(has_event, day_idx, -1))
-    days_since_prev = np.where(prev_ev >= 0, np.minimum(day_idx - prev_ev, cap), cap).astype(
-        np.float32
-    )
-    next_ev_rev = np.minimum.accumulate(np.where(has_event[::-1], day_idx[::-1], n_days + int(cap)))
-    next_ev = next_ev_rev[::-1]
-    days_to_next = np.where(next_ev < n_days, np.minimum(next_ev - day_idx, cap), cap).astype(
-        np.float32
-    )
+    if use_full_calendar_events:
+        # Lịch sự kiện là thông tin biết trước (deterministic calendar), không dùng sales.
+        d_nums = calendar_df["d"].astype(str).str.slice(2).astype(np.int32).to_numpy()
+        order = np.argsort(d_nums, kind="mergesort")
+        cal_full = calendar_df.iloc[order]
+        full_days = cal_full["d"].astype(str).to_numpy()
+        n_full = len(full_days)
+        if "event_name_1" in cal_full.columns:
+            has_ev_full = cal_full["event_name_1"].notna().to_numpy(dtype=bool)
+        else:
+            has_ev_full = np.zeros(n_full, dtype=bool)
+        f_idx = np.arange(n_full, dtype=np.int32)
+        prev_full = np.maximum.accumulate(np.where(has_ev_full, f_idx, -1))
+        d_prev_full = np.where(prev_full >= 0, np.minimum(f_idx - prev_full, cap), cap).astype(
+            np.float32
+        )
+        next_full_rev = np.minimum.accumulate(
+            np.where(has_ev_full[::-1], f_idx[::-1], n_full + int(cap))
+        )
+        next_full = next_full_rev[::-1]
+        d_next_full = np.where(next_full < n_full, np.minimum(next_full - f_idx, cap), cap).astype(
+            np.float32
+        )
+        pos_map = {d_str: i for i, d_str in enumerate(full_days)}
+        sel = np.array([pos_map[str(d)] for d in day_cols], dtype=np.int32)
+        days_since_prev = d_prev_full[sel]
+        days_to_next = d_next_full[sel]
+    else:
+        # Khoảng cách trong phạm vi `day_cols` (giữ bit-identical cho E08).
+        if "event_name_1" in cal_sub.columns:
+            has_event = cal_sub["event_name_1"].notna().to_numpy(dtype=bool)
+        else:
+            has_event = np.zeros(n_days, dtype=bool)
+        day_idx = np.arange(n_days, dtype=np.int32)
+        prev_ev = np.maximum.accumulate(np.where(has_event, day_idx, -1))
+        days_since_prev = np.where(prev_ev >= 0, np.minimum(day_idx - prev_ev, cap), cap).astype(
+            np.float32
+        )
+        next_ev_rev = np.minimum.accumulate(
+            np.where(has_event[::-1], day_idx[::-1], n_days + int(cap))
+        )
+        next_ev = next_ev_rev[::-1]
+        days_to_next = np.where(next_ev < n_days, np.minimum(next_ev - day_idx, cap), cap).astype(
+            np.float32
+        )
 
     # Động lượng & chuẩn hóa giá nhân quả 2D trên `price_mat` (chỉ nhìn <= t, không dùng sales).
     p_f64 = np.asarray(price_mat, dtype=np.float64)
@@ -2431,9 +2558,11 @@ class Stage4FeatureStore:
             else:
                 self.raw_events[ev_col] = np.full(self.n_days, "NONE", dtype=object)
 
-        # Cache lười để chỉ cấp phát RAM cho E03/E05 khi thí nghiệm thực sự bật nhóm đó.
+        # Cache lười để chỉ cấp phát RAM cho E03/E05/E11 khi thí nghiệm thực sự bật nhóm đó.
         self._lag_rolling_cache: dict[str, np.ndarray] | None = None
         self._price_snap_cache: dict[str, Any] | None = None
+        self._price_snap_full_cal_cache: dict[str, Any] | None = None
+        self._trend_stockout_cache: dict[str, np.ndarray] | None = None
 
     def feature_names_for_spec(self, spec: Stage4FeatureSpec) -> list[str]:
         """Trả về danh sách tên đặc trưng tương ứng `spec` và cấu hình `lags`/`rolling_windows`."""
@@ -2450,8 +2579,31 @@ class Stage4FeatureStore:
             )
         return self._lag_rolling_cache
 
-    def _ensure_price_snap_cache(self) -> dict[str, Any]:
-        """Khởi tạo lười nhóm đặc trưng giá, lịch chu kỳ và SNAP × `cat_id` (`E05`)."""
+    def _ensure_trend_stockout_cache(self) -> dict[str, np.ndarray]:
+        """Khởi tạo lười 4 đặc trưng xu hướng & nghi hết hàng nhân quả (`E11`)."""
+        if self._trend_stockout_cache is None:
+            lag_cache = self._ensure_lag_rolling_cache()
+            self._trend_stockout_cache = compute_causal_trend_stockout_2d(
+                self.sales_mat,
+                lag_cache=lag_cache,
+                min_lag=self.min_lag,
+            )
+        return self._trend_stockout_cache
+
+    def _ensure_price_snap_cache(self, use_full_calendar_events: bool = False) -> dict[str, Any]:
+        """Khởi tạo lười nhóm đặc trưng giá, lịch chu kỳ và SNAP × `cat_id` (`E05`/`E11`)."""
+        if use_full_calendar_events:
+            if self._price_snap_full_cal_cache is None:
+                self._price_snap_full_cal_cache = compute_price_calendar_snap_2d(
+                    sales_val_df=self.sales_val_df,
+                    calendar_df=self.calendar_df,
+                    price_mat=self.price_mat,
+                    day_cols=self.day_cols,
+                    event_dist_cap=self.event_dist_cap,
+                    include_daily_momentum=False,
+                    use_full_calendar_events=True,
+                )
+            return self._price_snap_full_cal_cache
         if self._price_snap_cache is None:
             self._price_snap_cache = compute_price_calendar_snap_2d(
                 sales_val_df=self.sales_val_df,
@@ -2460,6 +2612,7 @@ class Stage4FeatureStore:
                 day_cols=self.day_cols,
                 event_dist_cap=self.event_dist_cap,
                 include_daily_momentum=False,
+                use_full_calendar_events=False,
             )
         return self._price_snap_cache
 
@@ -2657,7 +2810,9 @@ class Stage4FeatureStore:
 
         # 5. Nhóm E05: 7 đặc trưng giá nhân quả, SNAP × cat_id & khoảng cách sự kiện (L2 sạch).
         if spec.use_price_snap_interactions:
-            ps_cache = self._ensure_price_snap_cache()
+            ps_cache = self._ensure_price_snap_cache(
+                use_full_calendar_events=spec.use_full_calendar_events
+            )
             day_1d = ps_cache["day_1d"]
             mat_2d = ps_cache["mat_2d"]
 
@@ -2702,6 +2857,13 @@ class Stage4FeatureStore:
             X_tr[:, col_ptr] = ev_dist_arr[tr_idx][act_d_pos]
             X_va[:, col_ptr] = ev_dist_arr[va_idx][va_d_pos]
             col_ptr += 1
+
+        # 6. Nhóm E11: 4 đặc trưng xu hướng & nghi hết hàng nhân quả (`lag >= min_lag`).
+        if spec.use_trend_stockout_features:
+            ts_cache = self._ensure_trend_stockout_cache()
+            for fname in E11_TREND_STOCKOUT_NAMES:
+                X_tr[:, col_ptr], X_va[:, col_ptr] = _extract_2d(ts_cache[fname])
+                col_ptr += 1
 
         if col_ptr != n_features:
             raise RuntimeError(f"Feature column pointer mismatch: filled {col_ptr} != {n_features}")
@@ -3108,6 +3270,7 @@ def run_catboost_experiment(
     reference_wrmsse: float,
     save_models: bool = True,
     log_to_csv: bool = True,
+    model_name: str = "xgboost",
 ) -> dict[str, Any]:
     """Chạy thí nghiệm `E07` với họ mô hình CatBoost (Oblivious Trees, ưu tiên GPU / CPU)."""
     import catboost as cb
@@ -3354,6 +3517,7 @@ def run_xgboost_experiment(
     reference_wrmsse: float,
     save_models: bool = True,
     log_to_csv: bool = True,
+    model_name: str = "xgboost",
 ) -> dict[str, Any]:
     """Chạy thí nghiệm `E08` với họ mô hình XGBoost (`QuantileDMatrix`, CUDA + CPU dự phòng)."""
     import xgboost as xgb
@@ -3412,6 +3576,8 @@ def run_xgboost_experiment(
         params["tweedie_variance_power"] = float(
             tweedie_power if tweedie_power is not None else 1.1
         )
+    if xgb_cfg.get("monotone_constraints") is not None:
+        params["monotone_constraints"] = xgb_cfg["monotone_constraints"]
 
     n_folds = len(fold_splits)
     n_series = store.n_series
@@ -3571,7 +3737,7 @@ def run_xgboost_experiment(
     )
     res = _save_experiment_artifacts(
         exp_id=exp_id,
-        model_name="xgboost",
+        model_name=model_name,
         hypothesis=hypothesis,
         oof_preds=oof_preds,
         fold_wrmsse=fold_wrmsse,
@@ -3612,6 +3778,7 @@ def run_optuna_lgbm_experiment(
     reference_wrmsse: float,
     save_models: bool = True,
     log_to_csv: bool = True,
+    model_name: str = "xgboost",
 ) -> dict[str, Any]:
     """Chạy `E09`: tinh chỉnh LightGBM bằng Optuna `TPESampler(seed=42)` trực tiếp trên WRMSSE."""
     import optuna

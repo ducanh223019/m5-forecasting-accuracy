@@ -350,22 +350,29 @@ def test_dag_entrypoint_enforces_order_and_stage_gates(
 
 
 def test_ram_profile_config_colab_vs_local() -> None:
-    """Kiểm tra tách ngưỡng Peak RAM giữa Colab (`12288 MB`) và local (`configs/local.yaml`)."""
+    """Kiểm tra tách ngưỡng Peak RAM giữa Colab High-RAM (`51200 MB`) và local (`24576 MB`)."""
     colab_cfg = load_config()
     local_cfg = load_config("configs/local.yaml")
 
-    assert colab_cfg["satisficing_thresholds"]["max_ram_mb"] == pytest.approx(12288.0)
+    assert colab_cfg["satisficing_thresholds"]["max_ram_mb"] == pytest.approx(51200.0)
     assert local_cfg["satisficing_thresholds"]["max_ram_mb"] == pytest.approx(24576.0)
     assert local_cfg["runtime"]["profile"] == "local"
     assert local_cfg["project"]["seed"] == 42
 
-    # Một lần chạy 16 GB RAM: bị chặn ở chuẩn Colab nhưng hợp lệ trên máy cục bộ 32 GB RAM.
+    # Một lần chạy 16 GB RAM: hợp lệ ở cả Colab High-RAM (50 GB) và máy cục bộ 32 GB RAM.
     sample_metrics = {"train_time_sec": 600.0, "peak_ram_mb": 16384.0, "min_pred": 0.0}
     sat_colab = check_satisficing_metrics(sample_metrics, colab_cfg["satisficing_thresholds"])
     sat_local = check_satisficing_metrics(sample_metrics, local_cfg["satisficing_thresholds"])
-    assert sat_colab["ram_ok"] is False
+    assert sat_colab["ram_ok"] is True
     assert sat_local["ram_ok"] is True
     assert sat_local["all_passed"] is True
+
+    # Một lần chạy 30 GB RAM: vượt trần máy cục bộ (24 GB) nhưng hợp lệ trên Colab High-RAM.
+    heavy_metrics = {"train_time_sec": 600.0, "peak_ram_mb": 30720.0, "min_pred": 0.0}
+    sat_h_colab = check_satisficing_metrics(heavy_metrics, colab_cfg["satisficing_thresholds"])
+    sat_h_local = check_satisficing_metrics(heavy_metrics, local_cfg["satisficing_thresholds"])
+    assert sat_h_colab["ram_ok"] is True
+    assert sat_h_local["ram_ok"] is False
 
 
 def test_vectorized_wrmsse_matrix_matches_evaluate_m5_hierarchy_exact() -> None:
@@ -2140,4 +2147,300 @@ def test_gitignore_allows_nested_case_insensitive_figures_and_blocks_junk(
     }
     expected_figures = {p for p in allowed_paths if p.startswith("reports/figures/")}
     assert staged == expected_figures
+
+
+def test_full_calendar_events_boundary_countdown() -> None:
+    """Kiểm tra `use_full_calendar_events=True` đếm ngược sự kiện qua biên `day_cols`."""
+    from m5_forecasting.train import compute_price_calendar_snap_2d
+
+    n_days = 100
+    full_days = [f"d_{i}" for i in range(1, n_days + 1)]
+    dates = pd.date_range("2016-01-01", periods=n_days, freq="D")
+    ev = [None] * n_days
+    ev[84] = "Pesach End"  # d_85 -> 5 days past d_80
+    cal_df = pd.DataFrame(
+        {
+            "d": full_days,
+            "date": dates.strftime("%Y-%m-%d"),
+            "wday": ((dates.day_of_week + 2) % 7) + 1,
+            "month": dates.month,
+            "year": dates.year,
+            "snap_CA": 0,
+            "snap_TX": 0,
+            "snap_WI": 0,
+            "event_name_1": ev,
+            "event_type_1": [None if x is None else "Religious" for x in ev],
+        }
+    )
+    sales_df = pd.DataFrame(
+        {
+            "id": ["ITEM_1_CA_1_validation"],
+            "item_id": ["ITEM_1"],
+            "dept_id": ["FOODS_1"],
+            "cat_id": ["FOODS"],
+            "store_id": ["CA_1"],
+            "state_id": ["CA"],
+        }
+    )
+    sub_cols = full_days[:80]
+    price_mat = np.full((1, 80), 3.0, dtype=np.float32)
+
+    old_out = compute_price_calendar_snap_2d(
+        sales_df, cal_df, price_mat, sub_cols, use_full_calendar_events=False
+    )
+    new_out = compute_price_calendar_snap_2d(
+        sales_df, cal_df, price_mat, sub_cols, use_full_calendar_events=True
+    )
+    assert old_out["day_1d"]["days_to_next_event"][79] == pytest.approx(30.0)
+    assert new_out["day_1d"]["days_to_next_event"][79] == pytest.approx(5.0)
+    assert new_out["day_1d"]["days_to_next_event"][74] == pytest.approx(10.0)
+
+
+def test_trend_stockout_features_anti_leakage_l31_l32() -> None:
+    """Bất biến `L3.1` (tương lai >= t-27) và `L3.2` (chéo SKU) cho 4 đặc trưng `E11`."""
+    from m5_forecasting.train import (
+        E11_TREND_STOCKOUT_NAMES,
+        compute_causal_lag_rolling_2d,
+        compute_causal_trend_stockout_2d,
+    )
+
+    rng = np.random.default_rng(7)
+    sales = rng.integers(0, 12, size=(4, 150)).astype(np.float32)
+    sales[0, 100:105] = 0.0
+    lag_base = compute_causal_lag_rolling_2d(
+        sales, lags=(28, 35, 42, 56), min_lag=28, rolling_windows=(7, 14, 28, 56)
+    )
+    ts_base = compute_causal_trend_stockout_2d(sales, lag_base, min_lag=28)
+    assert tuple(ts_base.keys()) == E11_TREND_STOCKOUT_NAMES
+
+    # Thay đổi toàn bộ doanh số từ ngày t-27 trở đi (chỉ số >= 113 cho target ngày 140)
+    changed_fut = sales.copy()
+    changed_fut[:, 113:] = 999.0
+    lag_fut = compute_causal_lag_rolling_2d(
+        changed_fut, lags=(28, 35, 42, 56), min_lag=28, rolling_windows=(7, 14, 28, 56)
+    )
+    ts_fut = compute_causal_trend_stockout_2d(changed_fut, lag_fut, min_lag=28)
+    for name in E11_TREND_STOCKOUT_NAMES:
+        np.testing.assert_array_equal(ts_base[name][:, 140], ts_fut[name][:, 140])
+
+    # Thay đổi SKU 1..3 không được làm đổi SKU 0 (L3.2)
+    changed_sku = sales.copy()
+    changed_sku[1:, :] = 500.0
+    lag_sku = compute_causal_lag_rolling_2d(
+        changed_sku, lags=(28, 35, 42, 56), min_lag=28, rolling_windows=(7, 14, 28, 56)
+    )
+    ts_sku = compute_causal_trend_stockout_2d(changed_sku, lag_sku, min_lag=28)
+    for name in E11_TREND_STOCKOUT_NAMES:
+        np.testing.assert_array_equal(ts_base[name][0], ts_sku[name][0])
+
+
+def test_benchmark_cross_platform_machine_and_ram() -> None:
+    """`benchmark.py` phải hoạt động trên Windows & Linux (không phụ thuộc `resource`)."""
+    from m5_forecasting.benchmark import describe_machine, peak_ram_mb
+
+    info = describe_machine()
+    assert isinstance(info["cpu"], str) and len(info["cpu"]) > 0
+    assert info["threads"] >= 1
+    assert info["ram_gb"] > 0.0
+    assert info["device"] == "cpu"
+    assert peak_ram_mb() > 0.0
+
+
+def test_l9_reconciliation_and_origin_anti_leakage() -> None:
+    """Kiểm chứng tính không âm, bảo toàn mask 0 và bất biến nhân quả `origin` của `L9`."""
+    from m5_forecasting.improvements import (
+        _compute_l9_origin_block,
+        reconcile_l9_to_l12,
+    )
+
+    base = np.array([[[2.0, 4.0], [6.0, 8.0], [1.0, 3.0]]], dtype=np.float64)
+    l9_pred = np.array([[[10.0, 12.0], [2.0, 6.0]]], dtype=np.float64)
+    groups = np.array([0, 0, 1], dtype=np.int32)
+    price_mask = [np.array([[2.0, 2.0], [np.nan, 3.0], [4.0, 4.0]], dtype=np.float64)]
+
+    rec = reconcile_l9_to_l12(base, l9_pred, groups, lam=0.5, price_val_masks=price_mask)
+    assert np.isfinite(rec).all() and (rec >= 0.0).all()
+    assert rec[0, 1, 0] == 0.0  # Chưa mở bán giữ đúng 0.0.
+    assert rec[0, 0, 0] > base[0, 0, 0]  # nhóm 0 được điều chỉnh tăng theo tỷ lệ kẹp
+
+    # Origin anti-leakage: sửa sales sau `origin` không làm đổi X_num / X_cat.
+    n_g, n_days = 2, 120
+    sales_l9 = np.full((n_g, n_days), 10.0, dtype=np.float64)
+    active_l9 = np.full((n_g, n_days), 5.0, dtype=np.float64)
+    mean_p = np.full((n_g, n_days), 3.0, dtype=np.float64)
+    l9_meta = pd.DataFrame(
+        {
+            "l9_group_id": [0, 1],
+            "store_name": ["CA_1", "TX_1"],
+            "dept_name": ["FOODS_1", "HOBBIES_1"],
+            "cat_name": ["FOODS", "HOBBIES"],
+            "state_name": ["CA", "TX"],
+            "store_id": [0, 1],
+            "dept_id": [0, 1],
+            "cat_id": [0, 1],
+            "state_id": [0, 1],
+        }
+    )
+    cal = {
+        "wday": np.tile(np.arange(1, 8, dtype=np.int32), 20)[:n_days],
+        "wday_sin": np.zeros(n_days, dtype=np.float32),
+        "wday_cos": np.ones(n_days, dtype=np.float32),
+        "month": np.ones(n_days, dtype=np.int32),
+        "month_sin": np.zeros(n_days, dtype=np.float32),
+        "month_cos": np.ones(n_days, dtype=np.float32),
+        "mday": np.ones(n_days, dtype=np.float32),
+        "is_weekend": np.zeros(n_days, dtype=np.float32),
+        "snap_CA": np.zeros(n_days, dtype=np.float32),
+        "snap_TX": np.zeros(n_days, dtype=np.float32),
+        "snap_WI": np.zeros(n_days, dtype=np.float32),
+        "days_to_next_event": np.full(n_days, 10.0, dtype=np.float32),
+        "days_since_prev_event": np.full(n_days, 5.0, dtype=np.float32),
+        "event_name_1": np.full(n_days, "NONE"),
+        "event_type_1": np.full(n_days, "NONE"),
+    }
+    args = (
+        np.array([80], dtype=np.int32),
+        np.arange(1, 29, dtype=np.int32),
+    )
+    tail = (active_l9, mean_p, l9_meta, cal, {"NONE": 0}, {"NONE": 0}, np.ones(2, np.float32))
+    c0, n0, _, _ = _compute_l9_origin_block(*args, sales_l9, *tail)
+    sales_fut = sales_l9.copy()
+    sales_fut[:, 81:] = 9999.0
+    c1, n1, _, _ = _compute_l9_origin_block(*args, sales_fut, *tail)
+    np.testing.assert_array_equal(c0, c1)
+    np.testing.assert_array_equal(n0, n1)
+
+
+def test_e13_mlp_l9_cpu_smoke() -> None:
+    """Smoke test CPU cho `M5L9EntityEmbeddingMLP` (forward, Tweedie backward, tính tất định)."""
+    torch = pytest.importorskip("torch")
+    from m5_forecasting.dl_model import M5L9EntityEmbeddingMLP, tweedie_log_loss
+
+    torch.manual_seed(42)
+    m1 = M5L9EntityEmbeddingMLP(n_num_features=23, ev1_vocab_size=5, et1_vocab_size=3).eval()
+    torch.manual_seed(42)
+    m2 = M5L9EntityEmbeddingMLP(n_num_features=23, ev1_vocab_size=5, et1_vocab_size=3).eval()
+
+    x_cat = torch.zeros((16, 9), dtype=torch.long)
+    x_num = torch.randn((16, 23))
+    anchor = torch.full((16,), 2.0)
+    y = torch.rand((16,)) * 10.0
+    w = torch.ones((16,))
+
+    lm1 = m1.forward_log_mu(x_cat, x_num, anchor)
+    lm2 = m2.forward_log_mu(x_cat, x_num, anchor)
+    assert torch.allclose(lm1, lm2)
+    pred = m1(x_cat, x_num, anchor)
+    assert pred.shape == (16,)
+    assert torch.isfinite(pred).all() and (pred > 0.0).all()
+
+    loss = tweedie_log_loss(lm1, y, w, p=1.1)
+    assert torch.isfinite(loss)
+    loss.backward()
+    grads = [p.grad for p in m1.parameters() if p.grad is not None]
+    assert len(grads) > 0 and all(torch.isfinite(g).all() for g in grads)
+
+
+def test_make_full_store_uses_val_only_vocab_override() -> None:
+    """`_make_full_store` phải dùng từ điển sự kiện đầy đủ từ `vocab_train_idx`."""
+    from types import SimpleNamespace
+
+    from m5_forecasting.improvements import E11_SPEC, _make_full_store
+    from m5_forecasting.stage5 import _ValOnlyFeatureStore
+
+    n_days = 100
+    sales_val_df = pd.DataFrame(
+        {
+            "item_id": ["ITEM_1", "ITEM_2"],
+            "dept_id": ["FOODS_1", "HOBBIES_1"],
+            "cat_id": ["FOODS", "HOBBIES"],
+            "store_id": ["CA_1", "TX_1"],
+            "state_id": ["CA", "TX"],
+        }
+    )
+    day_cols = [f"d_{d}" for d in range(1, n_days + 1)]
+    ev1 = [np.nan] * n_days
+    ev1[10] = "AlphaDay"
+    ev1[95] = "AlphaDay"
+    et1 = [np.nan] * n_days
+    et1[10] = "Cultural"
+    et1[95] = "Cultural"
+    calendar_df = pd.DataFrame(
+        {
+            "d": day_cols,
+            "date": pd.date_range("2015-01-01", periods=n_days, freq="D"),
+            "wm_yr_wk": [11500 + i // 7 for i in range(n_days)],
+            "wday": [(i % 7) + 1 for i in range(n_days)],
+            "month": [1] * n_days,
+            "year": [2015] * n_days,
+            "event_name_1": ev1,
+            "event_type_1": et1,
+            "event_name_2": [np.nan] * n_days,
+            "event_type_2": [np.nan] * n_days,
+            "snap_CA": [0] * n_days,
+            "snap_TX": [0] * n_days,
+            "snap_WI": [0] * n_days,
+        }
+    )
+    ctx = SimpleNamespace(
+        sales_val_df=sales_val_df,
+        calendar_df=calendar_df,
+        sales_mat=np.ones((2, n_days), dtype=np.float32),
+        price_mat=np.full((2, n_days), 2.5, dtype=np.float32),
+        day_cols=day_cols,
+    )
+    store = _make_full_store(ctx)  # type: ignore[arg-type]
+    assert isinstance(store, _ValOnlyFeatureStore)
+
+    train_idx = np.arange(0, 90, dtype=np.int64)
+    val_idx = np.arange(90, 100, dtype=np.int64)
+    store.vocab_train_idx = train_idx
+    try:
+        mats_override = store.build_fold_matrices(train_idx[-1:], val_idx, E11_SPEC)
+    finally:
+        store.vocab_train_idx = None
+    ev_col = mats_override["feature_names"].index("event_name_1")
+    # Ngày thứ 5 trong val_idx (d_96 -> idx 95) phải được mã hóa khác 0 ("NONE").
+    val_rows_d95 = mats_override["X_va"][5 * 2 : 6 * 2, ev_col]
+    assert (val_rows_d95 > 0.0).all()
+
+
+def test_foods_store_bias_table_exact_values() -> None:
+    """Kiểm tra `compute_foods_store_bias_table` tính đúng `%` lệch theo cửa hàng `FOODS`."""
+    from types import SimpleNamespace
+
+    from m5_forecasting.improvements import compute_foods_store_bias_table
+
+    sales_val_df = pd.DataFrame(
+        {
+            "item_id": ["F1", "F2", "H1"],
+            "dept_id": ["FOODS_1", "FOODS_1", "HOBBIES_1"],
+            "cat_id": ["FOODS", "FOODS", "HOBBIES"],
+            "store_id": ["CA_1", "TX_1", "CA_1"],
+            "state_id": ["CA", "TX", "CA"],
+        }
+    )
+    sales_mat = np.array(
+        [
+            [10.0, 10.0],  # FOODS CA_1 truth = 20
+            [20.0, 20.0],  # FOODS TX_1 truth = 40
+            [100.0, 100.0],  # HOBBIES CA_1 (bỏ qua)
+        ],
+        dtype=np.float64,
+    )
+    ctx = SimpleNamespace(
+        sales_val_df=sales_val_df,
+        sales_mat=sales_mat,
+        fold_splits=[{"val_idx": np.array([0, 1], dtype=np.int64)}],
+    )
+    oof_a = np.array([[[9.0, 9.0], [22.0, 22.0], [0.0, 0.0]]], dtype=np.float64)
+    tbl = compute_foods_store_bias_table({"M1": oof_a}, ctx)  # type: ignore[arg-type]
+    assert len(tbl) == 1
+    row = tbl.iloc[0]
+    assert row["CA_1"] == pytest.approx(-10.0)
+    assert row["TX_1"] == pytest.approx(10.0)
+    assert row["foods_total_bias_pct"] == pytest.approx((62.0 - 60.0) / 60.0 * 100.0, abs=0.01)
+    assert int(row["neg_stores"]) == 1
+    assert row["min_store_bias_pct"] == pytest.approx(-10.0)
+    assert row["max_store_bias_pct"] == pytest.approx(10.0)
 
