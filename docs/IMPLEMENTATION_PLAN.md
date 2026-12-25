@@ -293,7 +293,7 @@ Chỉ sau khi chốt toàn bộ pipeline, siêu tham số và trọng số ensem
 
 ### 5.6 Cổng Kiểm Soát 5 (Quality Gate 5)
 - [ ] Kết quả Test (`d_1914..d_1941`) nhất quán với Val CV 5-fold (không sụp đổ hiệu năng).
-- [ ] Hoàn tất bảng Error Analysis 100 mẫu, bảng Ablation Study, kiểm định thống kê ($p$-value + Bootstrap CI) và biểu đồ SHAP sạch rò rỉ `L2`.
+- [ ] Hoàn tất bảng Error Analysis 100 mẫu, bảng Ablation Study, kiểm định thống kê ($p$-value + Bootstrap CI) và biểu đồ SHAP sạch rò rỉ `L2`. *(Đã có đủ bảng và hình trên OOF; còn thiếu bước người rà soát 100 nhãn gợi ý.)*
 
 ---
 

@@ -1,0 +1,2 @@
+model_a,model_b,n_folds,wins_a,mean_diff,ci_low,ci_high,wilcoxon_p,wilcoxon_min_p,level12_diff,level12_ci_low,level12_ci_high,dm_stat,dm_p
+E08-W,E08,5,4,-0.00439,-0.04814,0.03936,0.625,0.0625,-0.01726,-0.01994,-0.0146,-1.13415,0.25868

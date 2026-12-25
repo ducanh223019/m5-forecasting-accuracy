@@ -1,0 +1,428 @@
+# Báo cáo phần TV3: Đánh giá, phân tích lỗi, giải thích mô hình và demo
+
+**Đề tài:** Dự báo nhu cầu bán lẻ phân cấp 28 ngày (M5 Forecasting Accuracy)
+
+| Mục | Nội dung |
+| :-- | :-- |
+| Thành viên | TV3, Evaluation, XAI & Demo |
+| Họ tên, MSSV | ……………………………… |
+| Mã nguồn phụ trách | `evaluate.py`, `stage5.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` |
+| Mô hình được đánh giá | `E08`, XGBoost với hàm mất mát Tweedie |
+
+## Tóm tắt
+
+Phần này đánh giá mô hình dự báo, tìm ra nó sai ở đâu và vì sao, kiểm tra nó dựa vào đâu để dự báo, rồi đưa vào một demo chạy tại chỗ. Trên 5 fold kiểm định theo thời gian, `E08` đạt **WRMSSE 0,668 ± 0,062**, thấp hơn Seasonal Naive 40,5%. Trên tập Test, chỉ mở một lần, `E08` đạt **0,674**, thấp hơn Seasonal Naive 26,1%. Mô hình tốt ở việc xếp đúng mức bán theo từng ngày, nhưng có ba điểm yếu rõ: phản ứng trễ khi nhu cầu vừa thay đổi, phản ứng sai chiều khi giảm giá, và thua trung bình 28 ngày ở tổng 28 ngày cấp gộp trên tập Test.
+
+## 1. Phạm vi công việc và đầu vào
+
+| Nhận từ | Nội dung |
+| :-- | :-- |
+| TV1 | Dữ liệu đã kiểm toán rò rỉ; 5 fold cố định (`folds.csv`), tập Test `d_1914..d_1941` được niêm phong |
+| TV2 | Các thí nghiệm `E00–E10`, mô hình và dự báo ngoài mẫu (OOF) của từng fold |
+
+Dữ liệu gồm 30.490 chuỗi mặt hàng × cửa hàng, gộp thành 42.840 chuỗi ở 12 cấp. Trong vùng đã mở bán, 59,7% ô bằng 0. `E08` dùng 37 đặc trưng; **mọi đặc trưng lịch sử bán đều lùi ít nhất 28 ngày** để không rò rỉ tương lai.
+
+Phần việc của TV3: thiết lập độ đo và kiểm định thống kê, phân tích lỗi, ablation, SHAP, kiểm thử hành vi, mở tập Test, Model Card và demo.
+
+## 2. Phương pháp đánh giá
+
+### 2.1 Độ đo
+
+**WRMSSE** là độ đo tối ưu. Với mỗi chuỗi:
+
+`RMSSE = sqrt( trung bình (y − ŷ)² trong 28 ngày / trung bình (y_t − y_{t−1})² trên tập huấn luyện )`
+
+WRMSSE là tổng RMSSE có trọng số theo doanh thu, mỗi cấp trong 12 cấp chiếm 1/12. Trọng số chỉ tính trên 28 ngày cuối của phần huấn luyện thuộc từng fold. Càng thấp càng tốt.
+
+Để đọc sai số theo phần trăm, báo cáo dùng thêm **WAPE** (tổng sai số tuyệt đối chia tổng lượng bán) và **độ lệch** (tổng dự báo so với tổng thực tế; âm là dự báo thấp).
+
+### 2.2 Chia dữ liệu và mốc so sánh
+
+| Fold | Kỳ kiểm định | Thời gian |
+| :-: | :-- | :-- |
+| 0 | `d_1774..d_1801` | 07/12/2015 – 03/01/2016 |
+| 1 | `d_1802..d_1829` | 04/01 – 31/01/2016 |
+| 2 | `d_1830..d_1857` | 01/02 – 28/02/2016 |
+| 3 | `d_1858..d_1885` | 29/02 – 27/03/2016 |
+| 4 | `d_1886..d_1913` | 28/03 – 24/04/2016 |
+
+Mỗi fold huấn luyện trên toàn bộ quá khứ rồi dự báo 28 ngày kế tiếp; các kỳ kiểm định không chồng nhau. Ba mốc so sánh: **Seasonal Naive** (`E00`, lặp lại tuần gần nhất), **MA28** (trung bình 28 ngày gần nhất) và **LightGBM cơ sở** (`E01`, không có lịch sử bán).
+
+### 2.3 Kiểm định thống kê
+
+- **Khoảng tin cậy 95% theo fold** cho hiệu WRMSSE giữa hai mô hình.
+- **Bootstrap theo cụm mặt hàng** cho hiệu RMSSE cấp 12, vì các cửa hàng bán cùng một mặt hàng không độc lập.
+- **Diebold–Mariano** cho chuỗi sai số theo thời gian.
+- **Wilcoxon** được tính nhưng không dùng để kết luận: với 5 fold, p nhỏ nhất có thể là 0,0625.
+- Hàm kiểm định F 5×2cv đã viết trong `evaluate.py` nhưng không dùng cho kết quả nào ở đây.
+
+### 2.4 Quy trình mở tập Test
+
+1. Chạy thử trên fold 4 qua đúng đường dựng đặc trưng và chấm điểm; dự báo lệch bản đã lưu tối đa 7,6×10⁻⁶, điểm trùng 0,550199.
+2. Huấn luyện mô hình cuối trên `d_1..d_1913` (CPU, 212 cây là trung vị 5 fold), dự báo 28 ngày.
+3. Ghi mã băm của mô hình và dự báo **trước khi đọc nhãn**.
+4. Chạy thử bước chấm điểm bằng nhãn giả.
+5. Mở nhãn thật và chấm ngày 25/12/2026. Chương trình từ chối chạy lần hai.
+
+## 3. Kết quả kiểm định
+
+### 3.1 Điểm WRMSSE
+
+| Mô hình | Trung bình ± độ lệch chuẩn | Fold 0 | Fold 1 | Fold 2 | Fold 3 | Fold 4 |
+| :-- | :-: | :-: | :-: | :-: | :-: | :-: |
+| MA28 | 1,188 ± 0,085 | 1,335 | 1,226 | 1,155 | 1,091 | 1,135 |
+| Seasonal Naive | 1,124 ± 0,192 | 1,471 | 1,166 | 1,074 | 0,938 | 0,969 |
+| LightGBM cơ sở | 0,850 ± 0,066 | 0,906 | 0,846 | 0,923 | 0,837 | 0,736 |
+| **`E08`** | **0,668 ± 0,062** | **0,669** | **0,696** | **0,728** | **0,697** | **0,550** |
+
+![WRMSSE từng fold](../bao_cao_E08/hinh/wrmsse_theo_fold.png)
+
+| So sánh | Hiệu WRMSSE | CI 95% theo fold | Fold thắng | p (Diebold–Mariano) |
+| :-- | :-: | :-: | :-: | :-: |
+| `E08` − Seasonal Naive | −0,455 | [−0,718; −0,192] | 5/5 | 0,001 |
+| `E08` − LightGBM cơ sở | −0,181 | [−0,229; −0,133] | 5/5 | < 0,001 |
+
+Cả hai khoảng tin cậy đều nằm dưới 0, nên `E08` tốt hơn hai mốc một cách đáng tin cậy.
+
+### 3.2 Theo 12 cấp
+
+![Điểm theo 12 cấp](../bao_cao_E08/hinh/stage5_level_scores.png)
+
+`E08` tốt nhất ở cả 12 cấp. Lợi thế lớn ở cấp 1–9 (cấp toàn hệ thống: 0,412 so với 0,944 của Seasonal Naive) nhưng nhỏ ở cấp 10–12: tại cấp mặt hàng × cửa hàng, `E08` chỉ thấp hơn MA28 2,9%.
+
+### 3.3 Sai số theo phần trăm, tổng 28 ngày
+
+| Cấp gộp | `E08` | Seasonal Naive | MA28 |
+| :-- | :-: | :-: | :-: |
+| Toàn hệ thống | **2,5%** | 6,1% | 3,5% |
+| Cửa hàng | **3,5%** | 6,8% | 4,4% |
+| Cửa hàng × ngành hàng | **4,5%** | 8,3% | 5,1% |
+| Mặt hàng (cộng 10 cửa hàng) | 18,5% | 19,7% | **17,2%** |
+| Mặt hàng × cửa hàng | 30,8% | 38,2% | 30,8% |
+
+Ở cấp mặt hàng, `E08` không hơn MA28 nếu tính bằng WAPE. Một phần do bản chất độ đo: WAPE có lợi cho dự báo gần trung vị, còn `E08` được huấn luyện để dự báo trung bình.
+
+### 3.4 Theo nhóm
+
+| Trục | RMSSE cấp 12 có trọng số của `E08` |
+| :-- | :-- |
+| Bang | TX 1,006 · CA 1,035 · WI 1,092 |
+| Ngành hàng | HOUSEHOLD 1,011 · HOBBIES 1,048 · FOODS 1,059 |
+| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,943 · Lumpy 1,076 · Intermittent 1,085 |
+| Mặt hàng có dưới 56 ngày bán | 6,147 (Seasonal Naive 8,435), dự báo cao 25% |
+
+![Sai số theo cửa hàng và ngành hàng](../bao_cao_E08/hinh/cua_hang_nganh_hang.png)
+
+`E08` tốt hơn Seasonal Naive ở 29/30 ô cửa hàng × ngành hàng. FOODS bị dự báo thấp ở cả 10 cửa hàng.
+
+## 4. Căn cứ chọn mô hình cuối
+
+Tiêu chí chính là WRMSSE trung bình trên 5 fold, kèm các ngưỡng bắt buộc: thời gian huấn luyện không quá 2.700 giây, RAM đỉnh trong giới hạn và dự báo không âm. Tập Test không dùng để chọn.
+
+| Ứng viên | WRMSSE | Fold 4 | Thời gian | RAM đỉnh |
+| :-- | :-: | :-: | :-: | :-: |
+| `E05` LightGBM | 0,697 ± 0,069 | 0,573 | 1.489 s | 11.352 MB |
+| `E09` LightGBM đã tinh chỉnh | 0,681 ± 0,064 | 0,556 | 2.264 s | 11.092 MB |
+| **`E08` XGBoost** | 0,668 ± 0,062 | **0,550** | 596 s | 13.579 MB |
+| `E10` ghép `E08` và `E09`, nhân hệ số ngành hàng | **0,665 ± 0,040** | 0,592 | **2.966 s** | 13.579 MB |
+
+`E10` có điểm trung bình thấp nhất và ổn định hơn giữa các fold, nhưng không được chọn:
+
+1. **Vượt ngưỡng thời gian:** tính cả `E08`, `E09` và bước ghép là 2.966 giây.
+2. **Chưa có bằng chứng tốt hơn:** hiệu `E10 − E08` chỉ −0,003, CI 95% [−0,052; +0,046], p = 0,51.
+3. **Thua ở fold 4** (fold gần tập Test nhất), và phải bảo trì hai mô hình.
+
+Fold 4 và độ phức tạp là tiêu chí phụ, dùng khi hai điểm trung bình gần nhau.
+
+**Ngưỡng RAM áp dụng là của máy cục bộ (24.576 MB).** `E08` vượt ngưỡng 12.288 MB của Colab; nếu áp ngưỡng Colab thì `E08` bị loại và ứng viên tốt nhất còn lại là `E09` (0,681). Thời gian của `E09` trong bảng chưa gồm 2.709 giây tìm tham số bằng Optuna.
+
+## 5. Kết quả trên tập Test
+
+Tập Test là `d_1914..d_1941` (25/04 đến 22/05/2016).
+
+| Mô hình | WRMSSE Test | WRMSSE kiểm định |
+| :-- | :-: | :-: |
+| **`E08`** | **0,674** | 0,668 |
+| Seasonal Naive | 0,913 | 1,124 |
+| MA28 | 1,118 | 1,188 |
+
+| Cấp | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+| :-- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `E08` | 0,48 | 0,51 | 0,61 | 0,51 | 0,56 | 0,54 | 0,59 | 0,64 | 0,69 | 0,98 | 0,98 | 1,00 |
+| Naive | 0,75 | 0,75 | 0,80 | 0,76 | 0,82 | 0,78 | 0,83 | 0,84 | 0,89 | 1,18 | 1,24 | 1,31 |
+| MA28 | 1,16 | 1,13 | 1,12 | 1,15 | 1,21 | 1,13 | 1,16 | 1,10 | 1,11 | 1,08 | 1,04 | 1,03 |
+
+`E08` tốt hơn cả hai mốc ở đủ 12 cấp. Ở cấp 12, hiệu `E08 − Naive` là −0,303 [−0,316; −0,291] và `E08 − MA28` là −0,027 [−0,034; −0,021] (CI 95%, bootstrap theo mặt hàng).
+
+| Sai số tổng 28 ngày | `E08` | Seasonal Naive | MA28 |
+| :-- | :-: | :-: | :-: |
+| Toàn hệ thống | 5,0% | 7,4% | **3,9%** |
+| Cửa hàng | 5,8% | 7,4% | **4,2%** |
+| Mặt hàng (cộng 10 cửa hàng) | 15,7% | 15,6% | **14,7%** |
+| Mặt hàng × cửa hàng | **27,5%** | 34,1% | 28,0% |
+
+Đọc kết quả:
+
+- Điểm Test sát trung bình kiểm định, nên ước lượng từ 5 fold là hợp lý. Tuy nhiên nó kém fold 4 (0,550).
+- **Ở tổng 28 ngày cấp gộp, `E08` thua MA28** do dự báo thấp 5,0%. Theo từng ngày thì `E08` tốt hơn nhiều: toàn hệ thống sai 5,5% so với 11,8%.
+- Phản ứng trễ lặp lại: hàng vừa tăng trên gấp đôi bị dự báo thấp 26,7%, hàng vừa giảm trên một nửa bị dự báo cao 29,9%.
+
+## 6. Phân tích lỗi
+
+### 6.1 Sai số đến từ đâu
+
+| Thành phần sai số bình phương cấp 12 | Tỷ trọng |
+| :-- | :-: |
+| Nhiễu ngẫu nhiên tối thiểu (giả định Poisson) | 53% |
+| Lệch mức bán cả kỳ | 15% |
+| Phần còn lại (đợt tăng, đợt giảm, hết hàng) | 32% |
+
+Khoảng một nửa sai số khó giảm thêm. Đây là ước lượng gần đúng vì mức bán trung bình được lấy từ chính dự báo.
+
+### 6.2 Phản ứng trễ
+
+Chia các chuỗi theo lượng bán 28 ngày gần nhất so với 28 ngày trước đó (số liệu kiểm định).
+
+| Xu hướng gần đây | Tỷ trọng lượng bán | Độ lệch `E08` | Khoảng ở 5 fold |
+| :-- | :-: | :-: | :-: |
+| Giảm trên 50% | 3,2% | **+29,1%** | +16,0% đến +85,5% |
+| Giảm 20–50% | 16,2% | +5,0% | +0,9% đến +9,4% |
+| Ổn định | 55,2% | −2,3% | −6,0% đến +0,8% |
+| Tăng 25–100% | 17,6% | −8,8% | −12,5% đến −6,5% |
+| Tăng trên 100% | 7,8% | **−25,4%** | −30,4% đến −19,2% |
+
+![Độ lệch theo xu hướng](../bao_cao_E08/hinh/do_lech_theo_xu_huong.png)
+
+Đây là lỗi có hệ thống, lặp lại ở cả 5 fold. **Nguyên nhân:** dữ liệu bán mới nhất mô hình thấy cho ngày `t` là ngày `t − 28`.
+
+### 6.3 Một trăm lỗi lớn nhất
+
+Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. 100 mẫu chỉ gồm 27 mặt hàng; bốn mặt hàng `HOBBIES_1_354`, `HOBBIES_1_158`, `FOODS_3_120`, `FOODS_1_096` chiếm 63 mẫu.
+
+| Nguyên nhân do luật gợi ý | Số mẫu |
+| :-- | :-: |
+| Lễ hoặc SNAP | 31 |
+| Hết hàng | 8 |
+| Đơn mua sỉ | 3 |
+| Mặt hàng mới | 1 |
+| Giảm giá | 0 |
+| Không có nhãn | 64 |
+
+**Các nhãn này do luật tự động gợi ý, chưa được người rà soát xác nhận**, và một mẫu có thể có nhiều nhãn.
+
+- Nhãn lễ/SNAP phần lớn là trùng hợp: dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn 18,6–20,9% cửa sổ, so với 22,3% ở lịch thật.
+- Luật hết hàng chỉ tính từ 7 ngày 0 liên tiếp, nên có thể bỏ sót các đợt đứt bán ngắn.
+
+![Cận trên cải thiện theo nguyên nhân](../bao_cao_E08/hinh/stage5_cause_ceilings.png)
+
+Hình trên cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn từng nhóm. Đơn mua sỉ là nguyên nhân cụ thể lớn nhất ngoài lễ/SNAP, chỉ 0,030.
+
+### 6.4 Thử nghiệm khắc phục phản ứng trễ (`E08-W`)
+
+Mỗi tuần của kỳ dự báo có một mô hình riêng, dùng lịch sử bán trễ 7, 14, 21, 28 ngày. Đã kiểm tra trước là cách này không rò rỉ dữ liệu trong kỳ dự báo.
+
+| Chỉ số (kiểm định) | `E08` | `E08-W` |
+| :-- | :-: | :-: |
+| WRMSSE trung bình | 0,668 | 0,664 |
+| WRMSSE fold 4 | **0,550** | 0,602 |
+| Sai số tổng 28 ngày, mặt hàng × cửa hàng | 30,8% | **28,6%** |
+| Độ lệch, hàng vừa tăng trên gấp đôi | −25,4% | **−10,9%** |
+| Độ lệch, hàng vừa giảm trên một nửa | +29,1% | **−2,4%** |
+
+`E08-W` giảm phản ứng trễ rõ rệt nhưng WRMSSE chưa khác biệt (hiệu −0,004, CI 95% [−0,048; +0,039]), fold 4 xấu đi và phải bảo trì 4 mô hình. Vì vậy giữ `E08`. `E08-W` là lựa chọn tốt hơn nếu mục tiêu là dự báo cho từng mặt hàng tại từng cửa hàng. Mô hình này không được chạy trên Test.
+
+## 7. Ablation: đóng góp của từng thành phần
+
+Huấn luyện lại một bản thu nhỏ của `E08` (1/5 số ngày thường, mọi ngày sự kiện, 250 cây), mỗi lần đổi một thành phần. Bản đủ đặc trưng đạt 0,701, nên chỉ đọc phần chênh lệch.
+
+| Thành phần | Thay đổi WRMSSE khi có | CI 95% | Fold có ích | Kết luận |
+| :-- | :-: | :-: | :-: | :-- |
+| Lịch sử bán | −0,191 | [−0,295; −0,088] | 5/5 | Rất quan trọng |
+| Giá và SNAP | −0,029 | [−0,127; +0,069] | 3/5 | Chưa đủ bằng chứng |
+| Lọc số 0 cấu trúc | −0,012 | [−0,043; +0,019] | 4/5 | Chưa đủ bằng chứng |
+| Target encoding | +0,150 | [+0,033; +0,267] | 0/5 | Có hại theo cách cài hiện tại, đã loại |
+| Ép dự báo không giảm khi giá giảm | +0,026 | [−0,049; +0,100] | 1/5 | Không áp dụng |
+
+![Ablation](../bao_cao_E08/hinh/stage5_ablation.png)
+
+Kết quả target encoding chủ yếu nói về cách cài kiểu leave-one-out trên từng dòng, không phải về target encoding nói chung.
+
+## 8. Giải thích mô hình (SHAP)
+
+SHAP tính trên 20.000 dòng, 4.000 dòng mỗi fold, mỗi fold dùng đúng mô hình của fold đó. Giá trị cộng ở thang log, nên đọc như hệ số nhân.
+
+### 8.1 Mô hình dựa vào đâu
+
+Lịch sử bán chiếm 74,3% tổng ảnh hưởng, lịch 9,0%, mã định danh 7,4%, giá 5,8%, SNAP 1,8%, sự kiện 1,7%.
+
+![SHAP summary](../bao_cao_E08/hinh/stage5_shap_summary.png)
+
+Trung bình trượt 56, 28 và 14 ngày chiếm 54,8% và giữ nguyên vị trí 1, 2, 3 ở cả 5 fold. Điều này khớp với ablation. Top 20 đều là đặc trưng có nghĩa nghiệp vụ, không thấy dấu hiệu rò rỉ.
+
+### 8.2 Đối chiếu với EDA
+
+![EDA và SHAP](../bao_cao_E08/hinh/stage5_eda_shap.png)
+
+| Quy luật (hệ số nhân) | Dữ liệu | SHAP |
+| :-- | :-: | :-: |
+| Thứ Bảy / Chủ nhật | 1,20 / 1,20 | 1,18 / 1,17 |
+| Thứ Ba đến thứ Năm | 0,88–0,89 | 0,90 |
+| SNAP, FOODS ở CA / TX / WI | 1,07 / 1,14 / 1,28 | 1,10 / 1,11 / 1,15 |
+| Giáng sinh | gần 0 | 0,21 (chỉ phần của `event_name_1`) |
+
+Các quy luật chính đều cùng chiều. Với 13 sự kiện trong kỳ kiểm định, dự báo cuối cùng cùng phía với thực tế ở 12 sự kiện (ngoại lệ là SuperBowl), nhưng phần SHAP riêng của nhóm sự kiện khớp kém hơn: mỗi sự kiện chỉ xuất hiện một lần nên còn nhiễu.
+
+![Tác động sự kiện](../bao_cao_E08/hinh/su_kien.png)
+
+Trong 18 đặc trưng về lịch sử bán và giá, 17 đặc trưng có SHAP cùng chiều với tương quan thật. Ngoại lệ `zero_rate_28` là hiệu ứng bù trừ với các trung bình trượt.
+
+### 8.3 Ca sai điển hình
+
+`FOODS_3_382` tại `CA_3`, ngày `d_1905`: thực tế 0, dự báo 36,2. Đợt bán tăng trong tháng 3 đã kết thúc nhưng `roll_mean_56` vẫn kéo dự báo lên 3,05 lần. Cả năm ca waterfall (một ca mỗi fold) đều do dự báo bám mức bán trong quá khứ.
+
+![Waterfall fold 4](../bao_cao_E08/hinh/stage5_shap_waterfall_fold_4.png)
+
+## 9. Kiểm thử
+
+### 9.1 Kiểm thử hành vi (CheckList)
+
+| Loại | Phép thử | Tỷ lệ đạt | Đọc kết quả |
+| :-: | :-- | :-: | :-- |
+| INV | Đảo thứ tự dòng, dự báo giữ nguyên | 100% | Đạt |
+| DIR | Tăng lịch sử bán 1,5 lần, dự báo phải tăng | 92,8% | Tốt |
+| MFT | Lịch sử toàn 0, dự báo dưới 0,5 | 69,9% | Trong dữ liệu, các dòng này vẫn bán trung bình 0,53 cái/ngày |
+| DIR | Giảm giá 20%, dự báo không được giảm | 52,8% | **Không đạt**: tổng dự báo giảm 19% |
+
+Mỗi tuần chỉ 0,7–1,7% mức giá thay đổi nên mô hình học được "món rẻ bán chạy hơn món đắt" chứ chưa học được "giảm giá thì bán nhiều hơn". **Không dùng `E08` để mô phỏng khuyến mãi.**
+
+### 9.2 Kiểm thử tự động
+
+`pytest -q` qua 117/117, trong đó 45 test ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi, hợp đồng đầu vào của demo và việc dự báo trong demo trùng dự báo đã chấm trên Test.
+
+## 10. Demo sản phẩm
+
+Demo Gradio chạy tại chỗ, đã thử khi chặn mạng ngoài.
+
+![Giao diện demo](hinh/demo.png)
+
+**Chức năng:** chọn cửa hàng và mặt hàng; xem 28 ngày lịch sử, 28 ngày dự báo, Seasonal Naive và thực tế; biểu đồ SHAP waterfall cho từng ngày; tab kiểm tra đầu vào bằng Pydantic.
+
+**Nhất quán với lúc chấm điểm:** demo dùng đúng mô hình và ma trận đặc trưng đã khóa, nên số trên màn hình trùng số đã chấm trên Test.
+
+```bash
+python -m m5_forecasting.demo      # mở http://127.0.0.1:7860
+```
+
+Cần có `reports/final_E08/e08_final.ubj` và `features_test.npy` (khoảng 126 MB, không nằm trong Git).
+
+**Kịch bản khoảng 2 phút:**
+
+| Bước | Thao tác | Điều cần nói, kể cả điểm yếu |
+| :-: | :-- | :-- |
+| 1 | Ví dụ FOODS bán đều (`FOODS_3_064`, `CA_1`) | Bắt được nhịp tuần và sai số ngày thấp hơn Naive (6,84 so với 9,21), nhưng tổng dự báo thấp: 646,6 so với 792 thực tế |
+| 2 | Mở waterfall | Trung bình trượt 56 và 28 ngày quyết định phần lớn dự báo |
+| 3 | Ví dụ HOBBIES bán thưa (`HOBBIES_1_006`, `CA_1`) | Tổng 28 ngày sát (31,3 so với 30), nhưng sai số từng ngày cao hơn Naive (1,19 so với 1,00) |
+| 4 | Tab kiểm tra đầu vào: `horizon = 35` | Pydantic từ chối |
+
+Hai ví dụ được chọn theo lịch sử bán đến `d_1913`, không theo độ chính xác.
+
+## 11. Chi phí tính toán
+
+### 11.1 Thời gian train của các thí nghiệm (lượt chạy gốc, 5 fold)
+
+| Thí nghiệm | Nội dung | Thời gian train (s) | RAM đỉnh (MB) | WRMSSE |
+| :-- | :-- | :-: | :-: | :-: |
+| `E00` | Seasonal Naive | 9,8 | 1.537 | 1,124 |
+| `E01` | LightGBM cơ sở | 2.000,5 | 6.329 | 0,850 |
+| `E02` | Lọc số 0 cấu trúc | 1.330,7 | 4.500 | 0,844 |
+| `E03` | Thêm lag và rolling | 2.184,9 | 9.676 | 0,701 |
+| `E04` | Thêm target encoding (loại) | 1.635,2 | 10.120 | 0,786 |
+| `E05` | Thêm đặc trưng giá, SNAP, sự kiện | 1.488,6 | 11.352 | 0,697 |
+| `E06a` | Tweedie p = 1,2 | 1.484,6 | 11.761 | 0,698 |
+| `E06b` | Poisson | 1.657,7 | 11.361 | 0,742 |
+| `E07` | CatBoost (GPU) | 845,7 | 11.919 | 0,774 |
+| **`E08`** | **XGBoost (GPU)** | **595,6** | 13.579 | **0,668** |
+| `E09` | LightGBM tinh chỉnh | 2.263,9 | 11.092 | 0,681 |
+| `E10` | Riêng bước ghép mô hình | 106,9 | 1.675 | 0,665 |
+
+`E09` cần thêm 2.708,7 giây tìm tham số bằng Optuna. Các thí nghiệm không cùng thiết bị (`E07`, `E08` dùng GPU), nên **không so tốc độ giữa các thuật toán bằng bảng này**.
+
+### 11.2 Đo lại trên cùng một máy, chỉ dùng CPU
+
+Intel Core i9-14900K, 30,6 GB RAM. Thời gian train gồm dựng đặc trưng, huấn luyện, dự báo và chấm 5 fold, không gồm nạp CSV.
+
+| Mô hình | Train 5 fold (s) | RAM đỉnh (MB) | 1 mặt hàng × 28 ngày, p50 / p95 (ms) | 30.490 chuỗi × 28 ngày (ms) |
+| :-- | :-: | :-: | :-: | :-: |
+| Seasonal Naive | 4,7 | 4.016 | 0,002 / 0,003 | 0,3 |
+| LightGBM cơ sở | 883,6 | 7.441 | 0,18 / 0,21 | 467 |
+| **`E08`** | 2.297,8 | 19.621 | **0,13 / 0,14** | **175** |
+| `E09` | 933,5 | 16.039 | 0,17 / 0,18 | 636 |
+| `E10`, đầu-cuối | **3.270,9** | 19.621 | 0,38 / 0,42 | 861 |
+
+Trên CPU, `E08` train chậm hơn `E09` khoảng 2,5 lần nhưng dự báo nhanh nhất trong các mô hình có học. Mỗi mô hình chỉ đo một lượt train; `E08` bị dừng hai lần do gần hết RAM rồi chạy tiếp, nên số của nó có thể hơi cao.
+
+### 11.3 Thời gian dự báo
+
+| Bước | Thời gian |
+| :-- | :-: |
+| Nạp dữ liệu (một lần) | 5,5 giây |
+| Dựng đặc trưng (một lần) | 12,5 giây |
+| Dự báo 1 mặt hàng × 28 ngày, mô hình cuối | 0,21 ms (p95: 0,32 ms) |
+| Một lượt trong demo, gồm đọc đặc trưng | khoảng 3 ms |
+
+Số mili giây chỉ tính khi đặc trưng đã có sẵn, không gồm thời gian dựng đặc trưng.
+
+### 11.4 Mô hình cuối và các ngưỡng
+
+Mô hình cuối (`d_1..d_1913`, CPU, 212 cây) train trong **336,4 giây**, RAM đỉnh **17.079 MB**. Thử nghiệm `E08-W` cần train thêm 15 mô hình, khoảng 18 phút trên RTX 5070 Ti.
+
+| Ràng buộc | Đo được | Ngưỡng | Kết quả |
+| :-- | :-: | :-: | :-: |
+| Train 5 fold của `E08` | 595,6 s (GPU); 2.297,8 s (CPU) | ≤ 2.700 s | Đạt |
+| RAM đỉnh, mô hình cuối | 17.079 MB | ≤ 12.288 MB (Colab) | **Không đạt** |
+| | | ≤ 24.576 MB (máy cục bộ) | Đạt |
+| Dự báo không âm, không NaN | nhỏ nhất 0,019 | ≥ 0 | Đạt |
+| Mặt hàng mới so với Seasonal Naive | 0,73 lần | ≤ 1,25 lần | Đạt |
+
+## 12. Hạn chế và hướng cải thiện
+
+**Hạn chế**
+
+1. Chỉ có một kỳ Test 28 ngày, nên không biết điểm Test dao động bao nhiêu giữa các kỳ.
+2. Điểm kiểm định hơi lạc quan vì số cây được chọn bằng dừng sớm trên chính fold dùng để chấm.
+3. 22/28 ngày của Test thuộc tháng 5, tháng không có trong 5 fold.
+4. Phản ứng trễ khi nhu cầu vừa thay đổi.
+5. Không phân biệt được hết hàng với không có khách mua vì dữ liệu không có tồn kho. Nếu dùng dự báo để nhập hàng, điều này có thể tạo vòng lặp khiến thiếu hàng nặng thêm.
+6. SHAP không phải quan hệ nhân quả; khớp với EDA không chứng minh mô hình đúng.
+7. 100 mẫu lỗi chưa được rà soát bằng mắt.
+
+**Hướng cải thiện**, chưa thử nghiệm trừ đề xuất đầu:
+
+1. Mô hình theo tuần (đã thử, mục 6.4).
+2. Đặc trưng xu hướng, ví dụ trung bình 7 ngày chia trung bình 56 ngày.
+3. Gắn cờ nghi hết hàng trước khi huấn luyện.
+4. Nếu triển khai thật: theo dõi dịch chuyển phân bố (PSI, KS-test) và chấm lại WRMSSE sau mỗi chu kỳ 28 ngày.
+
+## Cách tạo lại kết quả
+
+```bash
+pytest -q
+python -m m5_forecasting.stage5             # so sánh, phân tích lỗi, ablation, SHAP, CheckList
+python -m m5_forecasting.report_e08         # bảng và hình
+python -m m5_forecasting.final_test lock    # đã khóa thì từ chối
+python -m m5_forecasting.final_test open    # đã mở thì từ chối
+python -m m5_forecasting.demo
+```
+
+Bảng gốc nằm ở `reports/stage5_*.csv`, `reports/weekly_E08/` và `reports/final_E08/`.
+
+## Tài liệu tham khảo
+
+1. Makridakis, S., Spiliotis, E., Assimakopoulos, V. (2022). M5 accuracy competition: Results, findings, and conclusions. *International Journal of Forecasting*, 38(4), 1346–1364.
+2. Diebold, F. X., Mariano, R. S. (1995). Comparing predictive accuracy. *Journal of Business & Economic Statistics*, 13(3), 253–263.
+3. Lundberg, S. M., Lee, S.-I. (2017). A unified approach to interpreting model predictions. *NeurIPS 30*.
+4. Lundberg, S. M. et al. (2020). From local explanations to global understanding with explainable AI for trees. *Nature Machine Intelligence*, 2, 56–67.
+5. Ribeiro, M. T., Wu, T., Guestrin, C., Singh, S. (2020). Beyond accuracy: Behavioral testing of NLP models with CheckList. *ACL 2020*.
+6. Mitchell, M. et al. (2019). Model cards for model reporting. *FAT\* 2019*.
+7. Kapoor, S., Narayanan, A. (2023). Leakage and the reproducibility crisis in machine-learning-based science. *Patterns*, 4(9).
+8. Raschka, S. (2018). Model evaluation, model selection, and algorithm selection in machine learning. arXiv:1811.12808.

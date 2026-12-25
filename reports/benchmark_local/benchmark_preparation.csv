@@ -1,0 +1,4 @@
+step,median_sec,min_sec,max_sec,repeats,cpu,threads,ram_gb,device,measured_on
+load_data,5.452,5.273,5.75,3,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
+build_features,12.456,12.443,12.473,3,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
+load_model_e08,0.024,0.012,0.159,3,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
