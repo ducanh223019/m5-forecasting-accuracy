@@ -1,0 +1,6 @@
+exp_id,one_sku_28d_p50_ms,one_sku_28d_p95_ms,one_sku_threads,all_sku_28d_p50_ms,all_sku_28d_p95_ms,n_sku,max_abs_diff_vs_saved_oof,repeats,cpu,threads,ram_gb,device,measured_on
+E00,0.0024,0.0029,1,0.3,0.3,30490,,300,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
+E01,0.1803,0.2081,1,466.6,504.6,30490,3.8121623617826117e-06,300,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
+E08,0.1267,0.1437,1,175.0,193.1,30490,7.62939453125e-06,300,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
+E09,0.17,0.1776,1,636.2,673.2,30490,6.598658387702017e-06,300,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
+E10,0.3832,0.4158,1,861.1,1019.1,30490,,300,Intel(R) Core(TM) i9-14900K,32,30.6,cpu,2026-12-25
