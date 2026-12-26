@@ -2162,3 +2162,93 @@ def test_gitattributes_protects_lgbm_model_lf_and_loads_cleanly() -> None:
         booster = lgb.Booster(model_file=str(sample_model))
         assert booster.num_trees() > 0
 
+
+def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
+    """Bảo đảm các sản phẩm TV2 (`E00..E10`, Sanity Checks, Optuna, phân công) đồng bộ."""
+    import csv
+    import json
+
+    repo_root = Path(__file__).resolve().parent.parent
+    exp_csv = repo_root / "reports" / "experiments.csv"
+    assert exp_csv.is_file(), f"Missing {exp_csv}"
+
+    with exp_csv.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+
+    exp_ids = [row["exp_id"] for row in rows]
+    assert len(exp_ids) == len(set(exp_ids)), f"Duplicate exp_id in experiments.csv: {exp_ids}"
+
+    core_tv2_ids = (
+        "E00",
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E06a",
+        "E06b",
+        "E07",
+        "E08",
+        "E09",
+        "E10",
+    )
+    row_by_id = {row["exp_id"]: row for row in rows}
+    missing_core = [eid for eid in core_tv2_ids if eid not in row_by_id]
+    assert not missing_core, f"Missing core TV2 experiment(s): {missing_core}"
+
+    decisions = {row_by_id[eid]["decision"] for eid in core_tv2_ids}
+    assert {"baseline", "keep", "discard"}.issubset(decisions)
+
+    meta_by_id: dict[str, dict[str, object]] = {}
+    for meta_path in sorted((repo_root / "models").glob("*_meta.json")):
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta_by_id[str(payload["exp_id"])] = payload
+
+    for eid in core_tv2_ids:
+        assert eid in meta_by_id, f"Missing model meta JSON for {eid}"
+        row = row_by_id[eid]
+        meta = meta_by_id[eid]
+        assert abs(float(row["val_wrmsse_mean"]) - float(meta["val_wrmsse_mean"])) < 1e-9
+        assert abs(float(row["val_wrmsse_std"]) - float(meta["val_wrmsse_std"])) < 1e-9
+        assert row["model_name"] == str(meta["model_name"])
+        if eid == "E00":
+            assert row["decision"] == "baseline"
+        else:
+            assert row["decision"] == str(meta["decision"])
+
+        oof_rel = str(meta["oof_path"])
+        assert "\\" not in oof_rel and ":" not in oof_rel, f"Non-portable oof_path: {oof_rel}"
+        assert (repo_root / oof_rel).is_file(), f"Missing OOF file: {oof_rel}"
+
+        model_files = list(meta.get("model_files") or [])
+        if eid not in ("E00", "E10"):
+            assert len(model_files) == 5, f"Expected 5 fold models for {eid}, got {model_files}"
+        for mf in model_files:
+            mf_str = str(mf)
+            assert "\\" not in mf_str and ":" not in mf_str, f"Non-portable model path: {mf_str}"
+            assert (repo_root / mf_str).is_file(), f"Missing model file: {mf_str}"
+
+    sanity_path = repo_root / "reports" / "stage3_sanity_checks.json"
+    sanity = json.loads(sanity_path.read_text(encoding="utf-8"))
+    assert sanity.get("all_passed") is True
+
+    optuna_path = repo_root / "models" / "e09_optuna_study.json"
+    optuna_meta = json.loads(optuna_path.read_text(encoding="utf-8"))
+    assert optuna_meta.get("sampler") == "TPESampler(seed=42)"
+    assert optuna_meta.get("n_trials") == 10
+    assert len(optuna_meta.get("trials") or []) == 10
+
+    for doc_rel in ("README.md", "docs/RUBRIC_AND_TEAM_PLAN.md"):
+        text = (repo_root / doc_rel).read_text(encoding="utf-8")
+        for expected in (
+            "Lê Nguyễn Đức Anh",
+            "2451060001",
+            "Phạm Minh Thiện",
+            "2451062037",
+            "Đinh Huy Hoàng",
+            "2451062018",
+        ):
+            assert expected in text, f"Missing {expected!r} in {doc_rel}"
+        assert "[Điền tên TV2]" not in text, f"Unfilled TV2 placeholder in {doc_rel}"
+        assert "[Điền tên TV3]" not in text, f"Unfilled TV3 placeholder in {doc_rel}"
+
