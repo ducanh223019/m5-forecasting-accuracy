@@ -55,8 +55,8 @@ Mọi bước từ S1 đến S5 chỉ dùng OOF trên `d_1774..d_1913`. Chỉ S6
 | **S7** | Demo: chọn SKU, lịch sử, dự báo, baseline, waterfall | `demo.py`, `test_behavior.py` | S3, S5 | Chạy được khi tắt mạng |
 | **S8** | `MODEL_CARD.md`, báo cáo, slide, Task Log | docs | S4–S7 | Mọi con số truy được về file trong `reports/` |
 
-**S3 đã xong:** `python -m m5_forecasting.stage5` chấm lại đủ 12 thí nghiệm `E00–E10`; lệch lớn nhất
-so với số đã ghi khoảng `1e-9`, tính cả từng fold và từng cấp. Kết quả ở
+**S3 đã xong:** `python -m m5_forecasting.stage5` chấm lại đủ 12 thí nghiệm gốc `E00–E10` (và mở rộng lên đủ **16 thí nghiệm** khi bổ sung `E11–E14` ở Giai đoạn C); lệch lớn nhất
+so với số đã ghi khoảng `6e-10`, tính cả từng fold và từng cấp. Kết quả ở
 `reports/stage5_oof_rescore.csv`; lệnh trả mã thoát `1` nếu có thí nghiệm lệch quá `1e-4`.
 
 **S1–S8 đã hoàn tất trên dữ liệu thật.** Trừ ablation, lệnh `python -m m5_forecasting.stage5` tạo lại các bảng `reports/stage5_*.csv` và hình

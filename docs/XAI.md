@@ -55,7 +55,7 @@ Hai cột dưới đây là hệ số nhân so với mức bình thường. Dữ
 | Giáng sinh | gần 0 | 0,21 | Cùng chiều, xem ghi chú |
 
 - **SNAP ở WI:** ngày SNAP luôn rơi vào nửa đầu tháng, lúc sức mua vốn cao hơn. Chỉ so trong ngày 1–15 thì hệ số của WI còn 1,20, gần SHAP hơn nhưng SHAP vẫn thấp hơn.
-- **Giáng sinh:** 0,21 chỉ là phần của `event_name_1`. Các đặc trưng khác như `month` cũng có thể góp phần kéo dự báo xuống.
+- **Giáng sinh và 13 sự kiện kiểm định:** 0,21 chỉ là phần của `event_name_1`. Các đặc trưng khác như `month` cũng có thể góp phần kéo dự báo xuống. Khi thử bổ sung 5 tương tác nhân quả `sự kiện × ngành hàng` (`E13`, `reports/stage_c_e13_events.csv`), MAE tỷ số dự báo trên 13 sự kiện kiểm định giảm từ `0,0491` xuống `0,0444`, riêng Giáng sinh giảm từ `0,039` xuống `0,006` (thực tế `0,0004`, hệ số SHAP nhóm sự kiện từ `0,178` xuống `0,054`), nhưng `E13` vẫn bị loại do WRMSSE 5 fold tăng `+0,0021` bởi fold 1.
 
 ### Tương quan giữa lịch sử bán và lượng bán sau đó
 
@@ -84,13 +84,13 @@ So dấu giữa hai tương quan: giá trị đặc trưng với lượng bán t
 
 `zero_rate_28` trái chiều vì bù trừ: chuỗi nhiều ngày 0 đã bị các `roll_mean` kéo xuống rất mạnh, và `zero_rate_28` nâng lại một phần. Tính cả nhóm thì chuỗi càng nhiều ngày 0 vẫn càng bị kéo xuống, đúng với EDA.
 
-### Vì sao mô hình phản ứng sai với giảm giá
+### Vì sao mô hình phản ứng sai với giảm giá (kèm chứng minh Giai đoạn C)
 
 - **EDA:** giá rất ít thay đổi, mỗi tuần chỉ 0,7–1,7% mức giá khác tuần trước. Mô hình có ít ví dụ để học.
 - **SHAP:** `price_momentum_7d`, đặc trưng đo giá vừa tăng hay giảm, chỉ chiếm 0,1% ảnh hưởng.
-- **CheckList:** giảm giá 20% làm tổng dự báo giảm 19%.
-
-Mô hình học được "món rẻ bán chạy hơn món đắt", không phải "giảm giá thì bán nhiều hơn".
+- **CheckList trên `E08`:** giảm giá 20% trên cả 5 biến giá chỉ đạt `52,8%` và làm tổng dự báo giảm `19,0%` (`×0,810`).
+- **Phân rã nguyên nhân gốc (`reports/stage_c_price_dir_diagnosis.csv`):** Giảm riêng từng nhóm biến giá 20% trên cùng 20.000 mẫu cho thấy `sell_price` tuyệt đối (`×0,992`, đạt `59,4%`) và `price_rel_to_dept` (`×0,989`, đạt `62,2%`) gần như trung tính; ngược lại, chỉ giảm **3 biến giảm giá tương đối** (`price_rel_to_hist`, `price_rel_to_max`, `price_momentum_7d`) đã gây tổng tỷ số **`×0,808` (`−19,2%`, đạt `50,7%`)** — giải thích gần như 100% lỗi ngược chiều (`price_rel_to_hist` `×0,887`, `price_momentum_7d` `×0,904`, `price_rel_to_max` `×0,951`). Trong dữ liệu quan sát M5, các đợt giá tụt sâu dưới lịch sử/đỉnh của chính SKU chủ yếu là **giảm giá xả kho cuối vòng đời (clearance markdown)** khi nhu cầu đang đi xuống, nên cây không ràng buộc học "giảm giá so với lịch sử → bán ít đi".
+- **Kiểm chứng đánh đổi (`E14`, `reports/stage_c_checklist_comparison.csv`):** Ép ràng buộc đơn điệu `−1` **chỉ trên 3 biến giảm giá tương đối** (không ép `sell_price` tuyệt đối) kéo CheckList `DIR` lên **`94,4%` (`×1,124`)** trên cả 5 biến giá và **`100,0%` (`×1,141`)** trên 3 biến tương đối, đồng thời giảm mức phạt WRMSSE 3,3 lần so với ép cả 5 biến ở ablation thu nhỏ (`+0,0078` vs `+0,0256`). Tuy nhiên vì vẫn làm xấu WRMSSE 5-fold CV (`0,6683 → 0,6761`) và cấp 12 (`+0,0017`), `E14` bị loại; giữ `E08` và giữ cảnh báo không dùng mô hình để mô phỏng khuyến mãi.
 
 ## 4. Các ca dự báo sai nặng
 
@@ -123,4 +123,5 @@ Cả năm ca có chung một kiểu: dự báo bám theo mức bán gần đây 
 | Chiều tác động | `stage5_shap_directions.csv` |
 | Các ca sai nặng | `stage5_shap_cases.csv` |
 | CheckList, ablation | `stage5_behavioral_checks.csv`, `stage5_ablation_summary.csv` |
+| Chẩn đoán giá, CheckList & sự kiện Giai đoạn C (`E11–E14`) | `stage_c_price_dir_diagnosis.csv`, `stage_c_checklist_comparison.csv`, `stage_c_e13_events.csv` |
 | Tỷ lệ ngày 0, tần suất đổi giá | `notebooks/01-eda.ipynb` |

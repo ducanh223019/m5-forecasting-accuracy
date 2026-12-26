@@ -16,7 +16,7 @@ Tạo bằng `python -m m5_forecasting.benchmark`; bảng gốc là các file `b
 - **Chuẩn bị khi mở ứng dụng** (một lần, trung vị 3 lượt): nạp dữ liệu 5,5 s và dựng đặc trưng 12,5 s.
 - **RAM đỉnh cao hơn `experiments.csv`** vì ở đây lấy mức đỉnh do hệ điều hành ghi, gồm cả nạp dữ liệu; lượt gốc của `E08` và `E09` chỉ lấy mẫu tại vài thời điểm. `E08` và `E09` đều vượt 12.288 MB, đạt mức 24.576 MB cho máy cục bộ.
 - **Độ chính xác lấy theo mô hình đã lưu của TV2 (`experiments.csv`), không theo lượt đo này.** Train lại cho cùng WRMSSE ở `E00`, `E01` và gần như bằng ở `E09` (0,6808 so với 0,6807). `E08` lệch rõ hơn: CPU 0,6757, GPU 0,6683.
-- **Giới hạn của phép đo:** mỗi mô hình chỉ huấn luyện một lượt, trong khi máy có vài tiến trình nền. `E08` bị dừng hai lần do gần hết RAM và chạy tiếp từ fold đã lưu; thời gian là tổng của 5 fold hoàn tất, có thể hơi cao vì thiếu RAM. Bảng đo đồng bộ trên `i9-14900K` được giữ nguyên toàn bộ (không ghi đè riêng dòng `E08` từ máy có CPU khác như `AMD Ryzen 7 7840H` với `18,5 GB` RAM trống < đỉnh `19,6 GB`, nhằm tránh làm sai lệch so sánh cùng phần cứng giữa 5 mô hình); các phép đo Peak RAM mới sau khi tối ưu bộ nhớ sẽ được ghi nhận riêng ở Giai đoạn C.
+- **Giới hạn của phép đo:** mỗi mô hình chỉ huấn luyện một lượt, trong khi máy có vài tiến trình nền. `E08` bị dừng hai lần do gần hết RAM và chạy tiếp từ fold đã lưu; thời gian là tổng của 5 fold hoàn tất, có thể hơi cao vì thiếu RAM. Bảng đo đồng bộ trên `i9-14900K` được giữ nguyên toàn bộ (không ghi đè riêng dòng `E08` từ máy có CPU khác như `AMD Ryzen 7 7840H` với `18,5 GB` RAM trống < đỉnh `19,6 GB`, nhằm tránh làm sai lệch so sánh cùng phần cứng giữa 5 mô hình); các phép đo Peak RAM mới sau khi tối ưu bộ nhớ bằng streaming `QuantileDMatrix` đã được ghi nhận riêng ở Giai đoạn C bên dưới (`../stage_c_ram_benchmark.json`).
 
 ## So với lượt chạy gốc của TV2
 
@@ -37,6 +37,18 @@ Lượt gốc chạy `E08` trên GPU và lấy mẫu RAM theo cách khác, nên 
 | `benchmark_train.csv` | Thời gian train, RAM đỉnh, WRMSSE train lại, thời gian từng fold |
 | `benchmark_inference.csv` | Thời gian dự báo cho 1 SKU và toàn bộ SKU |
 | `benchmark_preparation.csv` | Thời gian nạp dữ liệu, dựng đặc trưng, nạp mô hình |
+
+## Tối ưu RAM đỉnh ở Giai đoạn C (`../stage_c_ram_benchmark.json`)
+
+Đo độc lập trên cùng máy RTX 4060 CUDA với phép lấy mẫu RSS đối xứng bên trong `DataIter.next()` và `os_peak_wset_mb` của hệ điều hành cho `E08_SPEC`:
+
+| Chế độ đo | RAM đỉnh HĐH (MB) | RSS lấy mẫu (MB) | Thời gian (s) | WRMSSE |
+| :--- | :---: | :---: | :---: | :---: |
+| Nguyên khối (Monolithic), Fold 0 | 22.665,6 | 18.938,3 | 160,7 | 0,669130 |
+| Streaming (`chunk_days = 96`), Fold 0 | **16.959,5 (−25,2%)** | **13.348,0 (−29,5%)** | 211,4 | 0,669130 |
+| Streaming (`chunk_days = 96`), đủ 5 fold | 18.011,7 | 14.120,1 | 931,2 | 0,668324 |
+
+Streaming theo khối 96 ngày kết hợp ép `float32` theo khối chuỗi giảm `5.706,1 MB` (`−25,2%`) đỉnh bộ nhớ HĐH ở Fold 0 với dự báo trùng khớp tuyệt đối; đủ 5 fold đạt ngưỡng máy cục bộ `24.576 MB` nhưng vẫn vượt ngưỡng Colab `12.288 MB`.
 
 ## Chạy lại
 

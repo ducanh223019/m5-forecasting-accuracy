@@ -1290,3 +1290,71 @@ def test_stage_b_report_consistency_checks() -> None:
     assert "100 / 100" in "".join(cell13_outputs[0]["text"])
     assert "text/html" in cell13_outputs[1]["data"]
     assert "text/plain" in cell13_outputs[1]["data"]
+
+
+def test_stage_d_report_consistency_with_stage_c_artifacts() -> None:
+    """Đối chiếu chéo số liệu Giai đoạn C/D giữa CSV/JSON, các file Markdown và PDF."""
+    paths = M5Paths.from_root()
+    summary_path = paths.reports_dir / "stage_c_summary.json"
+    ram_path = paths.reports_dir / "stage_c_ram_benchmark.json"
+    if not (summary_path.is_file() and ram_path.is_file()):
+        pytest.skip("stage C artifacts not generated")
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    ram = json.loads(ram_path.read_text(encoding="utf-8"))
+    exp_df = pd.read_csv(paths.reports_dir / "experiments.csv").set_index("exp_id")
+
+    bao_cao = (paths.reports_dir / "bao_cao_E08" / "BAO_CAO.md").read_text(encoding="utf-8")
+    tv3 = (paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.md").read_text(encoding="utf-8")
+    xai = (paths.root / "docs" / "XAI.md").read_text(encoding="utf-8")
+    card = (paths.models_dir / "MODEL_CARD.md").read_text(encoding="utf-8")
+    bench_readme = (paths.reports_dir / "benchmark_local" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    readme = (paths.root / "README.md").read_text(encoding="utf-8")
+
+    # Mọi thí nghiệm GĐ C (E11..E14) phải khớp giữa experiments.csv, summary.json và báo cáo.
+    by_id = {row["exp_id"]: row for row in summary["summary"]}
+    for exp_id in ("E11", "E12", "E13", "E14"):
+        assert exp_id in exp_df.index
+        assert str(exp_df.loc[exp_id, "decision"]) == "discard"
+        val_csv = float(exp_df.loc[exp_id, "val_wrmsse_mean"])
+        assert val_csv == pytest.approx(float(by_id[exp_id]["val_wrmsse_mean"]), abs=1e-12)
+        vn_4 = f"{val_csv:.4f}".replace(".", ",")
+        for doc in (bao_cao, tv3, card):
+            assert exp_id in doc
+            assert vn_4 in doc
+        assert f"{val_csv:.4f}" in readme
+
+    # Chẩn đoán giảm giá gốc (E14) phải khớp nhất quán ở BAO_CAO, BAO_CAO_TV3, XAI, MODEL_CARD.
+    e14 = by_id["E14"]
+    assert float(e14["dir_price_all5_pass"]) == pytest.approx(0.94415, abs=1e-4)
+    assert float(e14["dir_price_rel3_pass"]) == pytest.approx(1.0, abs=1e-12)
+    for doc in (bao_cao, tv3, xai, card):
+        assert "94,4%" in doc
+        assert "100,0%" in doc
+        assert "0,808" in doc
+        assert "+0,0078" in doc
+
+    # Số liệu tối ưu RAM đỉnh GĐ C phải khớp JSON và xuất hiện ở các báo cáo hiệu năng.
+    os_red_mb = f"{float(ram['fold0_os_peak_reduction_mb']):,.1f}".replace(",", "X").replace(
+        ".", ","
+    ).replace("X", ".")
+    assert os_red_mb == "5.706,1"
+    for doc in (bao_cao, tv3, card, bench_readme):
+        assert "16.959,5" in doc
+        assert "22.665,6" in doc
+        assert "5.706,1" in doc
+        assert "18.011,7" in doc
+
+    # Không còn dòng lỗi thời "chưa được thử nghiệm" / "chưa thử nghiệm" cho đề xuất GĐ C.
+    assert "chưa được thử nghiệm" not in bao_cao
+    assert "chưa thử nghiệm trừ đề xuất đầu" not in tv3
+    assert "sẽ được ghi nhận riêng ở Giai đoạn C" not in bench_readme
+
+    # PDF đã được xuất lại sạch và hợp lệ (%PDF-, dung lượng > 100 KB).
+    pdf_path = paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.pdf"
+    assert pdf_path.is_file()
+    assert pdf_path.read_bytes()[:5] == b"%PDF-"
+    assert pdf_path.stat().st_size > 100_000
+

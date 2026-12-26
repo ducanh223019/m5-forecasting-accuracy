@@ -104,19 +104,33 @@ RMSSE cấp 12 có trọng số doanh thu của `E08`:
 - **SHAP:** trung bình trượt 56, 28, 14 ngày chiếm 55% tổng ảnh hưởng; top-20 không có biến lạ hay dấu hiệu rò rỉ. Các quy luật chính trong EDA đều xuất hiện cùng chiều; chi tiết ở [`docs/XAI.md`](../docs/XAI.md).
 - **CheckList:** đảo dòng đạt 100%; tăng lịch sử bán thì dự báo tăng 93%; lịch sử toàn 0 cho dự báo dưới 0,5 đạt 70%; giảm giá 20% mà dự báo không giảm chỉ đạt 53%, và tổng dự báo giảm 19% (sai chiều).
 
-### 6.4 Kết quả trên tập Test
+### 6.4 Kết quả trên tập Test (mở duy nhất 1 lần cho `E08`)
 - **WRMSSE:** `E08` 0,6741 · Seasonal Naive 0,9128 · trung bình 28 ngày (MA28) 1,1183.
 - **Tổng 28 ngày:** mặt hàng × cửa hàng sai 27,5% (MA28 28,0%); toàn hệ thống sai 5,0%, **kém MA28** (3,9%), do dự báo thấp.
 - **Phản ứng trễ:** hàng vừa tăng trên gấp đôi bị dự báo thấp 26,7%; hàng vừa giảm trên một nửa bị dự báo cao 29,9%.
 - **Chi phí mô hình cuối (CPU):** huấn luyện 336,4 s, RAM đỉnh 17.079 MB (vượt ngưỡng 12.288 MB, đạt 24.576 MB).
-- Chi tiết: [`reports/bao_cao_E08/BAO_CAO.md`](../reports/bao_cao_E08/BAO_CAO.md) mục 4.6; bảng gốc ở `reports/final_E08/`.
+- Chi tiết: [`reports/bao_cao_E08/BAO_CAO.md`](../reports/bao_cao_E08/BAO_CAO.md) mục 4.6; bảng gốc khóa toàn vẹn ở `reports/final_E08/`.
+
+### 6.5 Thử nghiệm cải tiến 1 biến trên 5-fold CV (`E11–E14`) và tối ưu RAM đỉnh (Giai đoạn C)
+Mọi thí nghiệm dưới đây chỉ chạy trên **5-fold CV cố định `d_1..d_1913`** (`folds.csv`, `seed = 42`, `lag >= 28`, RTX 4060 CUDA streaming); **tuyệt đối không mở lại tập Test `d_1914..d_1941`** và giữ nguyên `E00–E10` trong `reports/experiments.csv`.
+
+| Mã | Giả thuyết (1 biến trên nền `E08`) | Val WRMSSE (mean ± std) | Hiệu vs `E08` (CI 95% fold) | Fold thắng | p (DM) | Hiệu cấp 12 (CI 95%) | Quyết định |
+| :-: | :-- | :-: | :-: | :-: | :-: | :-: | :-: |
+| `E11` | +3 tỷ số xu hướng `lag >= 28` (40 ĐT) | 0,6753 ± 0,0547 | +0,0070 [−0,0110; +0,0250] | 2/5 | 0,348 | −0,0016 [−0,0027; −0,0004] | Loại |
+| `E12` | +5 cờ nghi hết hàng nhân quả (42 ĐT) | 0,6740 ± 0,0665 | +0,0058 [−0,0093; +0,0208] | 2/5 | 0,431 | −0,0025 [−0,0037; −0,0012] | Loại |
+| `E13` | +5 tương tác `sự kiện × ngành` (42 ĐT) | 0,6704 ± 0,0678 | +0,0021 [−0,0239; +0,0281] | 4/5 | 0,782 | −0,0014 [−0,0025; −0,0004] | Loại |
+| `E14` | Đơn điệu `−1` chỉ trên 3 biến giảm giá tương đối (37 ĐT) | 0,6761 ± 0,0695 | +0,0078 [−0,0105; +0,0261] | 2/5 | 0,171 | +0,0017 [+0,0006; +0,0028] | Loại |
+
+- **Kết quả chẩn đoán chính:** `E11` không giảm phản ứng trễ (gốc rễ là khoảng trống 27 ngày gần nhất khi `lag >= 28`); `E12` cải thiện cấp 12 tốt nhất (`−0,0025`) nhưng `FOODS` vẫn âm `10/10` cửa hàng (`−3,23% → −3,71%`); `E13` thắng `4/5` fold và giảm MAE 13 sự kiện (`0,0491 → 0,0444`) nhưng fold 1 tăng `+0,0394`; `E14` chứng minh 3 biến giảm giá tương đối gây gần như 100% lỗi ngược chiều (`×0,808` vs `sell_price` `×0,992`) và nâng CheckList `DIR` lên `94,4%` (5 biến) / `100,0%` (3 biến promo), nhưng vẫn làm tăng WRMSSE `+0,0078` (nhỏ hơn 3,3× so với ép cả 5 biến ở ablation thu nhỏ `+0,0256`). Vì `0/4` đạt `keep`, không ghép `E15`; **`E08` tiếp tục là mô hình đơn được chọn.**
+- **Tối ưu RAM đỉnh (`reports/stage_c_ram_benchmark.json`):** Ép kiểu `float32` theo khối chuỗi (`series_chunk = 4096`) kết hợp `xgb.QuantileDMatrix` streaming (`chunk_days = 96`) giảm đỉnh bộ nhớ HĐH ở Fold 0 từ **`22.665,6 MB` xuống `16.959,5 MB` (`−5.706,1 MB` / `−25,2%`)** và RSS lấy mẫu đối xứng từ **`18.938,3 MB` xuống `13.348,0 MB` (`−5.590,3 MB` / `−29,5%`)**, giữ khớp tuyệt đối WRMSSE Fold 0 (`0,669130`). Chạy đủ 5 fold streaming đạt đỉnh HĐH `18.011,7 MB` (RSS `14.120,1 MB`, WRMSSE `0,668324`), nằm gọn dưới ngưỡng cục bộ `24.576 MB` nhưng vẫn vượt ngưỡng Colab `12.288 MB`.
+- Bảng gốc: `reports/stage_c_*.csv`, `reports/stage_c_*.json` và `reports/experiments.csv` (`E00–E14`).
 
 ---
 
 ## 7. Hạn Chế Đạo Đức & Vận Hành (Ethical & Operational Caveats)
 
 - **Thiên lệch trọng số doanh thu:** Vì WRMSSE đánh trọng số theo doanh thu đô-la, mô hình ưu tiên độ chính xác trên nhóm mặt hàng doanh thu cao (ví dụ `FOODS` và bang `CA`) và có thể có RMSSE cao hơn trên các SKU `HOBBIES` bán thưa giá trị thấp — cần theo dõi qua báo cáo rã nhóm ở Mục 3.
-- **Không dùng để mô phỏng khuyến mãi:** giảm giá 20% làm tổng dự báo giảm 19%, tức là sai chiều. Đã thử ràng buộc đơn điệu theo giá trên bản thu nhỏ: đúng chiều nhưng WRMSSE trung bình tăng 0,026 (xấu hơn ở 4/5 fold), nên chưa áp dụng.
+- **Không dùng để mô phỏng khuyến mãi:** giảm giá 20% trên `E08` làm tổng dự báo giảm 19,0% (`×0,810`, tỷ lệ đạt `52,8%`), chủ yếu do 3 biến giảm giá tương đối phản ánh đợt xả kho cuối vòng đời (`×0,808` khi chỉ giảm 3 biến này, trong khi `sell_price` tuyệt đối gần trung tính `×0,992`). Đã thử ép ràng buộc đơn điệu chỉ trên 3 biến giảm giá tương đối (`E14`): tỷ lệ đạt `DIR` tăng lên `94,4%` (`100,0%` trên 3 biến promo) và mức phạt WRMSSE giảm 3,3 lần so với ép cả 5 biến ở ablation thu nhỏ (`+0,0078` vs `+0,0256`), nhưng vẫn làm xấu WRMSSE (`0,6683 → 0,6761`) nên bị loại và giữ nguyên cảnh báo vận hành này.
 - **Phản ứng chậm khi nhu cầu đổi đột ngột:** dự báo bám theo mức bán trung bình gần đây, thể hiện ở cả 5 ca waterfall.
 - **Rủi ro vòng lặp phản hồi (*Feedback Loop*):** Nếu triển khai thực tế mà không tách biệt ngày `0` do hết hàng (*stockout*) khỏi ngày `0` do không có nhu cầu, mô hình có nguy cơ khuếch đại tình trạng thiếu hàng.
 - **Hướng mở rộng nếu triển khai thực tế:** Nếu đưa mô hình ra hệ thống bán lẻ thực tế, cần theo dõi trôi phân bố (`PSI`/`KS-test`), đánh giá `Realized WRMSSE` sau mỗi chu kỳ 28 ngày và lọc các đợt đứt hàng (*stockout*) trước khi tái huấn luyện.
