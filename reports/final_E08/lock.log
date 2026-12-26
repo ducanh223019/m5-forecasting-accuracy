@@ -1,0 +1,16 @@
+{
+  "num_boost_round": 212,
+  "satisficing": {
+    "train_time_sec": 336.4,
+    "peak_ram_mb": 17078.9,
+    "latency_one_series_28d_ms_p50": 0.205,
+    "latency_one_series_28d_ms_p95": 0.319
+  }
+}
+{
+  "predicted_units": 1170314.875,
+  "units_last_28_days": 1183626.0,
+  "min": 0.019239269196987152,
+  "max": 156.1102294921875,
+  "finite": true
+}

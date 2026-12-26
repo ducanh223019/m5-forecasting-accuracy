@@ -17,6 +17,15 @@ from scipy import stats
 
 from m5_forecasting.config import DEFAULT_SEED, M5_FORECAST_HORIZON, M5Paths
 
+# 5 nhóm nguyên nhân lỗi của kế hoạch §5.1; thứ tự này cũng là thứ tự cột trong bảng 100 mẫu.
+ERROR_TAXONOMY: tuple[str, ...] = (
+    "stockout_zero_inflation",
+    "promo_price_spike",
+    "holiday_event_shift",
+    "cold_start_new_item",
+    "outlier_bulk_order",
+)
+
 # 12 cấp phân cấp chuẩn của cuộc thi M5: từ tổng toàn bộ (cấp 1) đến item|store (cấp 12).
 M5_HIERARCHY_LEVEL_COLS: tuple[tuple[str, ...], ...] = (
     (),
@@ -528,6 +537,165 @@ def paired_wilcoxon_or_ttest(
     return float(res.statistic), float(res.pvalue)
 
 
+def compare_paired_folds(
+    scores_a: np.ndarray,
+    scores_b: np.ndarray,
+    alpha: float = 0.05,
+) -> dict[str, float | int]:
+    """So sánh điểm từng fold của hai mô hình (điểm càng thấp càng tốt).
+
+    `wilcoxon_min_p` là p-value hai phía nhỏ nhất mà cỡ mẫu này có thể đạt (`2 / 2**n`). Với 5 fold
+    giá trị đó là `0.0625`, nên Wilcoxon không bao giờ cho `p < 0.05` dù thắng cả 5 fold.
+
+    Tham số:
+        scores_a: Mảng 1D điểm từng fold của mô hình A.
+        scores_b: Mảng 1D điểm từng fold của mô hình B, cùng thứ tự fold.
+        alpha: Mức ý nghĩa của khoảng tin cậy t hai phía.
+
+    Trả về:
+        Từ điển gồm `n_folds`, `wins_a`, `mean_diff` (`A - B`), `ci_low`, `ci_high`,
+        `wilcoxon_p` và `wilcoxon_min_p`.
+
+    Ngoại lệ:
+        ValueError: Nếu `alpha` sai miền hoặc hai mảng không hợp lệ.
+    """
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    _, wilcoxon_p = paired_wilcoxon_or_ttest(scores_a, scores_b, method="wilcoxon")
+    diff = np.asarray(scores_a, dtype=np.float64) - np.asarray(scores_b, dtype=np.float64)
+    n = diff.size
+    mean_diff = float(diff.mean())
+    half_width = float(stats.t.ppf(1.0 - alpha / 2.0, df=n - 1) * diff.std(ddof=1) / np.sqrt(n))
+    return {
+        "n_folds": int(n),
+        "wins_a": int(np.sum(diff < 0.0)),
+        "mean_diff": mean_diff,
+        "ci_low": mean_diff - half_width,
+        "ci_high": mean_diff + half_width,
+        "wilcoxon_p": wilcoxon_p,
+        "wilcoxon_min_p": float(2.0 / 2.0**n),
+    }
+
+
+def cluster_bootstrap_weighted_diff(
+    scores_a: np.ndarray,
+    scores_b: np.ndarray,
+    weights: np.ndarray,
+    clusters: np.ndarray,
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = DEFAULT_SEED,
+) -> tuple[float, float, float]:
+    """Bootstrap theo cụm cho hiệu trung bình có trọng số `sum(w * (A - B)) / sum(w)`.
+
+    Lấy mẫu lại nguyên cụm (ví dụ `item_id`) thay vì từng chuỗi, vì cùng một sản phẩm ở nhiều cửa
+    hàng có sai số tương quan; coi các chuỗi là độc lập sẽ cho khoảng tin cậy quá hẹp.
+
+    Tham số:
+        scores_a: Mảng 1D `RMSSE` từng chuỗi của mô hình A.
+        scores_b: Mảng 1D `RMSSE` từng chuỗi của mô hình B.
+        weights: Mảng 1D trọng số doanh thu không âm, tổng dương.
+        clusters: Mảng 1D nhãn cụm của từng chuỗi (cần ít nhất 2 cụm).
+        n_boot: Số lần lấy mẫu lặp lại.
+        alpha: Mức ý nghĩa.
+        seed: Hạt giống ngẫu nhiên.
+
+    Trả về:
+        Bộ ba `(point_est, ci_low, ci_high)`.
+
+    Ngoại lệ:
+        ValueError: Nếu tham số sai miền hoặc các mảng không hợp lệ.
+    """
+    if n_boot < 1:
+        raise ValueError(f"n_boot must be >= 1, got {n_boot}")
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    arr_a = np.asarray(scores_a, dtype=np.float64)
+    arr_b = np.asarray(scores_b, dtype=np.float64)
+    w = np.asarray(weights, dtype=np.float64)
+    labels = np.asarray(clusters)
+    if arr_a.ndim != 1 or arr_a.size == 0:
+        raise ValueError("scores_a must be a non-empty 1D array")
+    if not (arr_a.shape == arr_b.shape == w.shape == labels.shape):
+        raise ValueError("scores_a, scores_b, weights and clusters must share the same 1D shape")
+    if not (np.isfinite(arr_a).all() and np.isfinite(arr_b).all() and np.isfinite(w).all()):
+        raise ValueError("scores and weights must be finite")
+    if np.any(w < 0.0) or w.sum() <= 0.0:
+        raise ValueError("weights must be non-negative with a positive sum")
+
+    # Cộng dồn tử và mẫu theo cụm một lần, sau đó mỗi vòng chỉ lấy mẫu lại trên số cụm.
+    codes, uniques = pd.factorize(labels)
+    n_clusters = len(uniques)
+    if np.any(codes < 0) or n_clusters < 2:
+        raise ValueError("clusters must be non-null with at least 2 distinct labels")
+    numer = np.bincount(codes, weights=w * (arr_a - arr_b), minlength=n_clusters)
+    denom = np.bincount(codes, weights=w, minlength=n_clusters)
+
+    rng = np.random.default_rng(seed)
+    boot = np.empty(n_boot, dtype=np.float64)
+    for b in range(n_boot):
+        # Mẫu chỉ gồm cụm trọng số 0 không xác định được tỷ số nên phải rút lại.
+        while True:
+            idx = rng.integers(0, n_clusters, size=n_clusters)
+            total = denom[idx].sum()
+            if total > 0.0:
+                break
+        boot[b] = numer[idx].sum() / total
+
+    ci_low, ci_high = np.percentile(boot, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
+    return float(numer.sum() / denom.sum()), float(ci_low), float(ci_high)
+
+
+def diebold_mariano_test(
+    loss_a: np.ndarray,
+    loss_b: np.ndarray,
+    horizon: int = M5_FORECAST_HORIZON,
+) -> tuple[float, float]:
+    """Kiểm định Diebold–Mariano hai phía trên hai chuỗi tổn thất theo ngày.
+
+    Phương sai dài hạn dùng trọng số Bartlett (Newey–West) với `horizon - 1` độ trễ để luôn không
+    âm, kèm hiệu chỉnh mẫu nhỏ Harvey–Leybourne–Newbold và phân phối `t(n - 1)`.
+
+    Tham số:
+        loss_a: Mảng 1D tổn thất từng ngày của mô hình A theo thứ tự thời gian.
+        loss_b: Mảng 1D tổn thất từng ngày của mô hình B cùng độ dài.
+        horizon: Chân trời dự báo, quyết định số độ trễ tự tương quan.
+
+    Trả về:
+        Bộ đôi `(dm_stat, p_value)`; `dm_stat < 0` nghĩa là mô hình A có tổn thất thấp hơn.
+
+    Ngoại lệ:
+        ValueError: Nếu dữ liệu không hợp lệ hoặc có ít hơn `2 * horizon` ngày.
+    """
+    arr_a = np.asarray(loss_a, dtype=np.float64)
+    arr_b = np.asarray(loss_b, dtype=np.float64)
+    if arr_a.ndim != 1 or arr_a.shape != arr_b.shape:
+        raise ValueError("loss_a and loss_b must be 1D arrays of equal length")
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    n = arr_a.size
+    if n < max(2, 2 * horizon):
+        raise ValueError(f"At least {max(2, 2 * horizon)} days are required, got {n}")
+    if not (np.isfinite(arr_a).all() and np.isfinite(arr_b).all()):
+        raise ValueError("loss_a and loss_b must be finite")
+
+    diff = arr_a - arr_b
+    if np.ptp(diff) == 0.0:
+        # Hiệu hằng số có phương sai 0: hoặc giống hệt nhau, hoặc lệch tuyệt đối một chiều.
+        return (0.0, 1.0) if diff[0] == 0.0 else (float(np.copysign(np.inf, diff[0])), 0.0)
+
+    mean_diff = float(diff.mean())
+    centered = diff - mean_diff
+    long_run_var = float(centered @ centered) / n
+    for lag in range(1, horizon):
+        gamma = float(centered[lag:] @ centered[:-lag]) / n
+        long_run_var += 2.0 * (1.0 - lag / horizon) * gamma
+
+    hln = np.sqrt((n + 1 - 2 * horizon + horizon * (horizon - 1) / n) / n)
+    dm_stat = float(hln * mean_diff / np.sqrt(long_run_var / n))
+    return dm_stat, float(2.0 * stats.t.sf(abs(dm_stat), df=n - 1))
+
+
 def check_satisficing_metrics(
     metrics: dict[str, float],
     thresholds: dict[str, float],
@@ -568,41 +736,149 @@ def generate_error_analysis_template(
     error_df: pd.DataFrame,
     n_samples: int = 100,
     seed: int = DEFAULT_SEED,
+    rank_by: str | None = None,
+    stratify_by: str | None = None,
 ) -> pd.DataFrame:
     """Lấy mẫu lỗi tất định và gắn 5 cột phân loại nguyên nhân lỗi chuẩn M5.
 
     Tham số:
         error_df: DataFrame chứa các dòng dự báo kèm sai số để rà soát thủ công.
         n_samples: Số mẫu lỗi tối đa cần lấy (mặc định `100` mẫu cho phân tích lỗi Giai đoạn 5).
-        seed: Hạt giống ngẫu nhiên đảm bảo tái lập bộ mẫu.
+        seed: Hạt giống ngẫu nhiên đảm bảo tái lập bộ mẫu (chỉ dùng khi không có `rank_by`).
+        rank_by: Nếu có, chọn các dòng có giá trị cột này lớn nhất thay vì lấy ngẫu nhiên.
+        stratify_by: Dùng cùng `rank_by`: chia đều số mẫu cho từng giá trị của cột này (ví dụ
+            `fold`), để một giai đoạn khó không chiếm hết bộ mẫu.
 
     Trả về:
         Bản sao DataFrame đã lấy mẫu, kèm 5 cột boolean phân loại lỗi và cột `notes`.
 
     Ngoại lệ:
-        ValueError: Nếu `n_samples < 1`.
+        ValueError: Nếu `n_samples < 1`, dùng `stratify_by` mà thiếu `rank_by`, hoặc `n_samples`
+            không chia hết cho số tầng.
     """
     if n_samples < 1:
         raise ValueError(f"n_samples must be >= 1, got {n_samples}")
+    if stratify_by is not None and rank_by is None:
+        raise ValueError("stratify_by requires rank_by")
 
     sample_size = min(n_samples, len(error_df))
-    sampled = (
-        error_df.sample(n=sample_size, random_state=seed).copy()
-        if sample_size > 0
-        else error_df.copy()
-    )
-    # 5 nhóm nguyên nhân lỗi chính của M5 phục vụ ước lượng cận trên cải thiện (error analysis).
-    taxonomy_cols = (
-        "stockout_zero_inflation",
-        "promo_price_spike",
-        "holiday_event_shift",
-        "cold_start_new_item",
-        "outlier_bulk_order",
-    )
-    for col in taxonomy_cols:
+    if rank_by is not None:
+        ranked = error_df.sort_values(rank_by, ascending=False, kind="mergesort")
+        if stratify_by is None:
+            sampled = ranked.head(sample_size).copy()
+        else:
+            n_strata = error_df[stratify_by].nunique()
+            if n_samples % n_strata:
+                raise ValueError(f"n_samples={n_samples} is not divisible by {n_strata} strata")
+            sampled = ranked.groupby(stratify_by, sort=False).head(n_samples // n_strata).copy()
+    elif sample_size > 0:
+        sampled = error_df.sample(n=sample_size, random_state=seed).copy()
+    else:
+        sampled = error_df.copy()
+    for col in ERROR_TAXONOMY:
         sampled[col] = False
     sampled["notes"] = ""
     return sampled
+
+
+def _longest_true_run(mask: np.ndarray) -> np.ndarray:
+    """Độ dài chuỗi `True` liên tiếp dài nhất trên từng hàng của mảng 2D."""
+    longest = np.zeros(mask.shape[0], dtype=np.int64)
+    current = np.zeros(mask.shape[0], dtype=np.int64)
+    for col in range(mask.shape[1]):
+        current = np.where(mask[:, col], current + 1, 0)
+        longest = np.maximum(longest, current)
+    return longest
+
+
+def suggest_error_causes(
+    history: np.ndarray,
+    history_prices: np.ndarray,
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    prices: np.ndarray,
+    event_days: np.ndarray,
+    snap_days: np.ndarray,
+) -> pd.DataFrame:
+    """Gợi ý nguyên nhân lỗi cho từng chuỗi bằng luật cố định; một chuỗi có thể có nhiều nhãn.
+
+    Nhãn chỉ là **gợi ý** cho người rà soát: luật nhìn thấy dấu hiệu, không chứng minh quan hệ nhân
+    quả. Ngưỡng đặt theo dấu hiệu ở kế hoạch §5.1. Riêng `holiday_event_shift` dễ dính ngẫu nhiên ở
+    chuỗi bán thưa; xem `measure_holiday_placebo()` trong `stage5.py` để biết mức nền.
+
+    - `stockout_zero_inflation`: chuỗi đang bán đều (trung bình 56 ngày `>= 1`, ít nhất 70% số ngày
+      có bán) nhưng có `>= 7` ngày 0 liên tiếp trong kỳ dự báo hoặc trong 28 ngày ngay trước đó.
+    - `promo_price_spike`: giá trong kỳ dự báo thấp hơn giá cuối Train từ 10% trở lên, và doanh số
+      thật những ngày đó cao hơn dự báo.
+    - `holiday_event_shift`: ngày sự kiện ±1 hoặc ngày SNAP chiếm ít nhất nửa tổng sai số bình
+      phương và gấp `>= 1.5` lần tỷ lệ số ngày của chúng.
+    - `cold_start_new_item`: dưới 56 ngày có giá bán trong Train.
+    - `outlier_bulk_order`: có ngày bán từ 10 cái trở lên, vượt trung bình 56 ngày cộng 5 độ lệch
+      chuẩn, không sát sự kiện, không giảm giá, và riêng ngày đó chiếm `>= 30%` tổng sai số bình
+      phương. Thiếu mức 10 cái thì chuỗi gần như không bán sẽ bị gắn nhãn chỉ vì bán được 1 cái.
+
+    Tham số:
+        history: Doanh số Train `(n, n_train)`, cần ít nhất 56 ngày.
+        history_prices: Giá Train cùng kích thước, `NaN` khi chưa mở bán.
+        y_true: Doanh số thật kỳ dự báo `(n, horizon)`.
+        y_pred: Dự báo cùng kích thước với `y_true`.
+        prices: Giá niêm yết kỳ dự báo cùng kích thước với `y_true`.
+        event_days: Mặt nạ boolean `(horizon,)` của ngày có sự kiện.
+        snap_days: Mặt nạ boolean `(n, horizon)` của ngày SNAP theo bang của chuỗi.
+
+    Trả về:
+        DataFrame boolean `n` dòng với các cột `ERROR_TAXONOMY`.
+
+    Ngoại lệ:
+        ValueError: Nếu kích thước các mảng không khớp hoặc lịch sử ngắn hơn 56 ngày.
+    """
+    if not (y_true.shape == y_pred.shape == prices.shape == snap_days.shape):
+        raise ValueError("y_true, y_pred, prices and snap_days must share the same shape")
+    if history.shape != history_prices.shape or history.shape[0] != y_true.shape[0]:
+        raise ValueError("history and history_prices must match y_true rows")
+    if history.shape[1] < 56:
+        raise ValueError(f"history must cover at least 56 days, got {history.shape[1]}")
+    if event_days.shape != (y_true.shape[1],):
+        raise ValueError(f"event_days must have shape ({y_true.shape[1]},)")
+
+    recent = history[:, -56:].astype(np.float64)
+    recent_mean, recent_std = recent.mean(axis=1), recent.std(axis=1)
+    sq_err = (y_true.astype(np.float64) - y_pred) ** 2
+    total = sq_err.sum(axis=1)
+    safe_total = np.where(total > 0.0, total, 1.0)
+
+    steady = (recent_mean >= 1.0) & ((recent > 0.0).mean(axis=1) >= 0.7)
+    zero_run = np.maximum(_longest_true_run(y_true == 0), _longest_true_run(recent[:, -28:] == 0))
+
+    last_price = history_prices[:, -1][:, None]
+    discounted = prices <= 0.9 * last_price  # `NaN` so sánh cho `False`.
+    promo_gap = np.where(discounted, y_true - y_pred, 0.0).sum(axis=1)
+
+    near_event = event_days.copy()
+    near_event[1:] |= event_days[:-1]
+    near_event[:-1] |= event_days[1:]
+
+    def dominates(mask: np.ndarray) -> np.ndarray:
+        share = np.where(mask, sq_err, 0.0).sum(axis=1) / safe_total
+        return (share >= 0.5) & (share >= 1.5 * mask.mean(axis=1))
+
+    near_event_2d = np.broadcast_to(near_event, y_true.shape)
+    bulk = (
+        (y_true >= 10.0)
+        & (y_true > (recent_mean + 5.0 * recent_std)[:, None])
+        & ~near_event_2d
+        & ~discounted
+        & (sq_err >= 0.3 * safe_total[:, None])
+    )
+    return pd.DataFrame(
+        {
+            "stockout_zero_inflation": steady & (zero_run >= 7),
+            "promo_price_spike": discounted.any(axis=1) & (promo_gap > 0.0),
+            "holiday_event_shift": dominates(near_event_2d) | dominates(snap_days),
+            "cold_start_new_item": np.isfinite(history_prices).sum(axis=1) < 56,
+            "outlier_bulk_order": bulk.any(axis=1),
+        }
+    )[list(ERROR_TAXONOMY)]
 
 
 def run_evaluation(

@@ -1,0 +1,15 @@
+{
+  "opened_at": "2026-12-25T14:06:36+07:00",
+  "wrmsse": {
+    "E08": 0.674131,
+    "E00": 0.912753,
+    "MA28": 1.118295
+  },
+  "sha256_predictions": "aaad34857f7c9f68d1dffbeb79dfa0206736b8046c443f38cfb494989c3152fb",
+  "satisficing": {
+    "train_time_sec": 336.4,
+    "peak_ram_mb": 17078.9,
+    "latency_one_series_28d_ms_p50": 0.205,
+    "latency_one_series_28d_ms_p95": 0.319
+  }
+}

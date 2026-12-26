@@ -1,0 +1,6 @@
+fold,item_id,store_id,day,actual,predicted,top_features
+0,HOBBIES_1_158,TX_3,1800,32.0,14.887443542480469,roll_mean_56 x2.74; roll_mean_28 x1.73; roll_mean_14 x1.28; roll_mean_7 x1.26; month x0.87
+1,FOODS_1_096,WI_2,1821,97.0,25.205795288085938,roll_mean_56 x4.26; roll_mean_28 x1.84; roll_mean_14 x1.35; roll_mean_7 x1.25; lag_28 x0.88
+2,HOBBIES_1_354,TX_3,1842,6.0,26.869140625,roll_mean_56 x3.14; roll_mean_28 x1.77; roll_mean_7 x1.31; roll_mean_14 x1.29; wday x1.15
+3,HOBBIES_1_354,TX_2,1867,2.0,12.682016372680664,roll_mean_56 x2.59; roll_mean_28 x1.61; roll_mean_14 x1.25; roll_mean_7 x1.23; wday x0.91
+4,FOODS_3_382,CA_3,1905,0.0,36.17496871948242,roll_mean_56 x3.05; roll_mean_28 x2.04; roll_mean_14 x1.39; roll_mean_7 x1.35; lag_28 x1.22
