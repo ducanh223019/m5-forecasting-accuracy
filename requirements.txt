@@ -1,4 +1,4 @@
-# Verified core runtime dependencies pinned for deterministic reproduction (Python 3.12.2)
+# Verified core runtime dependencies pinned for deterministic reproduction (Python 3.12.16)
 # Re-freeze before final submission if optional packages are added: pip freeze > requirements.lock.txt
 
 # Core Data & ML

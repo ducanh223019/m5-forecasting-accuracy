@@ -2164,9 +2164,11 @@ def test_gitattributes_protects_lgbm_model_lf_and_loads_cleanly() -> None:
 
 
 def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
-    """Bảo đảm các sản phẩm TV2 (`E00..E10`, Sanity Checks, Optuna, phân công) đồng bộ."""
+    """Bảo đảm các sản phẩm TV2 (`E00..E10`, OOF, figures, folds, Sanity Checks, docs) đồng bộ."""
     import csv
     import json
+
+    from m5_forecasting.train import STAGE3_4_FIGURE_NAMES
 
     repo_root = Path(__file__).resolve().parent.parent
     exp_csv = repo_root / "reports" / "experiments.csv"
@@ -2204,6 +2206,7 @@ def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
         payload = json.loads(meta_path.read_text(encoding="utf-8"))
         meta_by_id[str(payload["exp_id"])] = payload
 
+    oof_paths_to_check: list[Path] = []
     for eid in core_tv2_ids:
         assert eid in meta_by_id, f"Missing model meta JSON for {eid}"
         row = row_by_id[eid]
@@ -2213,12 +2216,19 @@ def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
         assert row["model_name"] == str(meta["model_name"])
         if eid == "E00":
             assert row["decision"] == "baseline"
+            fb_rel = str(meta["fallback_oof_path"])
+            assert "\\" not in fb_rel and ":" not in fb_rel
+            fb_path = repo_root / fb_rel
+            assert fb_path.is_file(), f"Missing E00 fallback OOF file: {fb_rel}"
+            oof_paths_to_check.append(fb_path)
         else:
             assert row["decision"] == str(meta["decision"])
 
         oof_rel = str(meta["oof_path"])
         assert "\\" not in oof_rel and ":" not in oof_rel, f"Non-portable oof_path: {oof_rel}"
-        assert (repo_root / oof_rel).is_file(), f"Missing OOF file: {oof_rel}"
+        oof_path = repo_root / oof_rel
+        assert oof_path.is_file(), f"Missing OOF file: {oof_rel}"
+        oof_paths_to_check.append(oof_path)
 
         model_files = list(meta.get("model_files") or [])
         if eid not in ("E00", "E10"):
@@ -2227,6 +2237,35 @@ def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
             mf_str = str(mf)
             assert "\\" not in mf_str and ":" not in mf_str, f"Non-portable model path: {mf_str}"
             assert (repo_root / mf_str).is_file(), f"Missing model file: {mf_str}"
+
+    # Xác thực định dạng, kích thước chuẩn `(5, 30490, 28)` và tính hợp lệ của cả 13 mảng OOF.
+    for oof_p in oof_paths_to_check:
+        arr = np.load(oof_p, mmap_mode="r")
+        assert arr.shape == (5, 30490, 28), f"Unexpected OOF shape for {oof_p.name}: {arr.shape}"
+        assert np.isfinite(arr).all(), f"Non-finite values in {oof_p.name}"
+        assert float(arr.min()) >= 0.0, f"Negative predictions in {oof_p.name}"
+
+    # Xác thực đủ 8 biểu đồ GĐ 3–4 với chữ ký PNG hợp lệ.
+    png_magic = b"\x89PNG\r\n\x1a\n"
+    for fig_name in STAGE3_4_FIGURE_NAMES:
+        fig_path = repo_root / "reports" / "figures" / fig_name
+        assert fig_path.is_file(), f"Missing Stage 3-4 figure: {fig_path}"
+        assert fig_path.read_bytes()[:8] == png_magic, f"Invalid PNG header: {fig_path}"
+
+    # Xác thực `data/processed/folds.csv` khớp đúng `configs/cv_temporal.yaml` và niêm phong L1.1.
+    folds_cfg = load_config(repo_root / "configs" / "cv_temporal.yaml")
+    cv_cfg = folds_cfg["cv"]
+    expected_folds = build_temporal_folds(
+        day_indices=list(range(1, int(folds_cfg["data"]["valid_end_day"]) + 1)),
+        n_splits=int(cv_cfg["n_splits"]),
+        horizon=int(cv_cfg["horizon"]),
+        embargo_days=int(cv_cfg["embargo_days"]),
+        mode=cv_cfg["mode"],
+        rolling_window_days=cv_cfg["rolling_window_days"],
+    )
+    actual_folds = pd.read_csv(repo_root / "data" / "processed" / "folds.csv")
+    assert actual_folds.equals(expected_folds)
+    assert int(actual_folds["d_num"].max()) <= 1913
 
     sanity_path = repo_root / "reports" / "stage3_sanity_checks.json"
     sanity = json.loads(sanity_path.read_text(encoding="utf-8"))
@@ -2237,6 +2276,19 @@ def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
     assert optuna_meta.get("sampler") == "TPESampler(seed=42)"
     assert optuna_meta.get("n_trials") == 10
     assert len(optuna_meta.get("trials") or []) == 10
+
+    req_lines = [
+        line.strip()
+        for line in (repo_root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    pinned_reqs = [line for line in req_lines if "==" in line]
+    assert len(pinned_reqs) == 15, f"Expected 15 pinned core deps, got {len(pinned_reqs)}"
+
+    impl_plan = (repo_root / "docs" / "IMPLEMENTATION_PLAN.md").read_text(encoding="utf-8")
+    assert "models/*.joblib" not in impl_plan
+    for eid in core_tv2_ids:
+        assert f"`{eid}`" in impl_plan, f"Missing `{eid}` in docs/IMPLEMENTATION_PLAN.md"
 
     for doc_rel in ("README.md", "docs/RUBRIC_AND_TEAM_PLAN.md"):
         text = (repo_root / doc_rel).read_text(encoding="utf-8")
@@ -2251,4 +2303,108 @@ def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
             assert expected in text, f"Missing {expected!r} in {doc_rel}"
         assert "[Điền tên TV2]" not in text, f"Unfilled TV2 placeholder in {doc_rel}"
         assert "[Điền tên TV3]" not in text, f"Unfilled TV3 placeholder in {doc_rel}"
+
+
+def test_stage4_subset_rejects_missing_prerequisite_feature_specs(tmp_path: Path) -> None:
+    """Chặn chạy tắt `--experiments E05/E08` khi thiếu cache tiền đề `E02..E05`/`E06*`."""
+    raw_dir = tmp_path / "prereq_proj" / "data_raw"
+    raw_dir.mkdir(parents=True)
+    n_days = 40
+    d_nums = np.arange(1, n_days + 1, dtype=np.int64)
+    dates = pd.date_range("2015-01-01", periods=n_days, freq="D")
+    pd.DataFrame(
+        {
+            "date": dates.strftime("%Y-%m-%d"),
+            "wm_yr_wk": 11501 + ((d_nums - 1) // 7),
+            "weekday": dates.day_name(),
+            "wday": ((d_nums - 1) % 7) + 1,
+            "month": dates.month,
+            "year": dates.year,
+            "d": [f"d_{int(d)}" for d in d_nums],
+            "event_name_1": [None] * n_days,
+            "event_type_1": [None] * n_days,
+            "event_name_2": [None] * n_days,
+            "event_type_2": [None] * n_days,
+            "snap_CA": np.zeros(n_days, dtype=int),
+            "snap_TX": np.zeros(n_days, dtype=int),
+            "snap_WI": np.zeros(n_days, dtype=int),
+        }
+    ).to_csv(raw_dir / "calendar.csv", index=False)
+    pd.DataFrame(
+        {
+            "store_id": ["CA_1"],
+            "item_id": ["ITEM_1"],
+            "wm_yr_wk": [11501],
+            "sell_price": [2.0],
+        }
+    ).to_csv(raw_dir / "sell_prices.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "id": "ITEM_1_CA_1_validation",
+                "item_id": "ITEM_1",
+                "dept_id": "FOODS_1",
+                "cat_id": "FOODS",
+                "store_id": "CA_1",
+                "state_id": "CA",
+                **{f"d_{int(d)}": 1 for d in d_nums},
+            }
+        ]
+    ).to_csv(raw_dir / "sales_train_validation.csv", index=False)
+    (raw_dir / "sales_train_evaluation.csv").write_bytes(b"\x00\xffSEALED")
+    (raw_dir / "sample_submission.csv").write_bytes(b"\x00\xffSENTINEL")
+
+    proj_paths = M5Paths.from_root(tmp_path / "prereq_proj")
+    cfg = {
+        "project": {"seed": 42, "horizon": 5},
+        "data": {"valid_end_day": n_days},
+        "cv": {"n_splits": 2, "horizon": 5, "embargo_days": 0, "mode": "expanding"},
+    }
+    prepare_dataset(paths=proj_paths, config=cfg)
+
+    with pytest.raises(FileNotFoundError, match=r"Cannot run E05.*prerequisite"):
+        run_stage4_suite(config=cfg, paths=proj_paths, experiments=["E05"])
+
+    with pytest.raises(FileNotFoundError, match=r"Cannot run E08.*prerequisite"):
+        run_stage4_suite(config=cfg, paths=proj_paths, experiments=["E08"])
+
+
+def test_generate_stage3_4_figures_reproduces_all_8_pngs_and_cli_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Xác minh tái tạo sạch cả 8 biểu đồ GĐ 3–4 từ mã nguồn và định tuyến `--mode figures`."""
+    from m5_forecasting import train as train_mod
+    from m5_forecasting.train import STAGE3_4_FIGURE_NAMES, generate_stage3_4_figures
+
+    repo_paths = M5Paths.from_root(Path(__file__).resolve().parent.parent)
+    out_dir = tmp_path / "regen_figures"
+    generated = generate_stage3_4_figures(paths=repo_paths, output_dir=out_dir, dpi=120)
+    assert len(generated) == len(STAGE3_4_FIGURE_NAMES) == 8
+
+    png_magic = b"\x89PNG\r\n\x1a\n"
+    for fname in STAGE3_4_FIGURE_NAMES:
+        fpath = out_dir / fname
+        assert fpath.is_file(), f"Figure not generated: {fname}"
+        raw = fpath.read_bytes()
+        assert raw[:8] == png_magic and len(raw) > 5_000, f"Invalid/empty PNG: {fname}"
+
+    # Kiểm tra CLI `--mode figures` định tuyến sạch và chặn `--experiments`/`--force`.
+    with pytest.raises(SystemExit) as exc_fig_exp:
+        train_mod.main(["--mode", "figures", "--experiments", "E02"])
+    assert exc_fig_exp.value.code == 2
+
+    with pytest.raises(SystemExit) as exc_fig_force:
+        train_mod.main(["--mode", "figures", "--force"])
+    assert exc_fig_force.value.code == 2
+
+    called: dict[str, object] = {}
+
+    def _fake_gen(paths: M5Paths | None = None, **_kwargs: object) -> dict[str, Path]:
+        called["paths"] = paths
+        return {"ok": out_dir / "stage3_temporal_cv_splits.png"}
+
+    monkeypatch.setattr(train_mod, "generate_stage3_4_figures", _fake_gen)
+    assert train_mod.main(["--mode", "figures"]) == 0
+    assert isinstance(called["paths"], M5Paths)
 

@@ -94,12 +94,15 @@ uv run pytest -q
 
 ### Chạy trọn chuỗi DAG bằng 1 lệnh (Clean-Slate Reproducibility)
 ```bash
-python -m m5_forecasting                   # Chạy trọn DAG: data -> train -> evaluate (evaluate khóa chờ GĐ 5 của TV3)
-python -m m5_forecasting --stage data      # Xác thực dữ liệu thô & khóa folds.csv (d_1..d_1913)
-python -m m5_forecasting --stage train --config configs/local.yaml        # Chạy GĐ 3 (E00–E01) trên máy local
+python -m m5_forecasting --stage data                                     # Xác thực dữ liệu thô & khóa folds.csv (d_1..d_1913)
+python -m m5_forecasting --stage train --config configs/local.yaml        # Chạy GĐ 3 (E00–E01 + 3 Sanity Checks) trên máy local
 python -m m5_forecasting.train --mode stage4 --config configs/stage4.yaml # Chạy chuỗi vòng lặp 1-biến GĐ 4 (E02–E10)
+python -m m5_forecasting.train --mode figures                             # Tái tạo 8 biểu đồ GĐ 3–4 (300 DPI) vào reports/figures/
+# DAG toàn dự án (chỉ chạy trọn sau khi TV3 mở khóa GĐ 5; hiện dừng ở `evaluate` với NotImplementedError,
+# và nếu không truyền `--config configs/local.yaml` sẽ dùng `configs/baseline.yaml` n_estimators=1000):
+python -m m5_forecasting --config configs/local.yaml
 ```
-> *Lưu ý điểm dừng hiện tại (**Hoàn tất GĐ 4 / Gate 4 PASS — `T05` của TV2**):* Toàn bộ GĐ 3 (`prepare_dataset()`, `run_training()` với `E00–E01` + 3 Sanity Checks) và GĐ 4 (`run_stage4_suite()` trong `m5_forecasting/train.py` với chuỗi 1-biến `E02..E10`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`) đã hoàn tất nghiệm thu. Entrypoint `run_evaluation()` (`--stage evaluate`) vẫn được khóa an toàn bằng `NotImplementedError` chờ GĐ 5 của TV3; tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
+> *Lưu ý điểm dừng hiện tại (**Hoàn tất GĐ 4 / Gate 4 PASS — `T05` của TV2**):* Toàn bộ GĐ 3 (`prepare_dataset()`, `run_training()` với `E00–E01` + 3 Sanity Checks), GĐ 4 (`run_stage4_suite()` trong `m5_forecasting/train.py` với chuỗi 1-biến `E02..E10`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`) và tái tạo 8 biểu đồ GĐ 3–4 (`generate_stage3_4_figures()` / `--mode figures`) đã hoàn tất nghiệm thu. Entrypoint `run_evaluation()` (`--stage evaluate`) vẫn được khóa an toàn bằng `NotImplementedError` chờ GĐ 5 của TV3; tập kiểm thử `d_1914..d_1941` vẫn niêm phong tuyệt đối.
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).

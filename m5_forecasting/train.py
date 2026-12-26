@@ -4672,6 +4672,15 @@ def run_stage4_suite(
                     pass
         return runner()
 
+    def _require_prereqs(exp_id: str, required_ids: Sequence[str]) -> None:
+        missing = [req for req in required_ids if req not in results]
+        if missing:
+            raise FileNotFoundError(
+                f"Cannot run {exp_id} without completed/cached prerequisite experiment(s) "
+                f"{missing} in {resolved_paths.models_dir}. Run prerequisite Stage 4 "
+                "experiments first so `current_spec` and loss selection remain faithful."
+            )
+
     # --- E02: Lọc số 0 cấu trúc (SKU chưa mở bán) ---
     e02_spec = Stage4FeatureSpec(filter_structural_zeros=True)
     e02_res = _run_or_load(
@@ -4702,6 +4711,8 @@ def run_stage4_suite(
             current_spec = e02_spec
 
     # --- E03: Bổ sung đặc trưng trễ & trượt nhân quả (lag >= 28) ---
+    if "E03" in selected:
+        _require_prereqs("E03", ("E02",))
     e03_spec = Stage4FeatureSpec(
         filter_structural_zeros=current_spec.filter_structural_zeros,
         use_lag_rolling=True,
@@ -4737,6 +4748,8 @@ def run_stage4_suite(
             current_spec = e03_spec
 
     # --- E04: Bổ sung InFoldTargetEncoder (LOO nội fold, L1.2) ---
+    if "E04" in selected:
+        _require_prereqs("E04", ("E02", "E03"))
     e04_spec = Stage4FeatureSpec(
         filter_structural_zeros=current_spec.filter_structural_zeros,
         use_lag_rolling=current_spec.use_lag_rolling,
@@ -4773,6 +4786,8 @@ def run_stage4_suite(
             current_spec = e04_spec
 
     # --- E05: Bổ sung tương tác giá nhân quả, lịch chu kỳ & SNAP × cat_id ---
+    if "E05" in selected:
+        _require_prereqs("E05", ("E02", "E03", "E04"))
     e05_spec = Stage4FeatureSpec(
         filter_structural_zeros=current_spec.filter_structural_zeros,
         use_lag_rolling=current_spec.use_lag_rolling,
@@ -4812,6 +4827,8 @@ def run_stage4_suite(
     # --- E06: Thử nghiệm hàm mất mát (Tweedie p=1.1 vs p=1.2 vs Poisson) ---
     for var in e06_variants:
         vid = str(var["exp_id"])
+        if vid in selected:
+            _require_prereqs(vid, ("E02", "E03", "E04", "E05"))
         vobj = str(var["objective"])
         vpwr = var.get("tweedie_variance_power", None)
         vlabel = str(var.get("label", vobj))
@@ -4873,6 +4890,8 @@ def run_stage4_suite(
         best_lgb_base_params.pop("tweedie_variance_power", None)
 
     # --- E07: Đổi họ mô hình sang CatBoost trên cùng bộ đặc trưng tốt nhất ---
+    if "E07" in selected:
+        _require_prereqs("E07", ("E02", "E03", "E04", "E05", *e06_variant_ids))
     e07_res = _run_or_load(
         "E07",
         "catboost",
@@ -4895,6 +4914,8 @@ def run_stage4_suite(
         best_single_wrmsse = min(best_single_wrmsse, float(e07_res["val_wrmsse_mean"]))
 
     # --- E08: Đổi họ mô hình sang XGBoost trên cùng bộ đặc trưng tốt nhất ---
+    if "E08" in selected:
+        _require_prereqs("E08", ("E02", "E03", "E04", "E05", *e06_variant_ids))
     e08_res = _run_or_load(
         "E08",
         "xgboost",
@@ -4917,6 +4938,8 @@ def run_stage4_suite(
         best_single_wrmsse = min(best_single_wrmsse, float(e08_res["val_wrmsse_mean"]))
 
     # --- E09: Tinh chỉnh siêu tham số Optuna (LightGBM, TPESampler(seed=42)) ---
+    if "E09" in selected:
+        _require_prereqs("E09", ("E02", "E03", "E04", "E05", *e06_variant_ids))
     e09_res = _run_or_load(
         "E09",
         "lightgbm_tuned",
@@ -5000,22 +5023,467 @@ def run_stage4_suite(
     }
 
 
+STAGE3_4_FIGURE_NAMES: tuple[str, ...] = (
+    "stage3_temporal_cv_splits.png",
+    "stage3_baseline_comparison.png",
+    "stage3_sanity_checks.png",
+    "stage4_experiment_progression.png",
+    "stage4_fe_and_hierarchy_impact.png",
+    "stage4_loss_and_model_diversity.png",
+    "stage4_optuna_tuning.png",
+    "stage4_ensemble_and_reconciliation.png",
+)
+
+
+def _mean_level_scores(meta: dict[str, Any]) -> list[float]:
+    """Tính WRMSSE trung bình qua các fold cho từng cấp phân cấp 1..12."""
+    fold_levels = meta["fold_level_wrmsse"]
+    fold_keys = sorted(fold_levels.keys(), key=int)
+    return [
+        float(np.mean([float(fold_levels[fk][str(lv)]) for fk in fold_keys]))
+        for lv in range(1, 13)
+    ]
+
+
+def generate_stage3_4_figures(
+    paths: M5Paths | None = None,
+    output_dir: Path | None = None,
+    dpi: int = 300,
+) -> dict[str, Path]:
+    """Tái tạo trọn bộ 8 biểu đồ Giai đoạn 3–4 (300 DPI) từ các artifact TV2 đã lưu.
+
+    Đọc `data/processed/folds.csv`, `reports/experiments.csv`, `reports/stage3_sanity_checks.json`,
+    `models/*_meta.json` và `models/e09_optuna_study.json` (tuyệt đối không chạm tập Test
+    `d_1914..d_1941`). Sử dụng backend `Agg` không cần GUI để chạy tái lập trên mọi hệ điều hành.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+
+    resolved_paths = paths if paths is not None else M5Paths.from_root()
+    out_dir = Path(output_dir) if output_dir is not None else resolved_paths.figures_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    folds_path = resolved_paths.processed_data_dir / "folds.csv"
+    exp_csv_path = resolved_paths.reports_dir / "experiments.csv"
+    sanity_path = resolved_paths.reports_dir / "stage3_sanity_checks.json"
+    optuna_path = resolved_paths.models_dir / "e09_optuna_study.json"
+
+    for req_path in (folds_path, exp_csv_path, sanity_path, optuna_path):
+        if not req_path.is_file():
+            raise FileNotFoundError(f"Required Stage 3-4 artifact not found: {req_path}")
+
+    folds_df = pd.read_csv(folds_path)
+    exp_df = pd.read_csv(exp_csv_path)
+    with sanity_path.open("r", encoding="utf-8") as fh:
+        sanity = json.load(fh)
+    with optuna_path.open("r", encoding="utf-8") as fh:
+        optuna_study = json.load(fh)
+
+    meta_by_id: dict[str, dict[str, Any]] = {}
+    for mp in sorted(resolved_paths.models_dir.glob("*_meta.json")):
+        with mp.open("r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+        if "exp_id" in payload:
+            meta_by_id[str(payload["exp_id"])] = payload
+
+    core_ids = (
+        "E00",
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E06a",
+        "E06b",
+        "E07",
+        "E08",
+        "E09",
+        "E10",
+    )
+    missing_meta = [eid for eid in core_ids if eid not in meta_by_id]
+    if missing_meta:
+        raise FileNotFoundError(f"Missing model metadata JSON for: {missing_meta}")
+
+    outputs: dict[str, Path] = {}
+    level_labels = [f"L{i}" for i in range(1, 13)]
+
+    # 1. Stage 3: 5-Fold Expanding Origin CV splits (`d_1..d_1913`, Test sealed `d_1914..d_1941`).
+    fig, ax = plt.subplots(figsize=(12, 4.8))
+    fold_ids = sorted(int(f) for f in folds_df["fold"].unique())
+    for pos, fid in enumerate(fold_ids):
+        sub = folds_df[folds_df["fold"] == fid]
+        tr = sub[sub["split"] == "train"]["d_num"]
+        va = sub[sub["split"] == "val"]["d_num"]
+        ax.barh(
+            pos,
+            int(tr.max()) - int(tr.min()) + 1,
+            left=int(tr.min()),
+            color="#4C72B0",
+            label="Train" if pos == 0 else None,
+        )
+        ax.barh(
+            pos,
+            int(va.max()) - int(va.min()) + 1,
+            left=int(va.min()),
+            color="#DD8452",
+            label="Val (28d)" if pos == 0 else None,
+        )
+    ax.axvspan(1914, 1941, color="#C44E52", alpha=0.25, label="Sealed Test (d_1914..d_1941)")
+    ax.set_yticks(range(len(fold_ids)))
+    ax.set_yticklabels([f"Fold {f}" for f in fold_ids])
+    ax.set_xlabel("Day Index (d_num)")
+    ax.set_title("5-Fold Expanding Origin Temporal CV Splits (Stage 3 — L1.1 Sealed)")
+    ax.legend(loc="lower left")
+    ax.grid(axis="x", alpha=0.3)
+    p1 = out_dir / "stage3_temporal_cv_splits.png"
+    fig.tight_layout()
+    fig.savefig(p1, dpi=dpi)
+    plt.close(fig)
+    outputs["stage3_temporal_cv_splits"] = p1
+
+    # 2. Stage 3: Baseline Tier-1 (E00) vs Tier-2 (E01) across folds and 12 hierarchy levels.
+    e00, e01 = meta_by_id["E00"], meta_by_id["E01"]
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.2))
+    x = np.arange(len(e01["fold_wrmsse"]))
+    w = 0.27
+    ax1.bar(x - w, e00["fold_wrmsse"], w, label=f"E00 Naive(7) ({e00['val_wrmsse_mean']:.4f})")
+    if "fallback_fold_wrmsse" in e00:
+        ax1.bar(
+            x,
+            e00["fallback_fold_wrmsse"],
+            w,
+            label=f"E00 Ref(28) ({e00['fallback_val_wrmsse_mean']:.4f})",
+        )
+    ax1.bar(x + w, e01["fold_wrmsse"], w, label=f"E01 LGBM ({e01['val_wrmsse_mean']:.4f})")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([f"Fold {i}" for i in range(len(x))])
+    ax1.set_ylabel("Hierarchical WRMSSE (12 levels)")
+    ax1.set_title("Stage 3 Baselines per Fold (E00 vs E01)")
+    ax1.legend()
+    ax1.grid(axis="y", alpha=0.3)
+
+    ax2.plot(level_labels, _mean_level_scores(e00), marker="s", label="E00 SeasonalNaive(7)")
+    ax2.plot(level_labels, _mean_level_scores(e01), marker="o", label="E01 LightGBM Tweedie")
+    ax2.set_ylabel("Mean WRMSSE across 5 folds")
+    ax2.set_title("WRMSSE by M5 Hierarchy Level (L1..L12)")
+    ax2.legend()
+    ax2.grid(alpha=0.3)
+    p2 = out_dir / "stage3_baseline_comparison.png"
+    fig.tight_layout()
+    fig.savefig(p2, dpi=dpi)
+    plt.close(fig)
+    outputs["stage3_baseline_comparison"] = p2
+
+    # 3. Stage 3: 3 Sanity Checks (Gate 3).
+    c1 = sanity["checks"]["check_1_initial_loss_and_metric"]
+    c2 = sanity["checks"]["check_2_zero_input_baseline"]
+    c3 = sanity["checks"]["check_3_single_subset_overfit"]
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15, 4.8))
+    ax1.bar(
+        ["Train Mean", "Fold0 Init", "E01 OOF", "E00 OOF"],
+        [
+            c1["train_mean_5fold"],
+            c1["fold0_init_pred_mean"],
+            c1["e01_oof_mean"],
+            c1["e00_oof_mean"],
+        ],
+        color=["#7F7F7F", "#55A868", "#4C72B0", "#DD8452"],
+    )
+    ax1.set_title(f"Check #1 Scale Sanity (Init/Train={c1['init_to_train_ratio']:.4f})")
+    ax1.set_ylabel("Mean Daily Sales")
+    ax1.grid(axis="y", alpha=0.3)
+
+    fx = np.arange(len(c2["e01_fold_wrmsse"]))
+    ax2.bar(fx - 0.18, c2["zero_input_fold_wrmsse"], 0.36, label="Zero-Input", color="#C44E52")
+    ax2.bar(fx + 0.18, c2["e01_fold_wrmsse"], 0.36, label="E01 Real X", color="#4C72B0")
+    ax2.set_xticks(fx)
+    ax2.set_xticklabels([f"F{i}" for i in range(len(fx))])
+    ax2.set_title(f"Check #2 Zero-Input (-{c2['wrmsse_improvement_pct']:.1f}%)")
+    ax2.set_ylabel("WRMSSE")
+    ax2.legend()
+    ax2.grid(axis="y", alpha=0.3)
+
+    ax3.bar(
+        ["Init RMSSE", "Final RMSSE", "Init RMSE", "Final RMSE"],
+        [
+            c3["initial_train_rmsse_mean"],
+            c3["final_train_rmsse_mean"],
+            c3["initial_train_rmse"],
+            c3["final_train_rmse"],
+        ],
+        color=["#DD8452", "#55A868", "#DD8452", "#55A868"],
+    )
+    ax3.set_title(f"Check #3 Subset Overfit (-{c3['rmsse_reduction_pct']:.1f}%)")
+    ax3.grid(axis="y", alpha=0.3)
+    p3 = out_dir / "stage3_sanity_checks.png"
+    fig.tight_layout()
+    fig.savefig(p3, dpi=dpi)
+    plt.close(fig)
+    outputs["stage3_sanity_checks"] = p3
+
+    # 4. Stage 4: E00..E10 Progression & Resource Trade-off.
+    core_rows = exp_df.set_index("exp_id").loc[list(core_ids)].reset_index()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 5.4))
+    colors = [
+        "#8C8C8C"
+        if d == "baseline"
+        else ("#55A868" if eid == "E10" else ("#4C72B0" if d == "keep" else "#C44E52"))
+        for eid, d in zip(core_rows["exp_id"], core_rows["decision"])
+    ]
+    ax1.bar(
+        core_rows["exp_id"],
+        core_rows["val_wrmsse_mean"],
+        yerr=core_rows["val_wrmsse_std"],
+        color=colors,
+        capsize=3,
+    )
+    ax1.set_ylabel("Hierarchical WRMSSE (mean +/- std)")
+    ax1.set_title("1-Variable Experiment Progression (E00..E10)")
+    ax1.tick_params(axis="x", rotation=35)
+    ax1.grid(axis="y", alpha=0.3)
+
+    sizes = np.clip(core_rows["peak_ram_mb"].to_numpy(dtype=float) / 20.0, 40.0, 900.0)
+    ax2.scatter(
+        core_rows["train_time_sec"] / 60.0,
+        core_rows["val_wrmsse_mean"],
+        s=sizes,
+        c=colors,
+        alpha=0.8,
+        edgecolors="black",
+    )
+    for _, r in core_rows.iterrows():
+        ax2.annotate(
+            str(r["exp_id"]),
+            (float(r["train_time_sec"]) / 60.0, float(r["val_wrmsse_mean"])),
+            fontsize=8,
+            xytext=(4, 4),
+            textcoords="offset points",
+        )
+    ax2.axvline(45.0, color="#C44E52", linestyle="--", label="CV Budget 45 min")
+    ax2.set_xlabel("5-Fold CV Runtime (minutes)")
+    ax2.set_ylabel("Mean Val WRMSSE")
+    ax2.set_title("WRMSSE vs Runtime & Peak RAM (bubble size)")
+    ax2.legend()
+    ax2.grid(alpha=0.3)
+    p4 = out_dir / "stage4_experiment_progression.png"
+    fig.tight_layout()
+    fig.savefig(p4, dpi=dpi)
+    plt.close(fig)
+    outputs["stage4_experiment_progression"] = p4
+
+    # 5. Stage 4: Feature Engineering Delta (E02..E05) & 12-Level Hierarchy Impact.
+    fe_steps = [
+        ("E02 ZeroFilt", meta_by_id["E02"]["val_wrmsse_mean"] - e01["val_wrmsse_mean"]),
+        (
+            "E03 CausalLags",
+            meta_by_id["E03"]["val_wrmsse_mean"] - meta_by_id["E02"]["val_wrmsse_mean"],
+        ),
+        (
+            "E04 LOO TE",
+            meta_by_id["E04"]["val_wrmsse_mean"] - meta_by_id["E03"]["val_wrmsse_mean"],
+        ),
+        (
+            "E05 Price+SNAP",
+            meta_by_id["E05"]["val_wrmsse_mean"] - meta_by_id["E03"]["val_wrmsse_mean"],
+        ),
+    ]
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 5.2))
+    fe_labels = [s[0] for s in fe_steps]
+    fe_deltas = [float(s[1]) for s in fe_steps]
+    ax1.barh(
+        fe_labels,
+        fe_deltas,
+        color=["#55A868" if d < 0 else "#C44E52" for d in fe_deltas],
+    )
+    ax1.axvline(0.0, color="black", linewidth=0.8)
+    ax1.invert_yaxis()
+    ax1.set_xlabel("Delta Val WRMSSE vs Reference")
+    ax1.set_title("1-Variable Feature Engineering Impact (E02..E05)")
+    ax1.grid(axis="x", alpha=0.3)
+
+    for eid, lbl in (
+        ("E01", "E01 Baseline"),
+        ("E03", "E03 + CausalLags"),
+        ("E05", "E05 + Price/SNAP"),
+        ("E10", "E10 Ensemble"),
+    ):
+        ax2.plot(level_labels, _mean_level_scores(meta_by_id[eid]), marker="o", label=lbl)
+    ax2.set_ylabel("Mean WRMSSE (5 folds)")
+    ax2.set_title("Hierarchy Level WRMSSE Progression (L1..L12)")
+    ax2.legend()
+    ax2.grid(alpha=0.3)
+    p5 = out_dir / "stage4_fe_and_hierarchy_impact.png"
+    fig.tight_layout()
+    fig.savefig(p5, dpi=dpi)
+    plt.close(fig)
+    outputs["stage4_fe_and_hierarchy_impact"] = p5
+
+    # 6. Stage 4: Loss Function Comparison (E05/E06a/E06b) & GBDT Diversity (E05/E07..E10).
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 5.2))
+    loss_ids = ("E05", "E06a", "E06b")
+    ax1.bar(
+        ["E05 Tweedie 1.1", "E06a Tweedie 1.2", "E06b Poisson"],
+        [meta_by_id[eid]["val_wrmsse_mean"] for eid in loss_ids],
+        yerr=[meta_by_id[eid]["val_wrmsse_std"] for eid in loss_ids],
+        color=["#4C72B0", "#C44E52", "#C44E52"],
+        capsize=4,
+    )
+    ax1.set_ylabel("Val WRMSSE (mean +/- std)")
+    ax1.set_title("Loss Function Comparison on 37 Features")
+    ax1.grid(axis="y", alpha=0.3)
+
+    for eid, lbl in (
+        ("E07", "E07 CatBoost"),
+        ("E05", "E05 LGBM Default"),
+        ("E09", "E09 LGBM Optuna"),
+        ("E08", "E08 XGBoost"),
+        ("E10", "E10 OOF Ensemble"),
+    ):
+        f_vals = meta_by_id[eid]["fold_wrmsse"]
+        ax2.plot([f"F{i}" for i in range(len(f_vals))], f_vals, marker="o", label=lbl)
+    ax2.set_ylabel("Fold WRMSSE")
+    ax2.set_title("Model Family Diversity across 5 Folds")
+    ax2.legend()
+    ax2.grid(alpha=0.3)
+    p6 = out_dir / "stage4_loss_and_model_diversity.png"
+    fig.tight_layout()
+    fig.savefig(p6, dpi=dpi)
+    plt.close(fig)
+    outputs["stage4_loss_and_model_diversity"] = p6
+
+    # 7. Stage 4: Optuna TPE Search History & E05 vs E09 5-Fold Comparison.
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 5.0))
+    comp_x, comp_y, prun_x, prun_y = [], [], [], []
+    best_curve_x, best_curve_y = [], []
+    best_so_far = float("inf")
+    for tr in optuna_study["trials"]:
+        t_num = int(tr["trial"])
+        if tr.get("status") == "complete" and tr.get("wrmsse") is not None:
+            val = float(tr["wrmsse"])
+            comp_x.append(t_num)
+            comp_y.append(val)
+            best_so_far = min(best_so_far, val)
+            best_curve_x.append(t_num)
+            best_curve_y.append(best_so_far)
+        else:
+            p_val = tr.get("partial_wrmsse")
+            if p_val is not None:
+                prun_x.append(t_num)
+                prun_y.append(float(p_val))
+    ax1.scatter(comp_x, comp_y, label="Complete", color="#4C72B0", s=60)
+    if prun_x:
+        ax1.scatter(prun_x, prun_y, marker="X", label="Pruned (partial)", color="#C44E52", s=60)
+    ax1.plot(best_curve_x, best_curve_y, linestyle="--", color="#55A868", label="Best-so-far")
+    ax1.set_xticks(range(int(optuna_study["n_trials"])))
+    ax1.set_xticklabels([f"T{i}" for i in range(int(optuna_study["n_trials"]))])
+    ax1.set_ylabel("Search Objective WRMSSE")
+    ax1.set_title(
+        f"Optuna {optuna_study['sampler']} "
+        f"(Best T{optuna_study['best_trial_number']}={optuna_study['best_search_wrmsse']:.4f})"
+    )
+    ax1.legend()
+    ax1.grid(alpha=0.3)
+
+    e05_f = meta_by_id["E05"]["fold_wrmsse"]
+    e09_f = meta_by_id["E09"]["fold_wrmsse"]
+    fx = np.arange(len(e09_f))
+    ax2.bar(fx - 0.18, e05_f, 0.36, label="E05 Default", color="#DD8452")
+    ax2.bar(fx + 0.18, e09_f, 0.36, label="E09 Tuned", color="#4C72B0")
+    ax2.set_xticks(fx)
+    ax2.set_xticklabels([f"F{i}" for i in range(len(e09_f))])
+    ax2.set_ylabel("Fold WRMSSE")
+    ax2.set_title("5-Fold CV Refit: E05 Default vs E09 Optuna Tuned")
+    ax2.legend()
+    ax2.grid(axis="y", alpha=0.3)
+    p7 = out_dir / "stage4_optuna_tuning.png"
+    fig.tight_layout()
+    fig.savefig(p7, dpi=dpi)
+    plt.close(fig)
+    outputs["stage4_optuna_tuning"] = p7
+
+    # 8. Stage 4: E10 Nested LOFO Weights, Cat-Scale Reconciliation & Cold-Start (Satisficing #3).
+    e10 = meta_by_id["E10"]
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16, 5.0))
+    cand_names = list(e10["candidate_names"])
+    idx_xgb = cand_names.index("E08_xgboost")
+    idx_lgb = cand_names.index("E09_lightgbm_tuned")
+    lofo_w = e10["lofo_weights_per_fold"]
+    w_xgb = [float(row[idx_xgb]) * 100.0 for row in lofo_w] + [
+        float(e10["consensus_weights"]["E08_xgboost"]) * 100.0
+    ]
+    w_lgb = [float(row[idx_lgb]) * 100.0 for row in lofo_w] + [
+        float(e10["consensus_weights"]["E09_lightgbm_tuned"]) * 100.0
+    ]
+    lbls = [f"F{i}" for i in range(len(lofo_w))] + ["Consensus"]
+    ax1.bar(lbls, w_xgb, label="E08 XGBoost", color="#4C72B0")
+    ax1.bar(lbls, w_lgb, bottom=w_xgb, label="E09 LGBM Optuna", color="#8172B3")
+    ax1.set_ylabel("Blend Weight (%)")
+    ax1.set_title("E10 Nested LOFO Blend Weights")
+    ax1.legend()
+    ax1.grid(axis="y", alpha=0.3)
+
+    fl = [f"F{i}" for i in range(len(e10["fold_wrmsse"]))]
+    ax2.plot(fl, meta_by_id["E08"]["fold_wrmsse"], marker="o", linestyle="--", label="E08 Single")
+    ax2.plot(fl, e10["bottom_up_fold_wrmsse"], marker="s", linestyle=":", label="E10 Pure BU")
+    ax2.plot(fl, e10["fold_wrmsse"], marker="^", label="E10 + Cat-Scale Rec")
+    ax2.set_ylabel("Fold WRMSSE")
+    ax2.set_title("Bottom-Up vs Category-Scale Reconciliation")
+    ax2.legend()
+    ax2.grid(alpha=0.3)
+
+    cs = e10.get("cold_start_diagnostics") or {}
+    recent_map = cs.get("cold_recent_ratio_per_fold") or {}
+    unseen_map = cs.get("unseen_in_train_ratio_per_fold") or {}
+    f_keys = sorted(recent_map.keys(), key=int)
+    fx = np.arange(len(f_keys))
+    ax3.bar(fx - 0.18, [float(recent_map[k]) for k in f_keys], 0.36, label="Recent <=8w")
+    ax3.bar(
+        fx + 0.18,
+        [float(unseen_map.get(k, 0.0)) for k in f_keys],
+        0.36,
+        label="Unseen in Train",
+    )
+    ax3.axhline(float(cs.get("max_allowed_ratio", 1.25)), color="#C44E52", linestyle="--")
+    ax3.set_xticks(fx)
+    ax3.set_xticklabels([f"F{k}" for k in f_keys])
+    ax3.set_ylabel("RMSE Ratio vs SeasonalNaive")
+    ax3.set_title("Satisficing #3: Cold-Start Bound (PASS <= 1.25x)")
+    ax3.legend()
+    ax3.grid(axis="y", alpha=0.3)
+    p8 = out_dir / "stage4_ensemble_and_reconciliation.png"
+    fig.tight_layout()
+    fig.savefig(p8, dpi=dpi)
+    plt.close(fig)
+    outputs["stage4_ensemble_and_reconciliation"] = p8
+
+    return outputs
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Điểm vào CLI cho huấn luyện GĐ 3 (`baseline`) và GĐ 4 (`stage4`).
+    """Điểm vào CLI cho huấn luyện GĐ 3 (`baseline`), GĐ 4 (`stage4`) và xuất biểu đồ (`figures`).
 
     Ví dụ:
         python -m m5_forecasting.train --mode baseline --config configs/local.yaml
         python -m m5_forecasting.train --mode stage4 --config configs/stage4.yaml
+        python -m m5_forecasting.train --mode figures
     """
     parser = argparse.ArgumentParser(
         prog="python -m m5_forecasting.train",
-        description="Run M5 Stage 3 baselines (E00-E01) or Stage 4 1-variable loop (E02..E10).",
+        description=(
+            "Run M5 Stage 3 baselines (E00-E01), Stage 4 1-variable loop (E02..E10), "
+            "or regenerate Stage 3-4 figures."
+        ),
     )
     parser.add_argument(
         "--mode",
-        choices=("baseline", "stage4"),
+        choices=("baseline", "stage4", "figures"),
         default="baseline",
-        help="Training mode: 'baseline' for Stage 3 (E00-E01) or 'stage4' for E02..E10.",
+        help=(
+            "Execution mode: 'baseline' for Stage 3 (E00-E01), 'stage4' for E02..E10, "
+            "or 'figures' to regenerate Stage 3-4 300-DPI PNGs."
+        ),
     )
     parser.add_argument(
         "--config",
@@ -5039,10 +5507,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.mode == "baseline" and (args.experiments is not None or args.force):
+    if args.mode != "stage4" and (args.experiments is not None or args.force):
         parser.error("--experiments and --force are only supported with --mode stage4.")
 
     paths = M5Paths.from_root()
+    if args.mode == "figures":
+        generated = generate_stage3_4_figures(paths=paths)
+        print(f"Generated {len(generated)} Stage 3-4 figures in {paths.figures_dir}", flush=True)
+        return 0
     config_arg = args.config
     if config_arg is None and args.mode == "stage4":
         config_arg = "configs/stage4.yaml"
