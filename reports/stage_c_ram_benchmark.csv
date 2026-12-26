@@ -1,0 +1,5 @@
+mode,streaming,n_folds,peak_ram_rss_mb,os_peak_wset_mb,train_time_sec,val_wrmsse_mean,device
+e08_logged_monolithic_5fold,False,5,13579.04,,595.64,0.668277,cuda
+monolithic_fold0,False,1,18938.29,22665.61,160.7,0.66913,cuda
+streaming_fold0,True,1,13347.99,16959.54,211.39,0.66913,cuda
+streaming_5fold,True,5,14120.1,18011.71,931.18,0.668324,cuda

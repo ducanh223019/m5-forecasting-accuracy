@@ -27,6 +27,7 @@ from m5_forecasting.evaluate import (
     ERROR_TAXONOMY,
     M5_HIERARCHY_LEVEL_COLS,
     aggregate_hierarchy_levels,
+    alpaydin_5x2cv_f_test,
     bootstrap_confidence_interval,
     check_satisficing_metrics,
     cluster_bootstrap_weighted_diff,
@@ -219,6 +220,19 @@ def test_statistical_rigor_satisficing_error_template_and_experiment_log(tmp_pat
     assert (pt1, lo1, hi1) == (pt2, lo2, hi2)
     assert lo1 <= pt1 <= hi1
     assert pt1 == pytest.approx(-0.2)
+
+    diff_mat = np.array(
+        [
+            [0.05, 0.06],
+            [0.04, 0.05],
+            [0.06, 0.04],
+            [0.05, 0.05],
+            [0.04, 0.06],
+        ]
+    )
+    f_stat, p_val = alpaydin_5x2cv_f_test(diff_mat)
+    assert np.isfinite(f_stat) and f_stat > 0.0
+    assert 0.0 <= p_val <= 1.0
 
     stat_w, p_w = paired_wilcoxon_or_ttest(a, b, method="wilcoxon")
     stat_t, p_t = paired_wilcoxon_or_ttest(a, b, method="ttest")
@@ -798,28 +812,10 @@ def _replace_days(start: int, stop: int, value: float, fill: float = 10.0) -> np
 
 
 def test_suggest_error_causes_recognises_each_synthetic_case_only() -> None:
-    """Mỗi ca tổng hợp phải nhận đúng nhãn; chuỗi dự báo tốt không nhận nhãn nào."""
+    """Mỗi ca tổng hợp phải nhận đúng một nhãn, và chuỗi dự báo tốt không nhận nhãn nào."""
     assert _error_case() == []
     assert _error_case(y_true=_replace_days(5, 12, 0.0)) == ["stockout_zero_inflation"]
-    # Chuỗi bán nhanh đều (10 cái/ngày, nz=1.0): đứt bán ngắn 3–6 ngày cũng phải được bắt.
-    assert _error_case(y_true=_replace_days(5, 11, 0.0)) == ["stockout_zero_inflation"]
-    assert _error_case(y_true=_replace_days(5, 8, 0.0)) == ["stockout_zero_inflation"]
-    assert _error_case(y_true=_replace_days(5, 7, 0.0)) == []  # 2 ngày: dưới ngưỡng 3.
-    # Chuỗi bán chậm hơn (3 cái/ngày, nz=0.75): chỉ bắt khi >= 7 ngày 0 liên tiếp.
-    slow_hist = np.tile([4.0, 4.0, 4.0, 0.0], 25)[None, :]
-    assert (
-        _error_case(
-            history=slow_hist,
-            y_true=_replace_days(5, 11, 0.0, fill=3.0),
-            y_pred=np.full((1, 28), 3.0),
-        )
-        == []
-    )
-    assert _error_case(
-        history=slow_hist,
-        y_true=_replace_days(5, 12, 0.0, fill=3.0),
-        y_pred=np.full((1, 28), 3.0),
-    ) == ["stockout_zero_inflation"]
+    assert _error_case(y_true=_replace_days(5, 11, 0.0)) == []  # 6 ngày: dưới ngưỡng 7.
 
     promo = {"prices": _replace_days(7, 14, 4.0, fill=5.0)}
     assert _error_case(y_true=_replace_days(7, 14, 14.0), **promo) == ["promo_price_spike"]
@@ -1090,3 +1086,366 @@ def test_demo_e08_rejects_unknown_series_and_other_start_dates(e08_demo) -> None
         e08_demo.predict(ForecastRequest(**base, start_date="2016-05-01"))
     with pytest.raises(ValueError):
         e08_demo.series_index("CA_1", "KHONG_CO")
+
+
+def test_demo_e08_explain_views_and_missing_files_guard(e08_demo, tmp_path: Path) -> None:
+    """Kiểm tra biên ngày SHAP, các hàm hiển thị demo và từ chối sạch khi thiếu file."""
+    from m5_forecasting.demo import (
+        E08Demo,
+        build_demo,
+        forecast_view,
+        validate_view,
+        waterfall_view,
+    )
+
+    for bad_day in (0, -1, 29, True, None, 1.5, float("nan")):
+        with pytest.raises(ValueError):
+            e08_demo.explain("CA_1", "FOODS_3_064", bad_day)  # type: ignore[arg-type]
+
+    exp = e08_demo.explain("CA_1", "FOODS_3_064", 1)
+    assert len(exp.values) == len(e08_demo.feature_names)
+    assert np.isfinite(exp.values).all()
+
+    summary, fig, table = forecast_view(e08_demo, "CA_1", "FOODS_3_064", 28)
+    assert "E08" in summary
+    assert fig is not None
+    assert len(table) == 28
+
+    # Định danh có khoảng trắng hai đầu phải được chuẩn hóa nhất quán với ForecastRequest.
+    pad_summary, pad_fig, pad_table = forecast_view(e08_demo, " CA_1 ", " FOODS_3_064 ", 28)
+    assert "E08" in pad_summary and pad_fig is not None and len(pad_table) == 28
+    blank_summary, blank_fig, blank_table = forecast_view(e08_demo, "   ", "FOODS_3_064", 28)
+    assert "Đầu vào bị từ chối" in blank_summary and blank_fig is None and blank_table is None
+
+    wf = waterfall_view(e08_demo, "CA_1", "FOODS_3_064", 1)
+    assert wf is not None
+    for bad_wf_day in (0, None, True, 1.5):
+        assert waterfall_view(e08_demo, "CA_1", "FOODS_3_064", bad_wf_day) is None
+    assert "Bị từ chối" in validate_view(35, "1, 0, 2, 3, 0, 1, 4", 2.5, "2016-04-25")
+    assert "Bị từ chối" in validate_view(28, None, 2.5, "2016-04-25")
+    assert "Bị từ chối" in validate_view(28, "1, 0, 2, 3, 0, 1, 4", 2.5, None)
+    assert "Hợp lệ" in validate_view(28, "1, 0, 2, 3, 0, 1, 4", 2.5, "2016-04-25")
+
+    app = build_demo(e08_demo)
+    assert app is not None
+
+    with pytest.raises(FileNotFoundError):
+        E08Demo(paths=M5Paths.from_root(tmp_path))
+
+
+def test_tv3_modules_import_without_stage4_and_benchmark_helpers_cross_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Bảo đảm mọi module TV3 nạp sạch qua `train.py`, backend Agg và helper đa nền tảng."""
+    import importlib
+    import os
+
+    import matplotlib
+
+    for mod_name in ("stage5", "benchmark", "final_test", "weekly", "report_e08", "demo"):
+        importlib.import_module(f"m5_forecasting.{mod_name}")
+
+    assert matplotlib.get_backend().lower() == "agg"
+
+    from m5_forecasting import benchmark as bench_mod
+    from m5_forecasting import final_test as final_mod
+
+    info = bench_mod.describe_machine()
+    assert info["device"] == "cpu"
+    assert isinstance(info["threads"], int) and info["threads"] >= 1
+    assert isinstance(info["ram_gb"], float) and info["ram_gb"] > 0.0
+    assert bench_mod.peak_ram_mb() > 0.0
+
+    # Nếu `os.sysconf` trả giá trị âm (-1), `describe_machine` phải rơi sạch sang `psutil`.
+    monkeypatch.setattr(os, "sysconf", lambda _name: -1, raising=False)
+    fallback_info = bench_mod.describe_machine()
+    assert isinstance(fallback_info["ram_gb"], float) and fallback_info["ram_gb"] > 0.0
+
+    # Khi OS không trả peak_wset/ru_maxrss, `peak_ram_mb` phải dự phòng sạch sang RSS.
+    monkeypatch.setattr(bench_mod, "get_process_peak_wset_mb", lambda: None)
+    assert bench_mod.peak_ram_mb() > 0.0
+
+    # Khóa tập Test: đã có `ket_qua_test.json` thì `open_test` bắt buộc từ chối chạy lại.
+    fake_paths = M5Paths.from_root(tmp_path)
+    out_dir = fake_paths.reports_dir / final_mod.OUTPUT_DIR_NAME
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "ket_qua_test.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="already opened"):
+        final_mod.open_test(fake_paths)
+
+
+def test_error_review_100_samples_synced_and_summarized() -> None:
+    """100/100 mẫu lỗi phải đã rà soát, đồng bộ giữa 2 CSV và khớp bảng tổng hợp."""
+    from m5_forecasting.report_e08 import (
+        CAUSE_LABELS,
+        NON_TAXONOMY_CAUSES,
+        _parse_cause_tokens,
+        summarize_review_table,
+    )
+
+    paths = M5Paths.from_root()
+    st_path = paths.reports_dir / "stage5_error_sample_100.csv"
+    ra_path = paths.reports_dir / "bao_cao_E08" / "bang" / "ra_soat_100_mau.csv"
+    sum_path = paths.reports_dir / "bao_cao_E08" / "bang" / "tong_hop_ra_soat_100_mau.csv"
+    if not (st_path.is_file() and ra_path.is_file() and sum_path.is_file()):
+        pytest.skip("error review artifacts not generated")
+
+    st = pd.read_csv(st_path, keep_default_na=False)
+    ra = pd.read_csv(ra_path, keep_default_na=False)
+    summary_disk = pd.read_csv(sum_path)
+
+    assert len(st) == 100 and len(ra) == 100
+    assert (st["item_id"].values == ra["item_id"].values).all()
+    assert (st["store_id"].values == ra["store_id"].values).all()
+    assert (st["fold"].astype(int).values == ra["fold"].astype(int).values).all()
+
+    assert (st["reviewed"].astype(str) == "True").all()
+    assert (ra["reviewed"].astype(str) == "True").all()
+    assert (ra["reviewer_cause"].astype(str).str.strip() != "").all()
+    assert (ra["reviewer_notes"].astype(str).str.strip() != "").all()
+    assert (st["notes"].values == ra["reviewer_notes"].values).all()
+
+    allowed = set(CAUSE_LABELS.values()) | set(NON_TAXONOMY_CAUSES)
+    for i in range(100):
+        tokens = _parse_cause_tokens(ra.loc[i, "reviewer_cause"])
+        assert tokens and tokens <= allowed
+        for col, label in CAUSE_LABELS.items():
+            assert (label in tokens) == (str(st.loc[i, col]) == "True")
+
+    recomputed = summarize_review_table(ra)
+    pd.testing.assert_frame_equal(recomputed, summary_disk)
+    assert int(recomputed["n_reviewed"].iloc[0]) == 100
+    assert (
+        recomputed["reviewed_count"]
+        == recomputed["confirmed_from_suggested"] + recomputed["newly_added"]
+    ).all()
+    assert (
+        recomputed["delta"]
+        == recomputed["newly_added"] - recomputed["removed_false_positive"]
+    ).all()
+    none_count = int(
+        recomputed.loc[
+            recomputed["cause"] == "(không thuộc 5 nhóm chuẩn)", "reviewed_count"
+        ].iloc[0]
+    )
+    non_tax_only_sum = int(
+        recomputed.loc[
+            recomputed["group"] == "non_taxonomy", "only_outside_taxonomy_5"
+        ].sum()
+    )
+    assert non_tax_only_sum == none_count == 64
+
+
+def test_summarize_review_table_string_false_and_invariants() -> None:
+    """`summarize_review_table` không đếm `'False'` là đã rà soát và giữ bất biến cộng."""
+    from m5_forecasting.report_e08 import _parse_bool_flag, summarize_review_table
+
+    assert _parse_bool_flag("False") is False
+    assert _parse_bool_flag("false") is False
+    assert _parse_bool_flag("") is False
+    assert _parse_bool_flag("0") is False
+    assert _parse_bool_flag("True") is True
+    assert _parse_bool_flag("1") is True
+    assert _parse_bool_flag(True) is True
+    assert _parse_bool_flag(False) is False
+
+    df = pd.DataFrame(
+        {
+            "suggested_causes": ["hết hàng", "không có", "lễ/SNAP"],
+            "reviewer_cause": ["", "hết hàng; phản ứng trễ", "phản ứng trễ"],
+            "reviewed": ["False", "True", "False"],
+        }
+    )
+    summary = summarize_review_table(df)
+    assert int(summary["n_reviewed"].iloc[0]) == 1
+    assert int(summary["n_total"].iloc[0]) == 3
+    by_cause = summary.set_index("cause")
+    assert int(by_cause.loc["hết hàng", "reviewed_count"]) == 1
+    assert int(by_cause.loc["(không thuộc 5 nhóm chuẩn)", "reviewed_count"]) == 0
+    assert int(by_cause.loc["phản ứng trễ", "reviewed_count"]) == 1
+    assert int(by_cause.loc["phản ứng trễ", "newly_added"]) == 1
+    assert int(by_cause.loc["phản ứng trễ", "only_outside_taxonomy_5"]) == 0
+    assert (
+        summary["reviewed_count"]
+        == summary["confirmed_from_suggested"] + summary["newly_added"]
+    ).all()
+
+
+def test_merge_preserved_reviews_key_alignment_and_sample_fallback() -> None:
+    """Gộp rà soát phải khớp theo `(fold, item_id, store_id)` và lấy fallback từ `sample`."""
+    from m5_forecasting.report_e08 import merge_preserved_reviews
+
+    review = pd.DataFrame(
+        {
+            "fold": [0, 1],
+            "item_id": ["ITEM_A", "ITEM_B"],
+            "store_id": ["CA_1", "TX_2"],
+            "reviewer_cause": ["", ""],
+            "reviewer_notes": ["", ""],
+            "reviewed": [False, False],
+        }
+    )
+    sample = pd.DataFrame(
+        {
+            "fold": [0, 1],
+            "item_id": ["ITEM_A", "ITEM_B"],
+            "store_id": ["CA_1", "TX_2"],
+            "stockout_zero_inflation": ["True", "False"],
+            "promo_price_spike": ["False", "False"],
+            "holiday_event_shift": ["False", "True"],
+            "cold_start_new_item": ["False", "False"],
+            "outlier_bulk_order": ["False", "False"],
+            "notes": ["note A from sample", "note B from sample"],
+            "reviewed": ["True", "False"],
+        }
+    )
+    # 1) Khi `filled` bị đảo thứ tự dòng (vd sắp xếp trong Excel), nhãn vẫn gắn đúng SKU.
+    shuffled_filled = pd.DataFrame(
+        {
+            "fold": [1, 0],
+            "item_id": ["ITEM_B", "ITEM_A"],
+            "store_id": ["TX_2", "CA_1"],
+            "reviewer_cause": ["phản ứng trễ", "hết hàng"],
+            "reviewer_notes": ["note B filled", "note A filled"],
+            "reviewed": ["True", "True"],
+        }
+    )
+    merged_keyed = merge_preserved_reviews(review, sample, shuffled_filled)
+    assert list(merged_keyed["reviewer_cause"]) == ["hết hàng", "phản ứng trễ"]
+    assert list(merged_keyed["reviewer_notes"]) == ["note A filled", "note B filled"]
+    assert list(merged_keyed["reviewed"]) == [True, True]
+
+    # 2) Khi chưa có `ra_soat_100_mau.csv` (`filled=None`), phải giữ phần đã rà soát trong `sample`.
+    merged_fallback = merge_preserved_reviews(review, sample, filled=None)
+    assert list(merged_fallback["reviewer_cause"]) == ["hết hàng", ""]
+    assert list(merged_fallback["reviewer_notes"]) == ["note A from sample", ""]
+    assert list(merged_fallback["reviewed"]) == [True, False]
+
+
+def test_stage_b_report_consistency_checks() -> None:
+    """Bảo đảm các lỗi tài liệu GĐ B (MA28, RAM kép, 0/100, MSSV, Smooth) đã được sửa."""
+    paths = M5Paths.from_root()
+    bao_cao = (paths.reports_dir / "bao_cao_E08" / "BAO_CAO.md").read_text(encoding="utf-8")
+    tv3 = (paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.md").read_text(encoding="utf-8")
+    card = (paths.models_dir / "MODEL_CARD.md").read_text(encoding="utf-8")
+
+    # Mục 4.6 BAO_CAO.md phải có 1,188 cho MA28 (không còn dấu '—').
+    assert "| Trung bình 28 ngày (MA28) | 1,118 | 1,188 |" in bao_cao
+    # Không còn trạng thái 0/100 hay chưa rà soát ở cả 3 báo cáo, và Smooth khớp 0,942.
+    for text in (bao_cao, tv3, card):
+        assert "(0/100)" not in text
+        assert "100/100" in text
+        assert "chưa được người rà soát xác nhận" not in text
+        assert "chưa có người rà soát" not in text
+        assert "Smooth 0,942" in text
+        assert "Smooth 0,943" not in text
+    assert "chưa được rà soát bằng mắt" not in tv3
+    # MODEL_CARD Mục 4 phải nêu rõ cả hai ngưỡng Peak RAM (Colab & cục bộ).
+    sec4 = card.split("## 4.")[1].split("## 5.")[0]
+    assert "12.288 MB" in sec4 and "24.576 MB" in sec4
+    # Đầu BAO_CAO_TV3.md phải có đủ Họ tên và MSSV thật (không còn placeholder).
+    assert "CHƯA ĐIỀN" not in tv3.splitlines()[7]
+    assert "Đinh Huy Hoàng" in tv3.splitlines()[7]
+    assert "2451062013" in tv3.splitlines()[7]
+    # Notebook 02 Cell 13 phải có đủ cả text/plain và text/html với 100 / 100.
+    nb_path = paths.root / "notebooks" / "02-error-analysis.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    cell13_outputs = nb["cells"][13]["outputs"]
+    assert "100 / 100" in "".join(cell13_outputs[0]["text"])
+    assert "text/html" in cell13_outputs[1]["data"]
+    assert "text/plain" in cell13_outputs[1]["data"]
+
+
+def test_stage_d_report_consistency_with_stage_c_artifacts() -> None:
+    """Đối chiếu chéo số liệu Giai đoạn C/D giữa CSV/JSON, các file Markdown và PDF."""
+    paths = M5Paths.from_root()
+    summary_path = paths.reports_dir / "stage_c_summary.json"
+    ram_path = paths.reports_dir / "stage_c_ram_benchmark.json"
+    if not (summary_path.is_file() and ram_path.is_file()):
+        pytest.skip("stage C artifacts not generated")
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    ram = json.loads(ram_path.read_text(encoding="utf-8"))
+    exp_df = pd.read_csv(paths.reports_dir / "experiments.csv").set_index("exp_id")
+
+    bao_cao = (paths.reports_dir / "bao_cao_E08" / "BAO_CAO.md").read_text(encoding="utf-8")
+    tv3 = (paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.md").read_text(encoding="utf-8")
+    xai = (paths.root / "docs" / "XAI.md").read_text(encoding="utf-8")
+    card = (paths.models_dir / "MODEL_CARD.md").read_text(encoding="utf-8")
+    bench_readme = (paths.reports_dir / "benchmark_local" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    readme = (paths.root / "README.md").read_text(encoding="utf-8")
+
+    # Mọi thí nghiệm GĐ C (E11..E14) phải khớp giữa experiments.csv, summary.json và báo cáo.
+    by_id = {row["exp_id"]: row for row in summary["summary"]}
+    for exp_id in ("E11", "E12", "E13", "E14"):
+        assert exp_id in exp_df.index
+        assert str(exp_df.loc[exp_id, "decision"]) == "discard"
+        val_csv = float(exp_df.loc[exp_id, "val_wrmsse_mean"])
+        assert val_csv == pytest.approx(float(by_id[exp_id]["val_wrmsse_mean"]), abs=1e-12)
+        vn_4 = f"{val_csv:.4f}".replace(".", ",")
+        for doc in (bao_cao, tv3, card):
+            assert exp_id in doc
+            assert vn_4 in doc
+        assert f"{val_csv:.4f}" in readme
+
+    # Chẩn đoán giảm giá gốc (E14) phải khớp nhất quán ở BAO_CAO, BAO_CAO_TV3, XAI, MODEL_CARD.
+    e14 = by_id["E14"]
+    assert float(e14["dir_price_all5_pass"]) == pytest.approx(0.94415, abs=1e-4)
+    assert float(e14["dir_price_rel3_pass"]) == pytest.approx(1.0, abs=1e-12)
+    for doc in (bao_cao, tv3, xai, card):
+        assert "94,4%" in doc
+        assert "100,0%" in doc
+        assert "0,808" in doc
+        assert "+0,0078" in doc
+
+    # Số liệu tối ưu RAM đỉnh GĐ C phải khớp JSON và xuất hiện ở các báo cáo hiệu năng.
+    os_red_mb = f"{float(ram['fold0_os_peak_reduction_mb']):,.1f}".replace(",", "X").replace(
+        ".", ","
+    ).replace("X", ".")
+    assert os_red_mb == "5.706,1"
+    for doc in (bao_cao, tv3, card, bench_readme):
+        assert "16.959,5" in doc
+        assert "22.665,6" in doc
+        assert "5.706,1" in doc
+        assert "18.011,7" in doc
+
+    # Không còn dòng lỗi thời "chưa được thử nghiệm" / "chưa thử nghiệm" cho đề xuất GĐ C.
+    assert "chưa được thử nghiệm" not in bao_cao
+    assert "chưa thử nghiệm trừ đề xuất đầu" not in tv3
+    assert "sẽ được ghi nhận riêng ở Giai đoạn C" not in bench_readme
+
+    # MODEL_CARD Mục 6.3 phải chứa đủ dòng ablation ràng buộc đơn điệu 5 biến (+0,026).
+    assert "Ràng buộc đơn điệu theo giá" in card
+    assert "+0,026" in card
+
+    # Lệnh tái lập GĐ C trong BAO_CAO và BAO_CAO_TV3 phải nêu rõ cờ --steps đầy đủ.
+    expected_stage_c_cmd = (
+        "python -m m5_forecasting.stage_c --steps ram,e11,e12,e13,e14,diagnostics"
+    )
+    assert expected_stage_c_cmd in bao_cao
+    assert expected_stage_c_cmd in tv3
+
+    # Notebook 02 mục 1 (Cell 2 & Cell 3) phải khớp đủ 16 thí nghiệm E00..E14.
+    nb = json.loads((paths.root / "notebooks" / "02-error-analysis.ipynb").read_text("utf-8"))
+    cell2_src = "".join(nb["cells"][2]["source"])
+    cell3_out = "".join(nb["cells"][3]["outputs"][0]["text"])
+    assert "16 thí nghiệm" in cell2_src
+    for exp_id in ("E11", "E12", "E13", "E14"):
+        assert exp_id in cell3_out
+
+    # Các tài liệu điều phối (IMPLEMENTATION_PLAN, RUBRIC_AND_TEAM_PLAN) đã đồng bộ GĐ C.
+    impl_plan = (paths.root / "docs" / "IMPLEMENTATION_PLAN.md").read_text(encoding="utf-8")
+    rubric_plan = (paths.root / "docs" / "RUBRIC_AND_TEAM_PLAN.md").read_text(encoding="utf-8")
+    assert "E11–E14" in impl_plan
+    assert "E11–E14" in rubric_plan
+    assert "Đang hoàn thiện báo cáo & cải tiến CV" not in rubric_plan
+
+    # PDF đã được xuất lại sạch và hợp lệ (%PDF-, dung lượng > 100 KB).
+    pdf_path = paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.pdf"
+    assert pdf_path.is_file()
+    assert pdf_path.read_bytes()[:5] == b"%PDF-"
+    assert pdf_path.stat().st_size > 100_000
+

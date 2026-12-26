@@ -1,6 +1,6 @@
 # Cấu hình ghi đè khi chạy thực nghiệm cục bộ (Local Workstation — 32 GB RAM, CPU 8C/16T).
 # 1) Quy định RAM theo môi trường:
-#    - Google Colab High-RAM (configs/base.yaml): chuẩn Peak RAM <= 50 GB (51200 MB).
+#    - Google Colab (configs/base.yaml): chuẩn Peak RAM < 12 GB (12288 MB).
 #    - Máy cục bộ (configs/local.yaml): nới trần Peak RAM lên 24 GB (24576 MB) để tận dụng
 #      phần cứng 32 GB DDR5 nhưng vẫn chừa ~8 GB cho hệ điều hành Windows tránh swap/OOM.
 # 2) Ngân sách thời gian 5-fold CV (< 45 phút / <= 2700 s):
@@ -11,7 +11,7 @@
 #      đạt chặt chẽ ngưỡng Satisficing #1 (<= 2700 s) mà không cắt bớt dữ liệu folds.csv.
 runtime:
   profile: local
-  ram_policy_note: "Local workstation (32 GB RAM): max_ram_mb=24576 MB; Colab High-RAM standard is 51200 MB."
+  ram_policy_note: "Local workstation (32 GB RAM): max_ram_mb=24576 MB; Colab standard remains 12288 MB."
 
 satisficing_thresholds:
   max_ram_mb: 24576.0

@@ -65,7 +65,11 @@ m5-forecasting-accuracy/
     ├── config.py             # Đường dẫn, nạp YAML & `seed_everything(42)`
     ├── dataset.py            # Đọc dữ liệu, ép kiểu & sinh `folds.csv` theo thời gian
     ├── features.py           # Tạo đặc trưng nhân quả (lag >= 28, LOO target encoding)
-    ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm (E00–E10)
+    ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm (E00–E14)
+    ├── stage5.py             # Chấm lại OOF, so sánh thống kê, phân tích lỗi, ablation, SHAP, CheckList
+    ├── stage_c.py            # Tối ưu RAM streaming & 4 thí nghiệm 1-biến CV (E11–E14)
+    ├── report_e08.py         # Sinh bảng/hình báo cáo E08 & tổng hợp rà soát 100/100 mẫu lỗi
+    ├── final_test.py         # Khóa cấu hình & mở tập Test d_1914..d_1941 đúng 1 lần
     ├── evaluate.py           # Tính WRMSSE 12 cấp, kiểm định thống kê & Error Analysis
     └── demo.py               # Demo sản phẩm trực tiếp cục bộ (Gradio / Notebook)
 ```
@@ -99,11 +103,11 @@ python -m m5_forecasting --stage data      # Xác thực dữ liệu thô & khó
 python -m m5_forecasting --stage train --config configs/local.yaml        # Chạy GĐ 3 (E00–E01) trên máy local
 python -m m5_forecasting.train --mode stage4 --config configs/stage4.yaml # Chạy chuỗi vòng lặp 1-biến GĐ 4 (E02–E10)
 ```
-> *Lưu ý điểm dừng hiện tại (**Hoàn tất GĐ 4 / Gate 4 PASS — `T05` của TV2**):* Toàn bộ GĐ 3 (`prepare_dataset()`, `run_training()` với `E00–E01` + 3 Sanity Checks) và GĐ 4 (`run_stage4_suite()` trong `m5_forecasting/train.py` với chuỗi 1-biến `E02..E10`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`) đã hoàn tất nghiệm thu. `--stage evaluate` chạy đánh giá OOF của GĐ 5 trên `d_1..d_1913` và từ chối dữ liệu Test. Tập Test `d_1914..d_1941` đã được mở một lần ngày 25/12/2026 cho `E08` (commit `4bed372`).
+> *Lưu ý trạng thái hiện tại (**Đã hoàn tất GĐ 0–6, mở Test 1 lần & hoàn tất kiểm chứng GĐ C `E11–E14` — `T01–T07`**):* Toàn bộ GĐ 3–4 (`E00–E10` trong `m5_forecasting/train.py`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`), GĐ 5–6 (`stage5.py`, `report_e08.py`, `final_test.py`, `demo.py`, `tests/test_behavior.py`) và vòng kiểm chứng 1-biến GĐ C (`stage_c.py`, `E11–E14` + tối ưu Peak RAM streaming chỉ trên 5-fold CV `d_1..d_1913`) đã được tích hợp sạch. Mô hình cuối được chốt là **`E08` (XGBoost Tweedie)**; tập Test `d_1914..d_1941` đã mở **duy nhất 1 lần** ngày 25/12/2026 (`WRMSSE = 0.6741`, khóa tại `reports/final_E08/`) và đã hoàn tất rà soát **100/100** mẫu lỗi. `--stage evaluate` (`evaluate.run_evaluation()`) chạy đánh giá OOF của GĐ 5 trên `d_1..d_1913` và từ chối mọi cấu hình đòi dữ liệu Test.
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).
-2. **Khóa phiên bản (`==`):** `requirements.txt` pin chính xác 16 thư viện (bao gồm `lightgbm==4.7.0`, `catboost==1.2.10`, `xgboost==3.5.0`, `optuna==5.1.0` và `gradio==6.34.0` trên Python `3.12`); riêng `mlflow` tùy chọn còn để dải phiên bản.
+2. **Khóa phiên bản (`==`):** `requirements.txt` pin chính xác 15 thư viện lõi (bao gồm `lightgbm==4.7.0`, `catboost==1.2.10`, `xgboost==3.5.0`, `optuna==5.1.0` trên Python `3.12`); `gradio==6.34.0` đã khóa cho demo; `mlflow` là tùy chọn, chưa khóa.
 3. **Tính tất định thuật toán:** `configs/baseline.yaml` khóa đủ 4 seed LightGBM + `deterministic: true` + `force_col_wise: true`; sắp xếp dữ liệu dùng `kind="mergesort"`; Optuna dùng `TPESampler(seed=42)`.
 4. **Dấu vết môi trường & ngưỡng đối chiếu:** `get_reproducibility_metadata()` ghi nhận phiên bản Python/OS/CPU/thư viện; cùng CPU+OS khớp **bit-for-bit** (`0.0`), khác máy cho phép sai số dấu phẩy động `<= 1e-4` trên WRMSSE.
 
@@ -117,7 +121,7 @@ python -c "from m5_forecasting.demo import launch_demo; launch_demo()"
 
 ## 4. Tiến Độ Hiện Tại & Bảng Tổng Kết Thí Nghiệm
 
-> **Trạng thái hiện tại:** **Hoàn tất Giai đoạn 0–4 (`Gate 0–4 PASS` — `T01–T05`) & sẵn sàng Giai đoạn 5 (`T06` của TV3)** — đã hoàn tất đầy đủ chuỗi thực nghiệm khoa học 1-biến **`E00..E10`** trên `folds.csv` cố định (`seed=42`, profile `configs/stage4.yaml`): giảm Val WRMSSE từ **`1.1235 ± 0.1916`** (`E00` SeasonalNaive) → **`0.8496 ± 0.0657`** (`E01` LightGBM Baseline) → **`0.6968 ± 0.0689`** (`E05` 37 đặc trưng nhân quả, `< 12 GB` RAM) → **`0.6807 ± 0.0639`** (`E09` LightGBM Optuna `TPESampler(seed=42)`) → **`0.6683 ± 0.0619`** (`E08` XGBoost CUDA `reg:tweedie p=1.1`, `595.6 s`) → **`0.6650 ± 0.0395`** (**`E10` Nested LOFO OOF Blend + Category-Scale Reconciliation**, cải thiện **`-21.7%`** vs `E01`, **`-40.8%`** vs `E00`, giảm `36.2%` độ lệch chuẩn giữa các fold và **PASS 100% ngưỡng Satisficing**). Toàn bộ OOF `.npy`, metadata `.json`, mô hình từng fold đã lưu tại `models/`, nhật ký minh bạch tại `reports/experiments.csv` và kiểm thử tự động `ruff` + `pytest` pass 100%. Tập Test `d_1914..d_1941` đã được mở một lần ngày 25/12/2026 cho `E08` (commit `4bed372`); `run_evaluation()` chỉ chấm OOF.
+> **Trạng thái hiện tại:** **Đã hoàn tất Giai đoạn 0–6 (`T01–T07`), mở tập Test 1 lần và hoàn tất vòng kiểm chứng cải tiến Giai đoạn C (`E11–E14`) trên 5-fold CV** — chuỗi thực nghiệm 1-biến **`E00..E10`** trên `folds.csv` cố định (`seed=42`, `configs/stage4.yaml`) giảm Val WRMSSE từ **`1.1235 ± 0.1916`** (`E00`) → **`0.8496 ± 0.0657`** (`E01`) → **`0.6968 ± 0.0689`** (`E05`) → **`0.6807 ± 0.0639`** (`E09`) → **`0.6683 ± 0.0619`** (**`E08` XGBoost CUDA**) → **`0.6650 ± 0.0395`** (`E10` OOF Blend + Category-Scale, vượt ngưỡng thời gian `2.966 s` đầu-cuối và chưa chứng minh vượt `E08`: `p = 0.51`, thua ở fold 4 `0.592` vs `0.550`). Dựa trên đánh giá GĐ 5 (`stage5.py`, `report_e08.py`), nhóm chốt **`E08`** làm mô hình cuối và mở tập Test `d_1914..d_1941` **duy nhất 1 lần** ngày 25/12/2026: **`E08 WRMSSE = 0.6741`** (Seasonal Naive `0.9128`, MA28 `1.1183`, khóa toàn vẹn tại `reports/final_E08/`). Đã hoàn tất rà soát **100/100** mẫu lỗi, tối ưu Peak RAM bằng `QuantileDMatrix` streaming (`−5.706,1 MB` / `−25,2%` OS peak ở Fold 0), và thử nghiệm 4 giả thuyết 1-biến **`E11–E14`** chỉ trên **5-fold CV `d_1..d_1913`** (cả 4 đều `discard` trên WRMSSE 12 cấp; tập Test tuyệt đối không mở lại; `E08` tiếp tục là mô hình đơn tốt nhất).
 
 ### Tóm tắt Phát hiện Chính Giai đoạn 2 (EDA & Leakage Audit — `d_1..d_1913`)
 - **Thừa số 0 & Gián đoạn (SBC):** `68,20%` ô bằng `0` toàn tập (`59,70%` vùng đang bán), `skewness = 17,21`, **`91,08%`** chuỗi đang bán thuộc nhóm `Intermittent` (`72,83%`) + `Lumpy` (`18,25%`) $\rightarrow$ cơ sở trực tiếp chọn hàm mất mát **Tweedie/Poisson** và **WRMSSE 12 cấp**.
@@ -141,6 +145,10 @@ python -c "from m5_forecasting.demo import launch_demo; launch_demo()"
 | `E08` | Đổi họ mô hình sang `XGBoost` CUDA (`QuantileDMatrix`, `reg:tweedie p=1.1`, `depth=8`) | `XGBoost CUDA` | **`0.6683 ± 0.0619`** | `595.6` | `13,579.0` | **`keep`** | Đơn mô hình tốt nhất: `-0.0285` vs `E05`, `9.9 phút`, Fold 4 = `0.5502` |
 | `E09` | Tinh chỉnh LightGBM bằng `Optuna TPESampler(seed=42)` (10 trials, `n_est=250`) | `LightGBM Tuned` | **`0.6807 ± 0.0639`** | `2,263.9` | `11,092.3` | **`keep`** | `-0.0161` vs `E05` (Trial 7: `lr=0.0771, leaves=90, mcs=58`), `< 12 GB` RAM |
 | `E10` | OOF Blending (`Nested LOFO` sạch rò rỉ) + Category-Scale Reconciliation + Cold-Start Check | `OOF Ensemble` | **`0.6650 ± 0.0395`** | `106.9` | `1,675.0` | **`keep`** | `0.856 E08 + 0.144 E09` + Rec (`FOODS×1.035, HOBBIES×0.992, HOUSEHOLD×1.008`): `-0.0033` vs `E08`, `-21.7%` vs `E01`, Cold-Start `<= 0.91×` Naive (PASS `<= 1.25×`) |
+| `E11` | GĐ C.1 — +3 tỷ số xu hướng nhân quả `lag>=28` (`trend_ratio_{7,14,28}_56`) trên nền `E08` | `XGBoost CUDA` | `0.6753 ± 0.0547` | `893.8` | `15,658.6` | **`discard`** | `+0.0070` vs `E08` (CI `[-0.0110, +0.0250]`, thắng `2/5`, cấp 12 `-0.0016`, OS peak `19,569.9 MB`); chỉ chạy CV `d_1..d_1913` |
+| `E12` | GĐ C.2 — +5 cờ nghi hết hàng nhân quả `lag>=28` (`>=3` ngày 0) trên nền `E08` | `XGBoost CUDA` | `0.6740 ± 0.0665` | `961.9` | `16,576.0` | **`discard`** | `+0.0058` vs `E08` (CI `[-0.0093, +0.0208]`, thắng `2/5`, cấp 12 `-0.0025`, `FOODS` vẫn âm `10/10` cửa hàng, OS peak `20,681.1 MB`) |
+| `E13` | GĐ C.3 — +5 tương tác `sự kiện × ngành hàng` nhân quả (`<=t-28`) trên nền `E08` | `XGBoost CUDA` | `0.6704 ± 0.0678` | `962.9` | `15,477.5` | **`discard`** | `+0.0021` vs `E08` (CI `[-0.0239, +0.0281]`, thắng `4/5` fold, MAE 13 sự kiện `0.0491->0.0444`, cấp 12 `-0.0014`, hurt Fold 1 `+0.0394`) |
+| `E14` | GĐ C.4 — Ràng buộc đơn điệu `-1` chỉ trên 3 biến giảm giá tương đối (không ép `sell_price`) | `XGBoost CUDA` | `0.6761 ± 0.0695` | `814.4` | `14,282.0` | **`discard`** | `+0.0078` vs `E08` (CI `[-0.0105, +0.0261]`, `3.3×` nhỏ hơn ép 5 biến `+0.0256`; CheckList DIR `52.8%->94.4%` / `50.7%->100.0%`; giữ cảnh báo khuyến mãi) |
 
 ---
 
@@ -152,4 +160,4 @@ Chi tiết ánh xạ theo Phiếu chấm điểm (`8.0` điểm nhóm + `2.0` đ
 | :--- | :--- | :--- | :--- |
 | **TV1** — **Lê Nguyễn Đức Anh** (`2451060001`) | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) — **Hoàn tất `T02–T03` (Gate 2 PASS)** |
 | **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) — **Hoàn tất `T04–T05` (Gate 3–4 PASS)** |
-| **TV3** | **Evaluation, XAI & Demo Lead** | `evaluate.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, Demo trực tiếp Gradio/Notebook) |
+| **TV3** — **Đinh Huy Hoàng** (`2451062013`) | **Evaluation, XAI & Demo Lead** | `evaluate.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, Demo trực tiếp Gradio/Notebook) |

@@ -1,4 +1,0 @@
-model,wrmsse_mean,fold_4,dir_all5_pass_rate,dir_all5_total_ratio,dir_sel3_total_ratio,keep_monotone,train_time_sec
-E08,0.668277,0.550199,0.4905,0.7711,0.7698,False,595.6
-E11,0.674501,0.546986,0.5285,0.793,0.801,False,711.1
-E11-DIR,0.675018,0.549081,0.9617,1.1403,1.1607,False,640.4

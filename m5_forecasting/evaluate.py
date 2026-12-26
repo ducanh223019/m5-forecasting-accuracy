@@ -457,9 +457,38 @@ def bootstrap_confidence_interval(
     return point_est, ci_low, ci_high
 
 
-# Chỉ dùng 3 kiểm định hợp lệ cho chuỗi thời gian (`compare_paired_folds`,
-# `cluster_bootstrap_weighted_diff`, `diebold_mariano_test`); không dùng Alpaydin 5×2cv vì giả định
-# chia ngẫu nhiên i.i.d. không phù hợp dữ liệu expanding-origin theo thời gian.
+def alpaydin_5x2cv_f_test(diff_matrix: np.ndarray) -> tuple[float, float]:
+    """Chạy kiểm định F kết hợp 5×2cv của Alpaydin trên ma trận chênh lệch `(5, 2)`.
+
+    Tham số:
+        diff_matrix: Mảng 2D shape `(5, 2)` chứa hiệu điểm số giữa hai mô hình qua 5 lần chia 2.
+
+    Trả về:
+        Bộ đôi `(f_stat, p_value)` với bậc tự do `(10, 5)`.
+
+    Ngoại lệ:
+        ValueError: Nếu ma trận không có shape `(5, 2)` hoặc chứa giá trị không hữu hạn.
+    """
+    mat = np.asarray(diff_matrix, dtype=np.float64)
+    if mat.shape != (5, 2):
+        raise ValueError(f"diff_matrix must have shape (5, 2), got {mat.shape}")
+    if not np.isfinite(mat).all():
+        raise ValueError("diff_matrix must contain only finite values")
+
+    # Công thức Alpaydin (1999): F = sum(p_ij^2) / (2 * sum(s_i^2)), phân phối F(10, 5).
+    p_bar = mat.mean(axis=1, keepdims=True)
+    variances = np.sum((mat - p_bar) ** 2, axis=1)
+    denom = 2.0 * float(np.sum(variances))
+    numer = float(np.sum(mat**2))
+
+    if denom == 0.0:
+        if numer == 0.0:
+            return 0.0, 1.0
+        return float("inf"), 0.0
+
+    f_stat = numer / denom
+    p_value = float(stats.f.sf(f_stat, dfn=10, dfd=5))
+    return float(f_stat), p_value
 
 
 def paired_wilcoxon_or_ttest(
@@ -777,16 +806,12 @@ def suggest_error_causes(
     quả. Ngưỡng đặt theo dấu hiệu ở kế hoạch §5.1. Riêng `holiday_event_shift` dễ dính ngẫu nhiên ở
     chuỗi bán thưa; xem `measure_holiday_placebo()` trong `stage5.py` để biết mức nền.
 
-    - `stockout_zero_inflation`:
-      (a) đứt bán dài (`>= 7` ngày 0 liên tiếp trong kỳ dự báo hoặc 28 ngày cuối Train) trên SKU
-      bán đều (`recent_mean >= 1.0` & `nonzero_rate >= 0.7`, hoặc `recent_mean >= 2.0` &
-      `nonzero_rate >= 0.5` để bắt chuỗi có đợt nghỉ dài ở Train); hoặc
-      (b) đứt bán ngắn (`3–6` ngày 0 liên tiếp) trên SKU bán nhanh rất đều (`recent_mean >= 5.0`
-      & `nonzero_rate >= 0.85`).
+    - `stockout_zero_inflation`: chuỗi đang bán đều (trung bình 56 ngày `>= 1`, ít nhất 70% số ngày
+      có bán) nhưng có `>= 7` ngày 0 liên tiếp trong kỳ dự báo hoặc trong 28 ngày ngay trước đó.
     - `promo_price_spike`: giá trong kỳ dự báo thấp hơn giá cuối Train từ 10% trở lên, và doanh số
       thật những ngày đó cao hơn dự báo.
     - `holiday_event_shift`: ngày sự kiện ±1 hoặc ngày SNAP chiếm ít nhất nửa tổng sai số bình
-      phương, gấp `>= 2.0` lần tỷ lệ số ngày của chúng và có MSE/ngày gấp `>= 2.5` lần ngày thường.
+      phương và gấp `>= 1.5` lần tỷ lệ số ngày của chúng.
     - `cold_start_new_item`: dưới 56 ngày có giá bán trong Train.
     - `outlier_bulk_order`: có ngày bán từ 10 cái trở lên, vượt trung bình 56 ngày cộng 5 độ lệch
       chuẩn, không sát sự kiện, không giảm giá, và riêng ngày đó chiếm `>= 30%` tổng sai số bình
@@ -822,13 +847,8 @@ def suggest_error_causes(
     total = sq_err.sum(axis=1)
     safe_total = np.where(total > 0.0, total, 1.0)
 
-    nonzero_rate = (recent > 0.0).mean(axis=1)
-    steady_long = ((recent_mean >= 1.0) & (nonzero_rate >= 0.7)) | (
-        (recent_mean >= 2.0) & (nonzero_rate >= 0.5)
-    )
-    steady_fast = (recent_mean >= 5.0) & (nonzero_rate >= 0.85)
+    steady = (recent_mean >= 1.0) & ((recent > 0.0).mean(axis=1) >= 0.7)
     zero_run = np.maximum(_longest_true_run(y_true == 0), _longest_true_run(recent[:, -28:] == 0))
-    is_stockout = (steady_long & (zero_run >= 7)) | (steady_fast & (zero_run >= 3))
 
     last_price = history_prices[:, -1][:, None]
     discounted = prices <= 0.9 * last_price  # `NaN` so sánh cho `False`.
@@ -839,15 +859,8 @@ def suggest_error_causes(
     near_event[:-1] |= event_days[1:]
 
     def dominates(mask: np.ndarray) -> np.ndarray:
-        mask_rate = mask.mean(axis=1)
-        n_on = mask.sum(axis=1)
-        n_off = (~mask).sum(axis=1)
-        sse_on = np.where(mask, sq_err, 0.0).sum(axis=1)
-        sse_off = np.where(~mask, sq_err, 0.0).sum(axis=1)
-        share = sse_on / safe_total
-        mse_on = sse_on / np.maximum(n_on, 1)
-        mse_off = sse_off / np.maximum(n_off, 1)
-        return (n_on > 0) & (share >= 0.5) & (share >= 2.0 * mask_rate) & (mse_on >= 2.5 * mse_off)
+        share = np.where(mask, sq_err, 0.0).sum(axis=1) / safe_total
+        return (share >= 0.5) & (share >= 1.5 * mask.mean(axis=1))
 
     near_event_2d = np.broadcast_to(near_event, y_true.shape)
     bulk = (
@@ -859,7 +872,7 @@ def suggest_error_causes(
     )
     return pd.DataFrame(
         {
-            "stockout_zero_inflation": is_stockout,
+            "stockout_zero_inflation": steady & (zero_run >= 7),
             "promo_price_spike": discounted.any(axis=1) & (promo_gap > 0.0),
             "holiday_event_shift": dominates(near_event_2d) | dominates(snap_days),
             "cold_start_new_item": np.isfinite(history_prices).sum(axis=1) < 56,

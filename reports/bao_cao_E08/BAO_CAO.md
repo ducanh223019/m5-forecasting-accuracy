@@ -14,7 +14,8 @@
 4. **Điểm yếu lớn nhất là phản ứng trễ.** Hàng vừa tăng trên gấp đôi bị dự báo thấp 25%; hàng vừa giảm trên một nửa bị dự báo cao 29%. Hiện tượng lặp lại ở cả 5 fold. Nguyên nhân là mọi đặc trưng lịch sử bán đều lùi ít nhất 28 ngày.
 5. **Mô hình học đúng các quy luật chính của dữ liệu:** cuối tuần, SNAP và Giáng sinh. Với các sự kiện nhỏ hơn thì chỉ khớp một phần.
 6. **Không dùng `E08` để mô phỏng giảm giá:** khi giảm giá 20%, tổng dự báo lại giảm 19%.
-7. **Đã thử mỗi tuần một mô hình (`E08-W`, mục 6.5).** Sai số tổng 28 ngày ở cấp mặt hàng × cửa hàng giảm từ 30,8% xuống 28,6% và phản ứng trễ giảm rõ, nhưng WRMSSE gần như không đổi (0,668 → 0,664). `E08` vẫn là mô hình được chọn.
+7. **Đã thử mỗi tuần một mô hình (`E08-W`, mục 6.5).** Sai số tổng 28 ngày ở cấp mặt hàng × cửa hàng giảm từ 30,8% xuống 28,6% và phản ứng trễ giảm rõ, nhưng WRMSSE gần như không đổi (0,668 → 0,664).
+8. **Đã thử 4 cải tiến 1 biến/lần trên 5-fold CV (`E11–E14`, mục 6.6) và tối ưu RAM đỉnh (mục 10).** Cả 4 thí nghiệm đều bị loại trên WRMSSE 12 cấp (`E11` xu hướng `+0,0070`; `E12` cờ hết hàng `+0,0058`; `E13` sự kiện × ngành hàng `+0,0021`, thắng 4/5 fold và giảm MAE 13 sự kiện `0,0491 → 0,0444`; `E14` đơn điệu chỉ trên 3 biến giảm giá tương đối kéo CheckList DIR lên `94,4%`/`100,0%` nhưng WRMSSE tăng `+0,0078`). Streaming theo khối ngày giảm RAM đỉnh hệ điều hành `5.706,1 MB` (`−25,2%`) ở fold 0. **`E08` vẫn là mô hình đơn được chọn; tập Test không được mở lại.**
 
 ---
 
@@ -188,7 +189,7 @@ RMSSE cấp 12 có trọng số doanh thu, theo từng nhóm:
 | Bang | TX 1,006 · CA 1,035 · WI 1,092 |
 | Ngành hàng | HOUSEHOLD 1,011 · HOBBIES 1,048 · FOODS 1,059 |
 | Nhóm hàng tốt nhất và kém nhất | HOUSEHOLD_2 0,919 · FOODS_2 1,201 |
-| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,943 · Lumpy 1,076 · Intermittent 1,085 |
+| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,942 · Lumpy 1,076 · Intermittent 1,085 |
 | Mặt hàng có dưới 56 ngày bán | 6,147, dự báo cao 25%; chỉ 134 cửa sổ, 0,05% doanh thu |
 
 ### 4.6 Kết quả trên tập Test
@@ -199,7 +200,7 @@ Tập Test `d_1914..d_1941` (25/04 đến 22/05/2016) được mở **một lầ
 | :-- | :-: | :-: |
 | **`E08`** | **0,674** | 0,668 |
 | Seasonal Naive (`E00`) | 0,913 | 1,124 |
-| Trung bình 28 ngày (MA28) | 1,118 | — |
+| Trung bình 28 ngày (MA28) | 1,118 | 1,188 |
 
 - `E08` thấp hơn Seasonal Naive 26,1% và thấp hơn MA28 39,7%, tốt hơn cả hai ở đủ 12 cấp.
 - Điểm Test sát trung bình kiểm định, nhưng kém fold 4 (0,550), fold gần Test nhất.
@@ -281,7 +282,7 @@ Mục 6.5 thử một cách khắc phục.
 
 ### 6.3 Một trăm lỗi lớn nhất
 
-Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. Bảng đầy đủ: [`bang/ra_soat_100_mau.csv`](bang/ra_soat_100_mau.csv). Biểu đồ từng mẫu: Phụ lục A.
+Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. Bảng đầy đủ: [`bang/ra_soat_100_mau.csv`](bang/ra_soat_100_mau.csv) (đồng bộ với [`../stage5_error_sample_100.csv`](../stage5_error_sample_100.csv)); bảng tổng hợp số liệu: [`bang/tong_hop_ra_soat_100_mau.csv`](bang/tong_hop_ra_soat_100_mau.csv). Biểu đồ từng mẫu: Phụ lục A.
 
 **Lỗi tập trung vào ít sản phẩm:** 100 mẫu chỉ gồm 27 mặt hàng và 43 cặp mặt hàng × cửa hàng. Bốn mặt hàng `HOBBIES_1_354` (19), `HOBBIES_1_158` (17), `FOODS_3_120` (14) và `FOODS_1_096` (13) chiếm 63 mẫu.
 
@@ -294,27 +295,38 @@ Hình dạng của lỗi:
 | Dự báo cao cả kỳ | 5 | Từ nửa sai số trở lên do lệch mức, thực tế thấp hơn |
 | Một ngày đột biến | 2 | Một ngày chiếm từ nửa sai số trở lên |
 
-Nguyên nhân do luật tự động gợi ý (một mẫu có thể có nhiều nhãn):
+> **Đã hoàn tất rà soát 100/100 mẫu** (`reviewed = True` ở cả hai file CSV), đối chiếu trực tiếp dữ liệu bán và giá 56 ngày trước + 28 ngày kiểm định cùng 10 trang biểu đồ Phụ lục A.
 
-| Nguyên nhân gợi ý | Số mẫu |
-| :-- | :-: |
-| Lễ hoặc SNAP | 31 |
-| Hết hàng | 8 |
-| Đơn mua sỉ | 3 |
-| Mặt hàng mới | 1 |
-| Giảm giá | 0 |
-| Không có nhãn nào | 64 |
+So sánh nhãn 5 nhóm nguyên nhân chuẩn M5 giữa **luật tự động gợi ý** và **sau rà soát thủ công** (một mẫu có thể mang nhiều nhãn; `#7` và `#31` mang đồng thời `lễ/SNAP` và `đơn mua sỉ`):
 
-> **Các nhãn này chưa được người rà soát xác nhận (0/100).** Không trích dẫn như kết luận.
+| Nguyên nhân chuẩn M5 | Luật gợi ý | Sau rà soát (100/100) | Chênh lệch | Ghi nhận chính từ rà soát |
+| :-- | :-: | :-: | :-: | :-- |
+| Hết hàng | 8 | **21** | +13 | Giữ 8/8; bổ sung 8/11 ca đứt bán ngắn 3–6 ngày, `#70` (13 ngày 0 bị bỏ sót do `nz=61% < 70%`), 2 ca đứt ngắn 2 ngày tốc độ cao (`#10, #43`) và 2 ca di chứng hết hàng kỳ trước (`#22, #96`) |
+| Lễ hoặc SNAP | 31 | **12** | −19 | Giữ 11, thêm `#3` (tụt bán sát Giáng sinh `23–24/12`); **loại 20/31 nhãn trùng hợp** (7 ca thực chất là hết hàng rơi vào ngày SNAP/lễ, 3 ca phản ứng trễ, 1 ca đơn mua sỉ `#11`, 1 ca SKU mới `#14`, 8 ca dao động ngày thường) |
+| Đơn mua sỉ | 3 | **4** | +1 | Giữ `#7, #31, #94`; bổ sung `#11` (`FOODS_3_120@TX_2` bùng `130–141` cái ngày `14–15/12`, bị luật bỏ sót do trùng `Chanukah End`) |
+| Mặt hàng mới | 1 | **1** | 0 | Xác nhận `#14` (`FOODS_2_029@CA_2`, chỉ 44 ngày mở bán) |
+| Giảm giá | 0 | **0** | 0 | Xác nhận 0/100 (duy nhất `#65` giảm giá `-20,1%` nhưng rơi đúng đợt hết hàng `a=0`) |
+| Không thuộc 5 nhóm chuẩn | 64 | **64** | 0 | 11 mẫu chuyển vào 5 nhóm chuẩn, 11 mẫu loại nhãn `lễ/SNAP` trùng hợp chuyển ra |
 
-- **Nhãn lễ/SNAP phần lớn là trùng hợp.** Khi dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn cho 18,6–20,9% cửa sổ, gần bằng 22,3% ở lịch thật.
-- **Luật hết hàng có thể bỏ sót.** Luật chỉ tính từ 7 ngày 0 liên tiếp. Trong 99 mẫu bán từ 28 cái trở lên, có 11 mẫu bị đứt bán 3–6 ngày mà không được gắn nhãn hết hàng. Nên xem các mẫu này trước: #2, #8, #15, #28, #30, #37, #45, #48, #51, #59, #94.
+Phân rã nguyên nhân thực của **64 mẫu không thuộc 5 nhóm chuẩn** (và tổng số lượt xuất hiện khi tính cả các mẫu kết hợp với 5 nhóm chuẩn):
+
+| Nguyên nhân ngoài 5 nhóm chuẩn | Chỉ thuộc nhóm ngoài (trong 64 mẫu) | Tổng lượt xuất hiện (cả 100 mẫu) | Ví dụ điển hình |
+| :-- | :-: | :-: | :-- |
+| Dao động từng ngày | 34 | 34 | `#12, #44, #57, #81, #91` (tổng 28 ngày sát, nhiễu theo ngày) |
+| Dự báo thấp hệ thống | 12 | 12 | `FOODS_3_511@CA_1` (`#18, #32, #54, #73`), `FOODS_3_120@CA_3` (`#29`) |
+| Phản ứng trễ (`lag >= 28`) | 10 | **19** | Thuần: `#5, #36, #40, #60, #84, #86`; kèm nhóm chuẩn: `#22, #28, #95, #96, #99` |
+| Đổi mức nhu cầu đột ngột | 8 | 8 | `#15` (+134%), `#71` (−68%), `#72` (+108%), `#88` (−62%), `#100` (−50%) |
+
+- **Kiểm chứng trực tiếp giả dược lễ/SNAP:** Khi dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn cho 18,6–20,9% cửa sổ (so với 22,3% ở lịch thật). Rà soát 100 mẫu xác nhận trực tiếp điều này: **20/31 (64,5%)** nhãn `lễ/SNAP` do luật gợi ý là trùng hợp; 12 ca thật chủ yếu là sóng SNAP đầu tháng tại `WI_2` (`#7, #30, #31, #49, #58, #74, #97, #99`), SuperBowl (`#56`) và tuần Giáng sinh–Tết Dương lịch (`#1, #3, #6`).
+- **Kết quả kiểm tra 11 mẫu đứt bán ngắn 3–6 ngày (`#2, #8, #15, #28, #30, #37, #45, #48, #51, #59, #94`):**
+  - **8/11 mẫu được xác nhận là hết hàng:** `#2` (`24–28/12`, 5 ngày, 56% SSE), `#8` (`15–18/12` & `24–29/12`, 71% SSE), `#28` (12 ngày 0, hai đợt 3 ngày, 69% SSE), `#37` (`18–21/01`, 4 ngày, kèm di chứng `#8`), `#48` (`02–04/02`, 3 ngày, 50% SSE), và đặc biệt bộ ba `#45, #51, #59` (`FOODS_3_120` tại `CA_3, CA_2, TX_3`, cùng đứt `26–28/02` — chính là 3 ngày mở đầu của đợt hết hàng toàn chuỗi `FOODS_3_120` kéo dài 16 ngày sang fold 3 ở `#65, #67, #69, #70, #80`).
+  - **3/11 mẫu không phải hết hàng:** `#15` (3 ngày 0 đầu kỳ chỉ chiếm 3% SSE, 97% SSE là đổi mức nhu cầu tăng gần gấp 3), `#30` (4 ngày 0 đầu kỳ là đáy tự nhiên giữa hai sóng SNAP WI, 65% SSE là sóng SNAP `11–15/01` + lệch pha 28 ngày), và `#94` (SKU bán thưa tự nhiên `1,2` cái/ngày, `nz=34%`, lỗi chính là đột biến cuối kỳ `23–24/04`).
 
 ### 6.4 Sửa từng nguyên nhân thì được bao nhiêu
 
 ![Cận trên cải thiện](hinh/stage5_cause_ceilings.png)
 
-Hình cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn một nhóm. Trong bốn nguyên nhân cụ thể ngoài lễ/SNAP, lớn nhất là đơn mua sỉ, chỉ 0,030. Con số 0,107 của lễ/SNAP quá lạc quan vì nhãn này dính nhiều trùng hợp.
+Hình cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn từng nhóm nguyên nhân theo **luật gợi ý tự động trên toàn bộ 152.450 cửa sổ OOF** (5 fold × 30.490 chuỗi; độc lập với bảng rà soát thủ công 100 mẫu ở mục 6.3). Trong bốn nguyên nhân cụ thể ngoài lễ/SNAP, lớn nhất là đơn mua sỉ, chỉ 0,030. Con số 0,107 của lễ/SNAP quá lạc quan vì luật tự động gắn nhiều nhãn trùng hợp.
 
 ### 6.5 Thử nghiệm: mỗi tuần một mô hình (`E08-W`)
 
@@ -361,6 +373,27 @@ Nhóm tăng trên 100% vẫn bị dự báo thấp ở cả 5 fold, nhưng ít h
 Một lưu ý khi đọc: ở hàng bán dưới 0,5 cái/ngày, độ lệch đổi từ +6,8% sang −6,2%. Vì WAPE có lợi cho dự báo thấp, một phần mức giảm WAPE của nhóm này (66,8% → 60,7%) có thể đến từ đó. Sai số bình phương trung bình mỗi chuỗi cũng giảm 1,8–2,4% ở cả 5 fold, nên cải thiện không chỉ do độ đo.
 
 **Kết luận:** chưa thay `E08`. WRMSSE, độ đo chính, chưa khác biệt; fold gần tập Test nhất xấu đi; phải bảo trì 4 mô hình thay vì 1. Nên chọn `E08-W` nếu mục tiêu là dự báo cho từng mặt hàng tại từng cửa hàng.
+
+### 6.6 Thử nghiệm sửa 4 điểm yếu của `E08` trên 5-fold CV (`E11–E14`, Giai đoạn C)
+
+Để kiểm chứng các đề xuất cải thiện mà **tuyệt đối không mở lại tập Test (`d_1914..d_1941`)**, bốn thí nghiệm 1 biến/lần được chạy trên đúng 5 fold cố định `data/processed/folds.csv` (`d_1..d_1913`, `seed = 42`, mọi đặc trưng lịch sử bán `lag >= 28`, XGBoost CUDA `hist` với streaming `chunk_days = 96`). Toàn bộ dữ liệu gốc `E00–E10` trong `reports/experiments.csv` và thư mục `reports/final_E08/` được giữ nguyên tuyệt đối.
+
+| Mã | Thay đổi duy nhất trên nền `E08` | Số ĐT | WRMSSE 5-fold (mean ± std) | Hiệu vs `E08` (CI 95% fold) | Fold thắng | p (DM) | Hiệu cấp 12 (CI 95% cụm) | Quyết định |
+| :-: | :-- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| **`E08`** | Mô hình tham chiếu (37 đặc trưng) | 37 | **0,6683 ± 0,0619** | — | — | — | — | **Giữ** |
+| `E11` | +3 tỷ số xu hướng `trend_ratio_{7,14,28}_56` (`lag >= 28`) | 40 | 0,6753 ± 0,0547 | +0,0070 [−0,0110; +0,0250] | 2/5 | 0,348 | **−0,0016** [−0,0027; −0,0004] | Loại |
+| `E12` | +5 cờ nghi hết hàng nhân quả (`>= 3` ngày 0, `lag >= 28`) | 42 | 0,6740 ± 0,0665 | +0,0058 [−0,0093; +0,0208] | 2/5 | 0,431 | **−0,0025** [−0,0037; −0,0012] | Loại |
+| `E13` | +5 tương tác `sự kiện × ngành hàng` nhân quả (`<= t − 28`) | 42 | 0,6704 ± 0,0678 | +0,0021 [−0,0239; +0,0281] | **4/5** | 0,782 | **−0,0014** [−0,0025; −0,0004] | Loại |
+| `E14` | Ràng buộc đơn điệu `−1` chỉ trên 3 biến giảm giá tương đối | 37 | 0,6761 ± 0,0695 | +0,0078 [−0,0105; +0,0261] | 2/5 | 0,171 | +0,0017 [+0,0006; +0,0028] | Loại |
+
+*Ghi chú kiểm định:* Wilcoxon theo 5 fold cho `p = 0,4375` (`E11`, `E12`) và `p = 0,6250` (`E13`, `E14`), đều trên mức tối thiểu `0,0625` của 5 fold. Vì **0/4** thí nghiệm đơn lẻ đạt `keep` trên WRMSSE 12 cấp, thí nghiệm ghép có điều kiện (`E15`) không được chạy.
+
+Kết quả chẩn đoán chi tiết từng giả thuyết (nguồn: `../stage_c_*.csv`, `../stage_c_summary.json`):
+
+1. **`E11` (Xu hướng nhân quả `lag >= 28`) — không khắc phục được phản ứng trễ:** Độ lệch 5 nhóm xu hướng gần như không đổi, thậm chí xấu nhẹ ở hai nhóm tăng (`Giảm >50%`: `+29,1% → +28,4%`; `Giảm 20–50%`: `+5,0% → +5,2%`; `Ổn định`: `−2,3% → −2,7%`; `Tăng 25–100%`: `−8,8% → −10,2%`; `Tăng >100%`: `−25,4% → −26,3%`). Dù cấp 12 cải thiện nhẹ (`−0,0016`), cấp gộp xấu đi ở fold 2 (`0,7283 → 0,7446`) và fold 4 (`0,5502 → 0,5774`). Điều này xác nhận kết luận từ mục 6.5: gốc rễ phản ứng trễ là khoảng trống 27 ngày gần nhất không quan sát được khi cố định `lag >= 28`, không phải do thiếu tỷ số giữa các cửa sổ quá khứ.
+2. **`E12` (Cờ nghi hết hàng nhân quả `lag >= 28`) — cải thiện rõ nhất cấp 12 nhưng làm nặng thêm độ lệch âm ở `FOODS`:** Cấp 12 giảm `−0,0025` (CI `[−0,0037; −0,0012]`) và nhóm bán chậm `< 0,5` cái/ngày giảm độ lệch (`+6,8% → +5,7%`, WAPE `66,8% → 66,0%`), nhưng `FOODS` vẫn bị dự báo thấp ở **10/10 cửa hàng** (độ lệch trung bình từ `−3,23%` xuống `−3,71%`, kém nhất `WI_2` từ `−7,60%` xuống `−8,22%`), nhóm `>= 10` cái/ngày từ `−6,29%` sang `−6,48%`, và fold 2 tăng lên `0,7548`. Không có nhãn tồn kho thật, cờ hết hàng chỉ nhìn từ `<= t − 28` không phân biệt được đứt hàng đang diễn ra trong kỳ dự báo.
+3. **`E13` (Tương tác `sự kiện × ngành hàng` nhân quả) — tốt hơn `E08` ở 4/5 fold và sát 13 sự kiện hơn nhưng bị fold 1 kéo xuống:** `E13` thắng ở fold 0 (`0,6609` vs `0,6695`), fold 2 (`0,7219` vs `0,7283`), fold 3 (`0,6882` vs `0,6972`) và fold 4 (`0,5452` vs `0,5502`), cải thiện cấp 12 (`−0,0014`), nhưng tăng mạnh ở fold 1 (`0,6962 → 0,7356`, `+0,0394`) khiến trung bình 5 fold tăng `+0,0021`. Trên bảng 13 sự kiện (mục 8.3), MAE giữa tỷ số dự báo và thực tế giảm từ **`0,0491` xuống `0,0444`** (`−9,6%`); riêng Giáng sinh dự báo tụt sát thực tế hơn hẳn (`0,039 → 0,006`, thực tế `0,0004`, hệ số SHAP nhóm sự kiện `0,178 → 0,054`), SuperBowl thu hẹp sai lệch (`1,036 → 1,007`, thực tế `0,911`). Do WRMSSE trung bình chưa giảm và CI `[−0,0239; +0,0281]` chứa 0, `E13` vẫn bị loại.
+4. **`E14` (Ràng buộc đơn điệu chỉ trên 3 biến giảm giá tương đối) — sửa triệt để lỗi CheckList DIR nhưng vẫn phải đánh đổi WRMSSE:** Phân tích nguyên nhân gốc và bảng đối chiếu CheckList trình bày chi tiết ở mục 9. Ràng buộc hẹp chỉ trên `price_rel_to_hist`, `price_rel_to_max`, `price_momentum_7d` giảm mức phạt WRMSSE gấp **3,3 lần** so với ràng buộc cả 5 biến giá ở ablation mục 7 (`+0,0078` so với `+0,0256`), kéo tỷ lệ đạt DIR giảm giá 20% từ `52,8%` lên `94,4%` (và `100,0%` khi chỉ giảm 3 biến tương đối), nhưng vẫn làm xấu cả WRMSSE 12 cấp (`+0,0078`) lẫn cấp 12 (`+0,0017`). Vì vậy loại `E14`, giữ `E08` và giữ cảnh báo không dùng `E08` để mô phỏng khuyến mãi.
 
 ## 7. Đóng góp của từng thành phần
 
@@ -442,7 +475,7 @@ Lượng bán ngày sự kiện chia trung bình các ngày cùng thứ, không 
 
 - **Dự báo cuối cùng khớp khá tốt:** 12/13 sự kiện có dự báo cùng phía với thực tế so với mức 1; trong đó ValentinesDay và LentWeek2 gần như bằng 1. `SuperBowl` là ngoại lệ.
 - **Phần SHAP của riêng nhóm sự kiện thì khớp kém hơn.** Nó dưới 1 ở 12/13 sự kiện, kể cả bốn ngày bán cao hơn bình thường (OrthodoxChristmas, MartinLutherKingDay, LentStart, PresidentsDay). Ở những ngày này, phần tăng trong dự báo đến từ các đặc trưng khác.
-- **Kết luận:** mô hình học rõ Giáng sinh, còn với sự kiện nhỏ thì chưa phân biệt tốt ngày tăng và ngày giảm. Mỗi sự kiện chỉ xuất hiện một lần trong kỳ kiểm định và chỉ có 2–3 ngày để so, nên các hệ số còn nhiễu.
+- **Kết luận:** mô hình học rõ Giáng sinh, còn với sự kiện nhỏ thì chưa phân biệt tốt ngày tăng và ngày giảm. Mỗi sự kiện chỉ xuất hiện một lần trong kỳ kiểm định và chỉ có 2–3 ngày để so, nên các hệ số còn nhiễu. Khi bổ sung tương tác nhân quả `sự kiện × ngành hàng` ở `E13` (mục 6.6, `../stage_c_e13_events.csv`), MAE tỷ số trên 13 sự kiện giảm từ `0,0491` xuống `0,0444` (Giáng sinh từ `0,039` xuống `0,006` so với thực tế `0,0004`), nhưng WRMSSE 5 fold vẫn tăng `+0,0021` do fold 1 nên không giữ.
 
 ### 8.4 Chiều tác động
 
@@ -466,14 +499,26 @@ Bốn ca còn lại: [fold 0](hinh/stage5_shap_waterfall_fold_0.png), [fold 1](h
 
 ## 9. Kiểm thử hành vi
 
-| Phép thử | Tỷ lệ đạt | Đọc kết quả |
-| :-- | :-: | :-- |
-| Đảo thứ tự dòng, dự báo giữ nguyên | 100% | Đạt |
-| Tăng lịch sử bán 1,5 lần, dự báo phải tăng | 92,8% | Tốt; tổng dự báo tăng 1,44 lần |
-| Lịch sử toàn 0, dự báo dưới 0,5 | 69,9% | Không hẳn là lỗi: trong dữ liệu, các dòng này vẫn bán trung bình 0,53 cái/ngày |
-| Giảm giá 20%, dự báo không được giảm | 52,8% | **Không đạt**; tổng dự báo giảm 19% |
+| Phép thử (CheckList) | `E08` (tỷ lệ đạt / tổng dự báo) | `E14` (đơn điệu 3 biến giá tương đối) | Đọc kết quả |
+| :-- | :-: | :-: | :-- |
+| `INV` — Đảo thứ tự dòng, dự báo giữ nguyên | 100,0% (×1,000) | 100,0% (×1,000) | Đạt tuyệt đối |
+| `DIR` — Tăng lịch sử bán 1,5 lần, dự báo tăng | 92,8% (×1,436) | 92,7% (×1,434) | Tốt, ổn định |
+| `MFT` — Lịch sử toàn 0, dự báo dưới 0,5 | 69,9% (×0,347) | 71,6% (×0,344) | Trong dữ liệu, nhóm này vẫn bán TB 0,53 cái/ngày |
+| `DIR` — Giảm giá 20% (cả 5 biến giá), không giảm | **52,8% (×0,810)** | **94,4% (×1,124)** | `E08` không đạt (−19,0%); `E14` sửa được (+12,4%) |
+| `DIR` — Giảm giá tương đối 20% (chỉ 3 biến promo) | **50,7% (×0,808)** | **100,0% (×1,141)** | `E14` đạt tuyệt đối (+14,1%), nhưng WRMSSE +0,0078 |
 
-**Vì sao sai với giảm giá:** mỗi tuần chỉ 0,7–1,7% mức giá thay đổi nên có rất ít ví dụ để học. Mô hình học được "món rẻ bán chạy hơn món đắt", không học được "giảm giá thì bán nhiều hơn".
+**Kiểm chứng nguyên nhân gốc của lỗi giảm giá (`../stage_c_price_dir_diagnosis.csv`):** Thay vì giả định chung chung, từng nhóm đặc trưng giá của `E08` được giảm riêng 20% trên cùng 20.000 mẫu kiểm định:
+
+| Biến giá bị giảm 20% trên `E08` | Tỷ lệ đạt | Tỷ số trung vị | Tỷ số tổng dự báo | Kết luận chẩn đoán |
+| :-- | :-: | :-: | :-: | :-- |
+| Chỉ `sell_price` (giá tuyệt đối) | 59,4% | 1,001 | 0,992 | Gần như trung tính (−0,8%) |
+| Chỉ `price_rel_to_dept` | 62,2% | 1,002 | 0,989 | Gần như trung tính (−1,1%) |
+| Chỉ 3 biến giảm giá tương đối (`rel_to_hist`, `rel_to_max`, `momentum_7d`) | **50,7%** | 0,997 | **0,808** | **Gây gần như 100% mức sụt giảm (−19,2%)** |
+| Cả 5 biến giá cùng lúc | 52,8% | 1,010 | 0,810 | Khớp mức sụt −19,0% |
+
+Phân tách từng biến trong nhóm 3 biến tương đối cho thấy `price_rel_to_hist` (`×0,887`), `price_momentum_7d` (`×0,904`) và `price_rel_to_max` (`×0,951`) đều kéo dự báo xuống khi giảm giá. Vì trong dữ liệu quan sát M5 giá chỉ thay đổi `0,7–1,7%/tuần`, các lần giá tụt sâu dưới lịch sử/đỉnh của chính mặt hàng thường là **đợt xả kho cuối vòng đời (clearance markdown)** khi sức mua đã suy giảm, khiến cây không ràng buộc học tương quan ngược "giảm giá so với lịch sử → bán ít đi".
+
+Thử nghiệm `E14` (chỉ ép đơn điệu `−1` trên 3 biến giảm giá tương đối, không ép `sell_price` tuyệt đối) chứng minh cơ chế này: tỷ lệ đạt `DIR` tăng lên `94,4%` (cả 5 biến) và `100,0%` (3 biến promo), đồng thời mức phạt WRMSSE giảm 3,3 lần so với ép cả 5 biến giá ở ablation thu nhỏ (`+0,0078` vs `+0,0256`). Tuy nhiên vì vẫn làm tăng WRMSSE trên 5-fold CV (`0,6683 → 0,6761`) và cấp 12 (`+0,0017`), `E14` bị loại; giữ `E08` làm mô hình chính và **giữ nguyên cảnh báo không dùng `E08` để mô phỏng khuyến mãi**. (Các thí nghiệm `E11–E13` đều giữ `INV = 100%`, `DIR` lịch sử bán `92,7–93,6%`, và `DIR` giảm giá 5 biến `49,3–51,2%` — chi tiết ở `../stage_c_checklist_comparison.csv`.)
 
 ## 10. Thời gian chạy
 
@@ -488,10 +533,20 @@ Bốn ca còn lại: [fold 0](hinh/stage5_shap_waterfall_fold_0.png), [fold 1](h
 | Dự báo toàn bộ 30.490 chuỗi × 28 ngày | 175 ms |
 
 - Thời gian huấn luyện đạt ngưỡng 2.700 giây. RAM vượt ngưỡng 12.288 MB của Colab nhưng đạt ngưỡng 24.576 MB của máy cục bộ.
+- **Giới hạn phép đo CPU của `E08`:** trong lượt đo đồng bộ trên `i9-14900K` (`30,6 GB` RAM), `E08` bị dừng hai lần do gần hết RAM rồi chạy tiếp từ fold đã lưu, nên tổng `2.297,8 s` có thể hơi cao. Bảng đo trên cùng một máy này được giữ nguyên (không ghi đè riêng `E08` bằng số đo trên CPU khác để bảo toàn so sánh công bằng với `E00, E01, E09, E10`).
 - Mô hình đang dùng trong báo cáo được huấn luyện trên GPU, mất 595,6 giây. Bản huấn luyện lại bằng CPU đạt WRMSSE 0,676, hơi khác bản GPU.
 - `E08-W` cần train thêm 15 mô hình (3 tuần × 5 fold), mất khoảng 18 phút trên RTX 5070 Ti.
 - Mô hình cuối (`d_1..d_1913`, CPU): huấn luyện 336,4 giây, **RAM đỉnh 17.079 MB** (vượt 12.288 MB, đạt 24.576 MB), dự báo 1 mặt hàng × 28 ngày 0,21 ms (p95: 0,32 ms).
-- Chi tiết cách đo: [`../benchmark_local/README.md`](../benchmark_local/README.md).
+- **Tối ưu RAM đỉnh ở Giai đoạn C (`../stage_c_ram_benchmark.json`, `m5_forecasting/train.py`):** chia khối theo chuỗi (`series_chunk = 4096`) khi ép kiểu `float64 → float32` ở bước dựng đặc trưng và dùng `xgb.QuantileDMatrix` kiểu streaming theo khối 96 ngày (`chunk_days = 96`), giải phóng ngay buffer sau mỗi fold. Đo đối xứng trong các tiến trình độc lập trên cùng Fold 0 (`E08_SPEC`, RTX 4060 CUDA):
+
+| Chế độ đo (`E08_SPEC`, CUDA) | RAM đỉnh HĐH (`os_peak_wset`) | RSS lấy mẫu đối xứng | Thời gian | WRMSSE |
+| :-- | :-: | :-: | :-: | :-: |
+| Nguyên khối (Monolithic), Fold 0 | 22.665,6 MB | 18.938,3 MB | 160,7 s | 0,669130 |
+| Streaming (`chunk_days = 96`), Fold 0 | **16.959,5 MB (−25,2%)** | **13.348,0 MB (−29,5%)** | 211,4 s | 0,669130 |
+| Streaming (`chunk_days = 96`), đủ 5 fold | 18.011,7 MB | 14.120,1 MB | 931,2 s | 0,668324 |
+
+  Streaming giảm **`5.706,1 MB` (`−25,2%`)** đỉnh bộ nhớ HĐH và **`5.590,3 MB` (`−29,5%`)** RSS lấy mẫu mà giữ nguyên dự báo (`0,000000` ở fold 0; lệch `+4,7×10⁻⁵` ở trung bình 5 fold với cùng `best_iters = [500, 212, 256, 142, 207]`). Toàn bộ 5 fold nằm gọn trong ngưỡng máy cục bộ `24.576 MB` (`configs/local.yaml`), nhưng vẫn vượt ngưỡng Colab `12.288 MB` (`configs/base.yaml`) do bước lượng tử hóa trên CPU của C++ `QuantileDMatrix` trên ~45,5 triệu dòng. (Lượt chạy gốc của `E08` ghi `13.579,0 MB` vì không lấy mẫu RSS bên trong `DataIter.next()`.)
+- Chi tiết cách đo CPU đồng bộ: [`../benchmark_local/README.md`](../benchmark_local/README.md).
 
 ## 11. Hạn chế
 
@@ -506,21 +561,23 @@ Bốn ca còn lại: [fold 0](hinh/stage5_shap_waterfall_fold_0.png), [fold 1](h
 
 ## 12. Hướng cải thiện
 
-Xếp theo mức ưu tiên. Trừ đề xuất 1, các đề xuất này **chưa được thử nghiệm**.
+Toàn bộ 5 đề xuất chính đã được thử nghiệm có kiểm chứng trên 5-fold CV (`d_1..d_1913`, không mở lại Test):
 
-| Ưu tiên | Đề xuất | Giải quyết vấn đề | Cách kiểm chứng |
+| Ưu tiên | Đề xuất | Trạng thái & kết quả trên 5-fold CV | Kết luận |
 | :-: | :-- | :-- | :-- |
-| 1 | **Đã thử (mục 6.5).** Huấn luyện 4 mô hình, mỗi mô hình cho một tuần, lag nhỏ nhất lần lượt 7, 14, 21, 28 ngày | Phản ứng trễ; ba tuần đầu được dùng dữ liệu mới hơn | Độ lệch theo xu hướng (6.2) và sai số theo tuần (4.4) phải giảm |
-| 2 | Thêm đặc trưng xu hướng, ví dụ trung bình 7 ngày chia trung bình 56 ngày | Hàng đang tăng hoặc giảm nhanh | Như trên |
-| 3 | Gắn cờ nghi hết hàng: đang bán đều mà có từ 3 ngày 0 liên tiếp | Lịch sử bị kéo xuống do thiếu hàng | Độ lệch của hàng bán nhanh và FOODS |
-| 4 | Tách hiệu ứng sự kiện theo từng ngành hàng | Sự kiện nhỏ học chưa tốt | Bảng 8.3 |
+| 1 | Huấn luyện 4 mô hình theo tuần (`E08-W`, lag 7, 14, 21, 28 ngày) | **Đã thử (mục 6.5):** giảm mạnh phản ứng trễ (`−25,4% → −10,9%`, `+29,1% → −2,4%`) và WAPE cấp 12 (`30,8% → 28,6%`), nhưng WRMSSE `0,668 → 0,664` chưa đủ ý nghĩa và fold 4 xấu đi | Chưa thay `E08`; phù hợp nếu ưu tiên cấp SKU |
+| 2 | Thêm tỷ số xu hướng nhân quả `lag >= 28` (`E11`) | **Đã thử (mục 6.6):** cấp 12 giảm `−0,0016`, nhưng WRMSSE 12 cấp tăng `+0,0070` (`0,6753`), độ lệch 5 nhóm xu hướng không giảm | **Loại** — gốc rễ là khoảng trống 27 ngày |
+| 3 | Gắn cờ nghi hết hàng nhân quả `>= 3` ngày 0 (`E12`) | **Đã thử (mục 6.6):** cấp 12 giảm `−0,0025`, nhưng `FOODS` vẫn âm `10/10` cửa hàng (`−3,23% → −3,71%`), WRMSSE tăng `+0,0058` (`0,6740`) | **Loại** — cần dữ liệu tồn kho thật |
+| 4 | Tương tác nhân quả `sự kiện × ngành hàng` (`E13`) | **Đã thử (mục 6.6):** thắng `4/5` fold, giảm MAE 13 sự kiện (`0,0491 → 0,0444`), cấp 12 `−0,0014`, nhưng fold 1 xấu đi nên WRMSSE tăng `+0,0021` (`0,6704`) | **Loại** — đáng thử lại kèm chuẩn hóa regularization |
+| 5 | Ràng buộc đơn điệu chỉ trên 3 biến giảm giá tương đối (`E14`) | **Đã thử (mục 6.6 & 9):** CheckList `DIR` tăng `52,8% → 94,4%` (`50,7% → 100,0%`), phạt WRMSSE nhỏ hơn 3,3× bản ablation 5 biến, nhưng WRMSSE vẫn tăng `+0,0078` (`0,6761`) | **Loại** — giữ cảnh báo không mô phỏng giảm giá |
 
-## 13. Việc còn lại
+## 13. Việc đã hoàn tất và giới hạn sau mở Test
 
-1. **Rà soát 100 mẫu lỗi:** đã xong 100/100 (cột `reviewer_cause` và `reviewer_notes` trong `bang/ra_soat_100_mau.csv`). Chạy lại script không làm mất phần đã điền.
+1. **Rà soát 100 mẫu lỗi:** đã hoàn tất **100/100** mẫu (`reviewed = True`), đồng bộ giữa `bang/ra_soat_100_mau.csv` và `../stage5_error_sample_100.csv`, bảng tổng hợp tại `bang/tong_hop_ra_soat_100_mau.csv`. Chạy lại script không làm mất phần đã điền.
 2. **Demo:** đã nối với mô hình cuối; chạy bằng `python -m m5_forecasting.demo`.
+3. **Thử nghiệm cải tiến trên 5-fold CV (Giai đoạn C):** đã hoàn tất cả 4 thí nghiệm 1 biến/lần (`E11–E14`, đều bị loại trên WRMSSE 12 cấp) và tối ưu RAM đỉnh bằng streaming `QuantileDMatrix` (`−25,2%` đỉnh bộ nhớ HĐH trên fold 0). **`E08` vẫn giữ vai trò mô hình đơn tốt nhất.**
 
-Tập Test đã mở, nên không chỉnh mô hình dựa trên kết quả ở mục 4.6.
+Tập Test `d_1914..d_1941` đã mở duy nhất 1 lần cho `E08` (`WRMSSE = 0,6741`, `../final_E08/ket_qua_test.json`) và **không được mở lại** cho bất kỳ thí nghiệm nào ở Giai đoạn C.
 
 ---
 
@@ -541,6 +598,7 @@ Mỗi ô gồm 56 ngày trước kỳ dự báo, thực tế và dự báo.
 ```bash
 python -m m5_forecasting.report_e08    # khoảng 30 giây; tạo lại thư mục bang/ và hinh/
 python -m m5_forecasting.weekly        # E08-W, tự dùng GPU nếu có; khoảng 18 phút trên RTX 5070 Ti
+python -m m5_forecasting.stage_c --steps ram,e11,e12,e13,e14,diagnostics  # chạy lại RAM & E11–E14 (mặc định chỉ chạy diagnostics)
 python -m m5_forecasting.final_test lock   # mô hình cuối, cần khoảng 17 GB RAM; đã khóa thì từ chối
 python -m m5_forecasting.final_test open   # đã mở ngày 25/12/2026, chạy lại sẽ bị từ chối
 ```
@@ -551,9 +609,10 @@ python -m m5_forecasting.final_test open   # đã mở ngày 25/12/2026, chạy 
 | WRMSSE của MA28 và điểm 12 cấp | `bang/wrmsse_moc_so_sanh.csv` |
 | Độ lệch theo xu hướng | `bang/do_lech_theo_xu_huong.csv` |
 | Từng sự kiện | `bang/su_kien_eda_shap.csv` |
-| 100 mẫu lỗi | `bang/ra_soat_100_mau.csv` |
+| 100 mẫu lỗi & tổng hợp rà soát | `bang/ra_soat_100_mau.csv`, `bang/tong_hop_ra_soat_100_mau.csv` |
 | Kiểm định, ablation, SHAP, kiểm thử hành vi | `../stage5_*.csv` |
-| Nhật ký thí nghiệm `E00–E10` | `../experiments.csv` |
+| Nhật ký thí nghiệm `E00–E14` | `../experiments.csv` |
+| Thí nghiệm Giai đoạn C (`E11–E14`), chẩn đoán giá & RAM | `../stage_c_*.csv`, `../stage_c_*.json` |
 | Đặc điểm dữ liệu | `../../notebooks/01-eda.ipynb` |
 | Thời gian chạy | `../benchmark_local/` |
 | So sánh `E08` và `E08-W` | `../weekly_E08/*.csv` |

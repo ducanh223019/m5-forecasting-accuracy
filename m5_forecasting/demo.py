@@ -9,13 +9,11 @@ không âm (`>= 0.0`), chạy hoàn toàn cục bộ (offline) không cần hạ
 from __future__ import annotations
 
 import datetime
-import gc
 import json
 import math
 import os
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -141,81 +139,89 @@ def predict_single_series(
     )
 
 
-def ensure_test_features(paths: M5Paths) -> Path:
-    """Dựng lại `features_test.npy` (gitignored) sạch từ `d_1..d_1913` nếu thiếu trên đĩa.
-
-    Chỉ đọc `sales_train_validation.csv`, `calendar.csv` và `sell_prices.csv` (không đụng nhãn Test
-    hay `khoa_cau_hinh.json`), giữ đúng pipeline `E08` (`use_full_calendar_events=False`).
-    """
-    final_dir = paths.reports_dir / "final_E08"
-    feature_path = final_dir / "features_test.npy"
-    if feature_path.exists():
-        return feature_path
-    model_path = final_dir / "e08_final.ubj"
-    raw = paths.raw_data_dir
-    required = [
-        model_path,
-        raw / "calendar.csv",
-        raw / "sell_prices.csv",
-        raw / "sales_train_validation.csv",
-    ]
-    if not all(p.exists() for p in required):
-        return feature_path
-
-    from m5_forecasting.final_test import feature_matrices, load_inputs
-
-    meta = json.loads((paths.models_dir / "e08_xgboost_meta.json").read_text("utf-8"))
-    data = load_inputs(paths, _TRAIN_END)
-    matrices = feature_matrices(data, _TRAIN_END)
-    if list(matrices["feature_names"]) != list(meta["feature_names"]):
-        raise RuntimeError("Danh sách đặc trưng dựng lại không khớp metadata E08.")
-    features = np.asarray(matrices.pop("X_va"), dtype=np.float32)
-    del matrices, data
-    gc.collect()
-    tmp_path = final_dir / f".features_test_{os.getpid()}.tmp.npy"
-    try:
-        np.save(tmp_path, features)
-        os.replace(tmp_path, feature_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-    del features
-    gc.collect()
-    return feature_path
-
-
 class E08Demo:
     """Mô hình `E08` cuối cùng cùng dữ liệu cần để dự báo, so sánh và giải thích từng chuỗi.
 
-    Dùng lại đúng ma trận đặc trưng đã khóa khi chấm Test (`features_test.npy`), nên số hiển thị
-    trùng với dự báo đã chấm và không có lệch đặc trưng giữa huấn luyện và trình diễn.
+    Ưu tiên đọc ma trận đặc trưng đã khóa (`features_test.npy`) bằng ánh xạ bộ nhớ; nếu bản sao
+    repo chưa có tệp `.npy` (bị `.gitignore` bỏ qua), tự dựng lại đúng ma trận đặc trưng nhân quả
+    từ `d_1..d_1913` trong bộ nhớ mà không đọc nhãn Test hay thay đổi thư mục `reports/final_E08/`.
     """
 
     def __init__(self, paths: M5Paths | None = None) -> None:
-        """Nạp mô hình, đặc trưng (ánh xạ bộ nhớ), lịch, giá và doanh số quanh mốc dự báo."""
+        """Nạp mô hình, đặc trưng, lịch, giá và doanh số quanh mốc dự báo."""
         import pandas as pd
         import xgboost as xgb
 
         self.paths = paths or M5Paths.from_root()
         final_dir = self.paths.reports_dir / "final_E08"
-        model_path = final_dir / "e08_final.ubj"
-        feature_path = ensure_test_features(self.paths)
-        missing = [str(f) for f in (model_path, feature_path) if not f.exists()]
+        raw = self.paths.raw_data_dir
+        model_path, feature_path = final_dir / "e08_final.ubj", final_dir / "features_test.npy"
+        meta_path = self.paths.models_dir / "e08_xgboost_meta.json"
+        required = (
+            model_path,
+            meta_path,
+            raw / "sales_train_validation.csv",
+            raw / "calendar.csv",
+            raw / "sell_prices.csv",
+        )
+        missing = [str(f) for f in required if not f.exists()]
         if missing:
-            raise FileNotFoundError(
-                "Thiếu file mô hình cuối (tạo bằng `python -m m5_forecasting.final_test lock`): "
-                + ", ".join(missing)
-            )
+            raise FileNotFoundError("Thiếu tệp đầu vào để khởi tạo E08Demo: " + ", ".join(missing))
+
         self.booster = xgb.Booster()
         self.booster.load_model(model_path)
-        meta = json.loads((self.paths.models_dir / "e08_xgboost_meta.json").read_text("utf-8"))
+        self.booster.set_param({"device": "cpu"})
+        meta = json.loads(meta_path.read_text("utf-8"))
         self.feature_names: list[str] = list(meta["feature_names"])
-        self.features = np.load(feature_path, mmap_mode="r")
 
-        raw = self.paths.raw_data_dir
         history = [f"d_{d}" for d in range(_TRAIN_END - _HISTORY_DAYS + 1, _TRAIN_END + 1)]
+        future = [f"d_{d}" for d in range(_TRAIN_END + 1, _TRAIN_END + M5_FORECAST_HORIZON + 1)]
         keys = ["item_id", "store_id"]
-        sales = pd.read_csv(raw / "sales_train_validation.csv", usecols=keys + history)
+
+        if feature_path.exists():
+            self.features = np.load(feature_path, mmap_mode="r")
+            sales = pd.read_csv(raw / "sales_train_validation.csv", usecols=keys + history)
+            calendar = pd.read_csv(raw / "calendar.csv", usecols=["d", "wm_yr_wk"])
+            prices = pd.read_csv(raw / "sell_prices.csv")
+        else:
+            # Tái tạo ma trận đặc trưng kỳ Test hoàn toàn nhân quả từ `d_1..d_1913` trong RAM
+            # (28 ngày tương lai điền 0 giả như `final_test.load_inputs`), không mở nhãn Test.
+            from m5_forecasting.stage5 import E08_SPEC, _ValOnlyFeatureStore
+            from m5_forecasting.train import build_price_matrix
+
+            sales_full = pd.read_csv(raw / "sales_train_validation.csv")
+            calendar = pd.read_csv(raw / "calendar.csv")
+            prices = pd.read_csv(raw / "sell_prices.csv")
+            day_cols = [f"d_{d}" for d in range(1, _TRAIN_END + M5_FORECAST_HORIZON + 1)]
+            ids = sales_full[["id", "item_id", "dept_id", "cat_id", "store_id", "state_id"]]
+            known_sales = sales_full[day_cols[:_TRAIN_END]].to_numpy(dtype=np.float32)
+            padded_sales = np.concatenate(
+                [known_sales, np.zeros((len(ids), M5_FORECAST_HORIZON), dtype=np.float32)],
+                axis=1,
+            )
+            price_mat = build_price_matrix(ids, calendar, prices, day_cols)
+            store = _ValOnlyFeatureStore(
+                ids,
+                calendar,
+                padded_sales,
+                price_mat,
+                day_cols,
+                rolling_windows=(7, 14, 28, 56),
+            )
+            store.vocab_train_idx = np.arange(_TRAIN_END)
+            try:
+                mats = store.build_fold_matrices(
+                    np.array([_TRAIN_END - 1]),
+                    np.arange(_TRAIN_END, _TRAIN_END + M5_FORECAST_HORIZON),
+                    E08_SPEC,
+                )
+            finally:
+                store.vocab_train_idx = None
+            if list(mats["feature_names"]) != self.feature_names:
+                raise ValueError("Danh sách đặc trưng dựng cho E08Demo không khớp metadata E08.")
+            self.features = np.asarray(mats["X_va"], dtype=np.float32)
+            sales = sales_full[keys + history]
+
         self.index = {
             (store, item): row
             for row, (item, store) in enumerate(zip(sales["item_id"], sales["store_id"]))
@@ -225,17 +231,14 @@ class E08Demo:
         self.items = sorted(sales["item_id"].unique())
 
         # Doanh số thật của kỳ Test chỉ để hiển thị; Test đã được mở và chấm trước đó.
-        future = [f"d_{d}" for d in range(_TRAIN_END + 1, _TRAIN_END + M5_FORECAST_HORIZON + 1)]
         self.actual: np.ndarray | None = None
         if (raw / "sales_train_evaluation.csv").exists():
             truth = pd.read_csv(raw / "sales_train_evaluation.csv", usecols=keys + future)
             aligned = sales[keys].merge(truth, on=keys, how="left", validate="one_to_one")
             self.actual = aligned[future].to_numpy(dtype=np.float64)
 
-        calendar = pd.read_csv(raw / "calendar.csv", usecols=["d", "wm_yr_wk"])
         week_of_day = dict(zip(calendar["d"], calendar["wm_yr_wk"]))
         self.weeks = [int(week_of_day[d]) for d in future]
-        prices = pd.read_csv(raw / "sell_prices.csv")
         prices = prices[prices["wm_yr_wk"].isin(self.weeks)]
         self.prices = {
             (store, item, int(week)): float(price)
@@ -274,12 +277,36 @@ class E08Demo:
         pred = np.where(released, pred, 0.0)
         return pred[: request.horizon].astype(float).tolist()
 
-    def explain(self, store_id: str, item_id: str, day: int) -> Any:
+    def explain(self, store_id: str, item_id: str, day: int | float) -> Any:
         """SHAP của ngày thứ `day` (1..28), ở thang log: `exp(f(x))` là dự báo trước khi cắt."""
         import shap
         import xgboost as xgb
 
-        row = self._rows(self.series_index(store_id, item_id))[day - 1 : day]
+        if isinstance(day, bool) or day is None:
+            raise ValueError(
+                f"Ngày giải thích phải nằm trong 1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+            )
+        if isinstance(day, float):
+            if not math.isfinite(day) or not day.is_integer():
+                raise ValueError(
+                    "Ngày giải thích phải là số nguyên trong "
+                    f"1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+                )
+            day_idx = int(day)
+        elif isinstance(day, (int, np.integer)):
+            day_idx = int(day)
+        else:
+            try:
+                day_idx = int(day)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Ngày giải thích phải nằm trong 1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+                ) from exc
+        if not 1 <= day_idx <= M5_FORECAST_HORIZON:
+            raise ValueError(
+                f"Ngày giải thích phải nằm trong 1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+            )
+        row = self._rows(self.series_index(store_id, item_id))[day_idx - 1 : day_idx]
         contributions = self.booster.predict(xgb.DMatrix(row), pred_contribs=True)[0]
         return shap.Explanation(
             values=contributions[:-1],
@@ -294,13 +321,16 @@ def forecast_view(demo: E08Demo, store_id: str, item_id: str, horizon: float) ->
     import pandas as pd
     from matplotlib.figure import Figure
 
+    clean_store = store_id.strip() if isinstance(store_id, str) else ""
+    clean_item = item_id.strip() if isinstance(item_id, str) else ""
     try:
+        recent = demo.recent_sales(clean_store, clean_item) if (clean_store and clean_item) else []
         request = ForecastRequest(
-            store_id=store_id or "",
-            item_id=item_id or "",
+            store_id=clean_store,
+            item_id=clean_item,
             start_date=_FORECAST_START.isoformat(),
             horizon=horizon,
-            recent_sales=demo.recent_sales(store_id, item_id),
+            recent_sales=recent,
         )
         response = predict_single_series(request, predictor=demo.predict)
     except ValueError as exc:  # gồm cả `pydantic.ValidationError`
@@ -344,7 +374,7 @@ def forecast_view(demo: E08Demo, store_id: str, item_id: str, horizon: float) ->
     return "\n\n".join(lines), figure, table
 
 
-def waterfall_view(demo: E08Demo, store_id: str, item_id: str, day: float) -> Any:
+def waterfall_view(demo: E08Demo, store_id: str, item_id: str, day: float | None) -> Any:
     """Biểu đồ SHAP waterfall của một ngày trong kỳ dự báo."""
     import matplotlib
 
@@ -352,30 +382,40 @@ def waterfall_view(demo: E08Demo, store_id: str, item_id: str, day: float) -> An
     import matplotlib.pyplot as plt
     import shap
 
+    clean_store = store_id.strip() if isinstance(store_id, str) else ""
+    clean_item = item_id.strip() if isinstance(item_id, str) else ""
     try:
-        explanation = demo.explain(store_id, item_id, int(day))
+        explanation = demo.explain(clean_store, clean_item, day)  # type: ignore[arg-type]
     except ValueError:
         return None
+    day_idx = int(day)  # type: ignore[arg-type]
     plt.close("all")
     shap.plots.waterfall(explanation, max_display=12, show=False)
     figure = plt.gcf()
     figure.set_size_inches(10, 6)
     figure.suptitle(
-        f"Ngày {demo.dates[int(day) - 1]}: f(x) ở thang log, dự báo = exp(f(x))", fontsize=10
+        f"Ngày {demo.dates[day_idx - 1]}: f(x) ở thang log, dự báo = exp(f(x))", fontsize=10
     )
     figure.tight_layout()
     plt.close(figure)
     return figure
 
 
-def validate_view(horizon: float, recent_sales: str, sell_price: float | None, start: str) -> str:
+def validate_view(
+    horizon: float | None,
+    recent_sales: str | None,
+    sell_price: float | None,
+    start: str | None,
+) -> str:
     """Đưa đầu vào tùy ý qua `ForecastRequest` để thấy `Pydantic` chấp nhận hay từ chối."""
     try:
+        if not isinstance(recent_sales, str):
+            raise ValueError("recent_sales phải là chuỗi số cách nhau bằng dấu phẩy.")
         ForecastRequest(
             store_id="CA_1",
             item_id="FOODS_3_064",
-            start_date=start,
-            horizon=horizon,
+            start_date="" if start is None else start,
+            horizon=horizon,  # type: ignore[arg-type]
             recent_sales=[float(v) for v in recent_sales.split(",") if v.strip()],
             sell_price=sell_price,
         )

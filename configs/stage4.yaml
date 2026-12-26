@@ -1,13 +1,13 @@
 # Cấu hình Giai đoạn 4 (T05 — Quality Gate 4): Vòng lặp 1-biến E02..E10.
 # Kế thừa configs/base.yaml + configs/cv_temporal.yaml + configs/baseline.yaml + configs/local.yaml.
 # Profile phần cứng cục bộ (Ryzen 7 7840HS, 32 GB RAM DDR5, RTX 4060 8 GB VRAM):
-#   - Peak RAM threshold local: <= 24576 MB (chuẩn Colab High-RAM trong base.yaml là 51200 MB).
+#   - Peak RAM threshold local: <= 24576 MB (chuẩn Colab trong base.yaml vẫn giữ 12288 MB).
 #   - CV Runtime threshold: <= 2700 s (< 45 phút) cho mỗi thí nghiệm 5-fold CV.
 #   - Chống rò rỉ L1.1–L3.2: valid_end_day=1913, folds.csv cố định, lag >= 28, LOO TE nội fold.
 
 runtime:
   profile: local
-  ram_policy_note: "Local workstation (32 GB RAM, RTX 4060 8 GB): max_ram_mb=24576 MB; Colab High-RAM standard is 51200 MB."
+  ram_policy_note: "Local workstation (32 GB RAM, RTX 4060 8 GB): max_ram_mb=24576 MB; Colab standard remains 12288 MB."
 
 satisficing_thresholds:
   max_train_time_sec: 2700.0

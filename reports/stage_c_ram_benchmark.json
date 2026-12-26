@@ -1,0 +1,104 @@
+{
+  "colab_ram_limit_mb": 12288.0,
+  "local_ram_limit_mb": 24576.0,
+  "fold0_os_peak_reduction_mb": 5706.07421875,
+  "fold0_os_peak_reduction_pct": 25.1750268035779,
+  "fold0_rss_sampled_delta_mb": 5590.30078125,
+  "fold0_rss_sampled_reduction_pct": 29.518504072539866,
+  "five_fold_rss_sampled_delta_mb": -541.05859375,
+  "five_fold_streaming_os_peak_mb": 18011.71484375,
+  "five_fold_fits_colab_12gb": false,
+  "five_fold_fits_local_24gb": true,
+  "five_fold_wrmsse_diff_vs_e08": 4.738236017731712e-05,
+  "measurement_note": "Symmetric in-DataIter RSS sampling + OS peak_wset on identical Fold 0 (E08_SPEC): monolithic peaked at 22,665.6 MB OS working set (18,938.3 MB sampled RSS), while day-chunk streaming cut OS peak by 5,706.1 MB (-25.2%) to 16,959.5 MB and sampled RSS by 5,590.3 MB (-29.5%) to 13,348.0 MB. Full 5-fold streaming peaked at 18,011.7 MB OS working set (14,120.1 MB sampled RSS). Legacy E08 logged RSS (13,579.0 MB) did not sample inside QuantileDMatrix.DataIter.next().",
+  "probes": [
+    {
+      "mode": "e08_logged_monolithic_5fold",
+      "streaming": false,
+      "n_folds": 5,
+      "stream_chunk_days": null,
+      "peak_ram_rss_mb": 13579.04296875,
+      "os_peak_wset_mb": null,
+      "train_time_sec": 595.6426723999994,
+      "wall_time_sec": 595.6426723999994,
+      "val_wrmsse_mean": 0.6682768208868444,
+      "fold_wrmsse": [
+        0.6694716787776843,
+        0.6962018613987446,
+        0.7282788623741022,
+        0.6972329915124611,
+        0.5501987103712291
+      ],
+      "fold_best_iterations": [
+        500,
+        212,
+        256,
+        142,
+        207
+      ],
+      "device": "cuda"
+    },
+    {
+      "mode": "monolithic_fold0",
+      "streaming": false,
+      "n_folds": 1,
+      "stream_chunk_days": null,
+      "peak_ram_rss_mb": 18938.29296875,
+      "os_peak_wset_mb": 22665.61328125,
+      "train_time_sec": 160.69705319999957,
+      "wall_time_sec": 161.038849999999,
+      "val_wrmsse_mean": 0.6691303705708485,
+      "fold_wrmsse": [
+        0.6691303705708485
+      ],
+      "fold_best_iterations": [
+        500
+      ],
+      "device": "cuda"
+    },
+    {
+      "mode": "streaming_fold0",
+      "streaming": true,
+      "n_folds": 1,
+      "stream_chunk_days": 96,
+      "peak_ram_rss_mb": 13347.9921875,
+      "os_peak_wset_mb": 16959.5390625,
+      "train_time_sec": 211.3851450000002,
+      "wall_time_sec": 211.6781401999997,
+      "val_wrmsse_mean": 0.6691303705708485,
+      "fold_wrmsse": [
+        0.6691303705708485
+      ],
+      "fold_best_iterations": [
+        500
+      ],
+      "device": "cuda"
+    },
+    {
+      "mode": "streaming_5fold",
+      "streaming": true,
+      "n_folds": 5,
+      "stream_chunk_days": 96,
+      "peak_ram_rss_mb": 14120.1015625,
+      "os_peak_wset_mb": 18011.71484375,
+      "train_time_sec": 931.1759445999996,
+      "wall_time_sec": 931.4947018999992,
+      "val_wrmsse_mean": 0.6683242032470217,
+      "fold_wrmsse": [
+        0.6691303705708485,
+        0.6967188907017059,
+        0.7283400530788636,
+        0.6972329915124611,
+        0.5501987103712291
+      ],
+      "fold_best_iterations": [
+        500,
+        212,
+        256,
+        142,
+        207
+      ],
+      "device": "cuda"
+    }
+  ]
+}

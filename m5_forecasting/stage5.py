@@ -18,6 +18,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import matplotlib
+
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -1098,7 +1102,20 @@ def run_error_step(oofs: dict[str, np.ndarray], ctx: Stage5Context, reports_dir:
     table = build_error_table(oofs["E08"], ctx)
     sheet_path = reports_dir / "stage5_error_sample_100.csv"
     # Không ghi đè khi đã có người rà soát, vì cột `reviewed`/`notes` là công sức làm tay.
-    if sheet_path.is_file() and bool(pd.read_csv(sheet_path)["reviewed"].any()):
+    if sheet_path.is_file():
+        existing_sheet = pd.read_csv(sheet_path, keep_default_na=False)
+        has_reviewed = (
+            "reviewed" in existing_sheet.columns
+            and existing_sheet["reviewed"]
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .isin({"true", "1", "yes"})
+            .any()
+        )
+    else:
+        has_reviewed = False
+    if has_reviewed:
         print(f"Kept {sheet_path}: it already contains reviewed rows")
     else:
         select_error_sample(table).to_csv(sheet_path, index=False)

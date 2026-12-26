@@ -293,11 +293,13 @@ class InFoldTargetEncoder(BaseEstimator, TransformerMixin):
         denom = loo_counts + self.smoothing
 
         # Nhóm chỉ có 1 mẫu sau khi trừ chính nó không còn dữ liệu nền nên quay về
-        # global_mean_ (đồng thời tránh chia 0 khi smoothing == 0).
+        # global_mean_ (đồng thời tránh chia 0 / RuntimeWarning khi smoothing == 0).
+        invalid_mask = (counts <= 1.0) | (denom <= 0.0)
+        safe_denom = np.where(invalid_mask, 1.0, denom)
         loo_values = np.where(
-            (counts <= 1.0) | (denom <= 0.0),
+            invalid_mask,
             self.global_mean_,
-            (loo_sums + self.smoothing * self.global_mean_) / denom,
+            (loo_sums + self.smoothing * self.global_mean_) / safe_denom,
         )
 
         out = X.copy()
