@@ -65,7 +65,11 @@ m5-forecasting-accuracy/
     ├── config.py             # Đường dẫn, nạp YAML & `seed_everything(42)`
     ├── dataset.py            # Đọc dữ liệu, ép kiểu & sinh `folds.csv` theo thời gian
     ├── features.py           # Tạo đặc trưng nhân quả (lag >= 28, LOO target encoding)
-    ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm (E00–E10)
+    ├── train.py              # Baseline, huấn luyện mô hình & ghi log thí nghiệm (E00–E14)
+    ├── stage5.py             # Chấm lại OOF, so sánh thống kê, phân tích lỗi, ablation, SHAP, CheckList
+    ├── stage_c.py            # Tối ưu RAM streaming & 4 thí nghiệm 1-biến CV (E11–E14)
+    ├── report_e08.py         # Sinh bảng/hình báo cáo E08 & tổng hợp rà soát 100/100 mẫu lỗi
+    ├── final_test.py         # Khóa cấu hình & mở tập Test d_1914..d_1941 đúng 1 lần
     ├── evaluate.py           # Tính WRMSSE 12 cấp, kiểm định thống kê & Error Analysis
     └── demo.py               # Demo sản phẩm trực tiếp cục bộ (Gradio / Notebook)
 ```
@@ -99,7 +103,7 @@ python -m m5_forecasting --stage data      # Xác thực dữ liệu thô & khó
 python -m m5_forecasting --stage train --config configs/local.yaml        # Chạy GĐ 3 (E00–E01) trên máy local
 python -m m5_forecasting.train --mode stage4 --config configs/stage4.yaml # Chạy chuỗi vòng lặp 1-biến GĐ 4 (E02–E10)
 ```
-> *Lưu ý trạng thái hiện tại (**Đã hoàn tất GĐ 0–6 & mở Test 1 lần — `T01–T07`**):* Toàn bộ GĐ 3–4 (`E00–E10` trong `m5_forecasting/train.py`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`) và GĐ 5–6 (`stage5.py`, `report_e08.py`, `final_test.py`, `demo.py`, `tests/test_behavior.py`) đã được tích hợp sạch. Mô hình cuối được chốt là **`E08` (XGBoost Tweedie)**; tập Test `d_1914..d_1941` đã mở **duy nhất 1 lần** ngày 25/12/2026 (`WRMSSE = 0.6741`, khóa tại `reports/final_E08/`) và đã hoàn tất rà soát **100/100** mẫu lỗi. Entrypoint `evaluate.run_evaluation()` giữ nguyên trạng thái khóa tương thích ngược cho luồng `--stage evaluate` cũ (GĐ 5 chạy trực tiếp qua `python -m m5_forecasting.stage5`).
+> *Lưu ý trạng thái hiện tại (**Đã hoàn tất GĐ 0–6, mở Test 1 lần & hoàn tất kiểm chứng GĐ C `E11–E14` — `T01–T07`**):* Toàn bộ GĐ 3–4 (`E00–E10` trong `m5_forecasting/train.py`, lưu đủ OOF + model trong `models/` và `reports/experiments.csv`), GĐ 5–6 (`stage5.py`, `report_e08.py`, `final_test.py`, `demo.py`, `tests/test_behavior.py`) và vòng kiểm chứng 1-biến GĐ C (`stage_c.py`, `E11–E14` + tối ưu Peak RAM streaming chỉ trên 5-fold CV `d_1..d_1913`) đã được tích hợp sạch. Mô hình cuối được chốt là **`E08` (XGBoost Tweedie)**; tập Test `d_1914..d_1941` đã mở **duy nhất 1 lần** ngày 25/12/2026 (`WRMSSE = 0.6741`, khóa tại `reports/final_E08/`) và đã hoàn tất rà soát **100/100** mẫu lỗi. Entrypoint `evaluate.run_evaluation()` giữ nguyên trạng thái khóa tương thích ngược cho luồng `--stage evaluate` cũ (GĐ 5 chạy trực tiếp qua `python -m m5_forecasting.stage5`).
 
 **4 chốt kỹ thuật bảo đảm tái lập sạch từ đầu (DAG):**
 1. **1 lệnh điều phối DAG:** `m5_forecasting/__main__.py` gọi tuần tự `seed_everything(42)` → `dataset` → `train` → `evaluate` (tự động xuất biểu đồ vào `reports/figures/`).

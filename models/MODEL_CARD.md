@@ -90,7 +90,7 @@ RMSSE cấp 12 có trọng số doanh thu của `E08`:
 - **100 mẫu lỗi lớn nhất (đã hoàn tất rà soát 100/100 mẫu, `reviewed = True`; một mẫu có thể mang nhiều nhãn):**
   - *Sau rà soát thủ công (so với luật gợi ý ban đầu):* **hết hàng 21** (luật: 8; xác nhận 8/11 ca đứt bán ngắn 3–6 ngày, thêm `#70` 13 ngày 0, `#10/#43` 2 ngày 0 và `#22/#96` di chứng hết hàng kỳ trước), **lễ/SNAP 12** (luật: 31; loại 20/31 nhãn trùng hợp, khớp kết quả giả dược 18,6–20,9% vs 22,3%), **đơn mua sỉ 4** (luật: 3; thêm `#11`), **SKU mới 1** (luật: 1), **giảm giá 0** (luật: 0), **không thuộc 5 nhóm chuẩn 64** (gồm 34 dao động từng ngày, 12 dự báo thấp hệ thống, 10 thuần phản ứng trễ — tổng 19 nếu tính cả kèm nhóm chuẩn — và 8 đổi mức nhu cầu đột ngột). Bảng gốc đồng bộ ở `reports/stage5_error_sample_100.csv`, `reports/bao_cao_E08/bang/ra_soat_100_mau.csv` và `reports/bao_cao_E08/bang/tong_hop_ra_soat_100_mau.csv`.
 - **Thành phần sai số cấp 12:** khoảng 53% ngang mức nhiễu ngẫu nhiên tối thiểu (Poisson), 15% do lệch mức bán, 32% còn lại.
-- **Ablation** (hiệu WRMSSE "có − không có", âm là có ích). Bốn dòng đầu huấn luyện lại bản thu nhỏ của `E08` (1/5 số ngày thường, mọi ngày sự kiện, 250 cây, một seed); bản đủ đặc trưng đạt 0,701.
+- **Ablation** (hiệu WRMSSE "có − không có", âm là có ích). Năm dòng đầu huấn luyện lại bản thu nhỏ của `E08` (1/5 số ngày thường, mọi ngày sự kiện, 250 cây, một seed); bản đủ đặc trưng đạt 0,701.
 
   | Thành phần | Hiệu | CI 95% | Fold có ích |
   | :--- | :---: | :---: | :---: |
@@ -98,6 +98,7 @@ RMSSE cấp 12 có trọng số doanh thu của `E08`:
   | Giá và SNAP | −0,029 | [−0,127; +0,069] | 3/5 |
   | Lọc số 0 cấu trúc | −0,012 | [−0,043; +0,019] | 4/5 |
   | Target encoding (đã loại) | +0,150 | [+0,033; +0,267] | 0/5 |
+  | Ràng buộc đơn điệu theo giá (5 biến, đã loại) | +0,026 | [−0,049; +0,100] | 1/5 |
   | Hệ số ngành hàng (OOF) | −0,005 | [−0,051; +0,042] | 3/5 |
   | Blend với LightGBM (OOF) | +0,001 | [−0,004; +0,007] | 4/5 |
 

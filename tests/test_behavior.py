@@ -1044,9 +1044,9 @@ def test_demo_e08_explain_views_and_missing_files_guard(e08_demo, tmp_path: Path
         waterfall_view,
     )
 
-    for bad_day in (0, -1, 29, True):
+    for bad_day in (0, -1, 29, True, None, 1.5, float("nan")):
         with pytest.raises(ValueError):
-            e08_demo.explain("CA_1", "FOODS_3_064", bad_day)
+            e08_demo.explain("CA_1", "FOODS_3_064", bad_day)  # type: ignore[arg-type]
 
     exp = e08_demo.explain("CA_1", "FOODS_3_064", 1)
     assert len(exp.values) == len(e08_demo.feature_names)
@@ -1057,10 +1057,19 @@ def test_demo_e08_explain_views_and_missing_files_guard(e08_demo, tmp_path: Path
     assert fig is not None
     assert len(table) == 28
 
+    # Định danh có khoảng trắng hai đầu phải được chuẩn hóa nhất quán với ForecastRequest.
+    pad_summary, pad_fig, pad_table = forecast_view(e08_demo, " CA_1 ", " FOODS_3_064 ", 28)
+    assert "E08" in pad_summary and pad_fig is not None and len(pad_table) == 28
+    blank_summary, blank_fig, blank_table = forecast_view(e08_demo, "   ", "FOODS_3_064", 28)
+    assert "Đầu vào bị từ chối" in blank_summary and blank_fig is None and blank_table is None
+
     wf = waterfall_view(e08_demo, "CA_1", "FOODS_3_064", 1)
     assert wf is not None
-    assert waterfall_view(e08_demo, "CA_1", "FOODS_3_064", 0) is None
+    for bad_wf_day in (0, None, True, 1.5):
+        assert waterfall_view(e08_demo, "CA_1", "FOODS_3_064", bad_wf_day) is None
     assert "Bị từ chối" in validate_view(35, "1, 0, 2, 3, 0, 1, 4", 2.5, "2016-04-25")
+    assert "Bị từ chối" in validate_view(28, None, 2.5, "2016-04-25")
+    assert "Bị từ chối" in validate_view(28, "1, 0, 2, 3, 0, 1, 4", 2.5, None)
     assert "Hợp lệ" in validate_view(28, "1, 0, 2, 3, 0, 1, 4", 2.5, "2016-04-25")
 
     app = build_demo(e08_demo)
@@ -1351,6 +1360,32 @@ def test_stage_d_report_consistency_with_stage_c_artifacts() -> None:
     assert "chưa được thử nghiệm" not in bao_cao
     assert "chưa thử nghiệm trừ đề xuất đầu" not in tv3
     assert "sẽ được ghi nhận riêng ở Giai đoạn C" not in bench_readme
+
+    # MODEL_CARD Mục 6.3 phải chứa đủ dòng ablation ràng buộc đơn điệu 5 biến (+0,026).
+    assert "Ràng buộc đơn điệu theo giá" in card
+    assert "+0,026" in card
+
+    # Lệnh tái lập GĐ C trong BAO_CAO và BAO_CAO_TV3 phải nêu rõ cờ --steps đầy đủ.
+    expected_stage_c_cmd = (
+        "python -m m5_forecasting.stage_c --steps ram,e11,e12,e13,e14,diagnostics"
+    )
+    assert expected_stage_c_cmd in bao_cao
+    assert expected_stage_c_cmd in tv3
+
+    # Notebook 02 mục 1 (Cell 2 & Cell 3) phải khớp đủ 16 thí nghiệm E00..E14.
+    nb = json.loads((paths.root / "notebooks" / "02-error-analysis.ipynb").read_text("utf-8"))
+    cell2_src = "".join(nb["cells"][2]["source"])
+    cell3_out = "".join(nb["cells"][3]["outputs"][0]["text"])
+    assert "16 thí nghiệm" in cell2_src
+    for exp_id in ("E11", "E12", "E13", "E14"):
+        assert exp_id in cell3_out
+
+    # Các tài liệu điều phối (IMPLEMENTATION_PLAN, RUBRIC_AND_TEAM_PLAN) đã đồng bộ GĐ C.
+    impl_plan = (paths.root / "docs" / "IMPLEMENTATION_PLAN.md").read_text(encoding="utf-8")
+    rubric_plan = (paths.root / "docs" / "RUBRIC_AND_TEAM_PLAN.md").read_text(encoding="utf-8")
+    assert "E11–E14" in impl_plan
+    assert "E11–E14" in rubric_plan
+    assert "Đang hoàn thiện báo cáo & cải tiến CV" not in rubric_plan
 
     # PDF đã được xuất lại sạch và hợp lệ (%PDF-, dung lượng > 100 KB).
     pdf_path = paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.pdf"

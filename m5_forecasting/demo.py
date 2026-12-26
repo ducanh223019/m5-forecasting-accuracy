@@ -277,16 +277,35 @@ class E08Demo:
         pred = np.where(released, pred, 0.0)
         return pred[: request.horizon].astype(float).tolist()
 
-    def explain(self, store_id: str, item_id: str, day: int) -> Any:
+    def explain(self, store_id: str, item_id: str, day: int | float) -> Any:
         """SHAP của ngày thứ `day` (1..28), ở thang log: `exp(f(x))` là dự báo trước khi cắt."""
         import shap
         import xgboost as xgb
 
-        if isinstance(day, bool) or not 1 <= int(day) <= M5_FORECAST_HORIZON:
+        if isinstance(day, bool) or day is None:
             raise ValueError(
                 f"Ngày giải thích phải nằm trong 1..{M5_FORECAST_HORIZON}, nhận {day!r}."
             )
-        day_idx = int(day)
+        if isinstance(day, float):
+            if not math.isfinite(day) or not day.is_integer():
+                raise ValueError(
+                    "Ngày giải thích phải là số nguyên trong "
+                    f"1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+                )
+            day_idx = int(day)
+        elif isinstance(day, (int, np.integer)):
+            day_idx = int(day)
+        else:
+            try:
+                day_idx = int(day)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Ngày giải thích phải nằm trong 1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+                ) from exc
+        if not 1 <= day_idx <= M5_FORECAST_HORIZON:
+            raise ValueError(
+                f"Ngày giải thích phải nằm trong 1..{M5_FORECAST_HORIZON}, nhận {day!r}."
+            )
         row = self._rows(self.series_index(store_id, item_id))[day_idx - 1 : day_idx]
         contributions = self.booster.predict(xgb.DMatrix(row), pred_contribs=True)[0]
         return shap.Explanation(
@@ -302,13 +321,16 @@ def forecast_view(demo: E08Demo, store_id: str, item_id: str, horizon: float) ->
     import pandas as pd
     from matplotlib.figure import Figure
 
+    clean_store = store_id.strip() if isinstance(store_id, str) else ""
+    clean_item = item_id.strip() if isinstance(item_id, str) else ""
     try:
+        recent = demo.recent_sales(clean_store, clean_item) if (clean_store and clean_item) else []
         request = ForecastRequest(
-            store_id=store_id or "",
-            item_id=item_id or "",
+            store_id=clean_store,
+            item_id=clean_item,
             start_date=_FORECAST_START.isoformat(),
             horizon=horizon,
-            recent_sales=demo.recent_sales(store_id, item_id),
+            recent_sales=recent,
         )
         response = predict_single_series(request, predictor=demo.predict)
     except ValueError as exc:  # gồm cả `pydantic.ValidationError`
@@ -352,7 +374,7 @@ def forecast_view(demo: E08Demo, store_id: str, item_id: str, horizon: float) ->
     return "\n\n".join(lines), figure, table
 
 
-def waterfall_view(demo: E08Demo, store_id: str, item_id: str, day: float) -> Any:
+def waterfall_view(demo: E08Demo, store_id: str, item_id: str, day: float | None) -> Any:
     """Biểu đồ SHAP waterfall của một ngày trong kỳ dự báo."""
     import matplotlib
 
@@ -360,30 +382,40 @@ def waterfall_view(demo: E08Demo, store_id: str, item_id: str, day: float) -> An
     import matplotlib.pyplot as plt
     import shap
 
+    clean_store = store_id.strip() if isinstance(store_id, str) else ""
+    clean_item = item_id.strip() if isinstance(item_id, str) else ""
     try:
-        explanation = demo.explain(store_id, item_id, int(day))
+        explanation = demo.explain(clean_store, clean_item, day)  # type: ignore[arg-type]
     except ValueError:
         return None
+    day_idx = int(day)  # type: ignore[arg-type]
     plt.close("all")
     shap.plots.waterfall(explanation, max_display=12, show=False)
     figure = plt.gcf()
     figure.set_size_inches(10, 6)
     figure.suptitle(
-        f"Ngày {demo.dates[int(day) - 1]}: f(x) ở thang log, dự báo = exp(f(x))", fontsize=10
+        f"Ngày {demo.dates[day_idx - 1]}: f(x) ở thang log, dự báo = exp(f(x))", fontsize=10
     )
     figure.tight_layout()
     plt.close(figure)
     return figure
 
 
-def validate_view(horizon: float, recent_sales: str, sell_price: float | None, start: str) -> str:
+def validate_view(
+    horizon: float | None,
+    recent_sales: str | None,
+    sell_price: float | None,
+    start: str | None,
+) -> str:
     """Đưa đầu vào tùy ý qua `ForecastRequest` để thấy `Pydantic` chấp nhận hay từ chối."""
     try:
+        if not isinstance(recent_sales, str):
+            raise ValueError("recent_sales phải là chuỗi số cách nhau bằng dấu phẩy.")
         ForecastRequest(
             store_id="CA_1",
             item_id="FOODS_3_064",
-            start_date=start,
-            horizon=horizon,
+            start_date="" if start is None else start,
+            horizon=horizon,  # type: ignore[arg-type]
             recent_sales=[float(v) for v in recent_sales.split(",") if v.strip()],
             sell_price=sell_price,
         )

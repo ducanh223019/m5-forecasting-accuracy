@@ -598,7 +598,7 @@ Mỗi ô gồm 56 ngày trước kỳ dự báo, thực tế và dự báo.
 ```bash
 python -m m5_forecasting.report_e08    # khoảng 30 giây; tạo lại thư mục bang/ và hinh/
 python -m m5_forecasting.weekly        # E08-W, cần GPU trống; khoảng 18 phút
-python -m m5_forecasting.stage_c       # E11–E14 trên 5-fold CV & benchmark RAM streaming
+python -m m5_forecasting.stage_c --steps ram,e11,e12,e13,e14,diagnostics  # chạy lại RAM & E11–E14 (mặc định chỉ chạy diagnostics)
 python -m m5_forecasting.final_test lock   # mô hình cuối, cần khoảng 17 GB RAM; đã khóa thì từ chối
 python -m m5_forecasting.final_test open   # đã mở ngày 25/12/2026, chạy lại sẽ bị từ chối
 ```

@@ -447,7 +447,7 @@ Streaming cắt **`5.706,1 MB` (`−25,2%`)** đỉnh bộ nhớ HĐH và **`5.5
 pytest -q
 python -m m5_forecasting.stage5             # so sánh, phân tích lỗi, ablation, SHAP, CheckList
 python -m m5_forecasting.report_e08         # bảng và hình
-python -m m5_forecasting.stage_c            # E11–E14 trên 5-fold CV & benchmark RAM streaming
+python -m m5_forecasting.stage_c --steps ram,e11,e12,e13,e14,diagnostics  # chạy lại RAM & E11–E14 (mặc định chỉ chạy diagnostics)
 python -m m5_forecasting.final_test lock    # đã khóa thì từ chối
 python -m m5_forecasting.final_test open    # đã mở thì từ chối
 python -m m5_forecasting.demo
