@@ -2141,3 +2141,24 @@ def test_gitignore_allows_nested_case_insensitive_figures_and_blocks_junk(
     expected_figures = {p for p in allowed_paths if p.startswith("reports/figures/")}
     assert staged == expected_figures
 
+
+def test_gitattributes_protects_lgbm_model_lf_and_loads_cleanly() -> None:
+    """Bảo đảm `.gitattributes` khóa LF cho model LightGBM `.txt` trên Windows và nạp sạch."""
+    repo_root = Path(__file__).resolve().parent.parent
+    gitattributes = repo_root / ".gitattributes"
+    assert gitattributes.is_file(), f"Missing {gitattributes}"
+    attr_text = gitattributes.read_text(encoding="utf-8")
+    assert "models/*.txt text eol=lf" in attr_text
+
+    models_dir = repo_root / "models"
+    txt_models = sorted(models_dir.glob("*.txt"))
+    bad_crlf = [p.name for p in txt_models if b"\r" in p.read_bytes()]
+    assert not bad_crlf, f"Found CRLF byte(s) in LightGBM model file(s): {bad_crlf}"
+
+    sample_model = models_dir / "e09_lgbm_fold_4.txt"
+    if sample_model.is_file():
+        import lightgbm as lgb
+
+        booster = lgb.Booster(model_file=str(sample_model))
+        assert booster.num_trees() > 0
+

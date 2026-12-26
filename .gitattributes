@@ -1,0 +1,7 @@
+# Preserve LF line endings in LightGBM text models and JSON metadata on Windows
+# (Git core.autocrlf=true CRLF expansion crashes LightGBM C++ Booster(model_file=...))
+models/*.txt text eol=lf
+models/*.json text eol=lf
+models/*.cbm binary
+models/*.ubj binary
+models/*.npy binary
