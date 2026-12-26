@@ -33,13 +33,6 @@ import psutil
 import xgboost as xgb
 
 from m5_forecasting.config import M5Paths
-from m5_forecasting.stage4 import (
-    _resolve_stage4_config,
-    apply_causal_release_zero_mask,
-    run_e10_oof_blend_and_reconciliation,
-    run_lgbm_experiment,
-    run_xgboost_experiment,
-)
 from m5_forecasting.stage5 import (
     E08_SPEC,
     Stage5Context,
@@ -51,9 +44,14 @@ from m5_forecasting.stage5 import (
 )
 from m5_forecasting.train import (
     E01FeatureBuilder,
+    _resolve_stage4_config,
+    apply_causal_release_zero_mask,
     get_process_peak_wset_mb,
     run_e00_seasonal_naive,
     run_e01_lightgbm_baseline,
+    run_e10_oof_blend_and_reconciliation,
+    run_lgbm_experiment,
+    run_xgboost_experiment,
 )
 
 RESULTS_DIR_NAME = "benchmark_local"

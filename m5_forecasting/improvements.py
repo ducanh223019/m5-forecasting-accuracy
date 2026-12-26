@@ -37,12 +37,6 @@ from m5_forecasting.report_e08 import (
     build_trend_table,
     moving_average_forecast,
 )
-from m5_forecasting.stage4 import (
-    Stage4FeatureSpec,
-    _resolve_stage4_config,
-    apply_causal_release_zero_mask,
-    run_xgboost_experiment,
-)
 from m5_forecasting.stage5 import (
     Stage5Context,
     _ValOnlyFeatureStore,
@@ -54,7 +48,14 @@ from m5_forecasting.stage5 import (
     load_stage5_context,
     score_oof,
 )
-from m5_forecasting.train import DEFAULT_SEED, PeakRamTracker
+from m5_forecasting.train import (
+    DEFAULT_SEED,
+    PeakRamTracker,
+    Stage4FeatureSpec,
+    _resolve_stage4_config,
+    apply_causal_release_zero_mask,
+    run_xgboost_experiment,
+)
 
 OUTPUT_DIR_NAME = "tv3_improvements"
 E11_SPEC = Stage4FeatureSpec(
@@ -915,7 +916,9 @@ def run_e12_l9(ctx: Stage5Context, paths: M5Paths) -> dict[str, Any]:
     """Huấn luyện LightGBM Tweedie `L9` neo gốc `origin`, reconciliation `L9->L12` & cold-start."""
     out_dir = _output_dir(paths)
     t0 = time.perf_counter()
-    ram = PeakRamTracker(include_os_peak=False)
+    # Đỉnh do hệ điều hành ghi, cùng chuẩn với `benchmark.peak_ram_mb()`. Số này tính cho cả tiến
+    # trình, nên muốn đo riêng `E12` thì chạy riêng `--steps e12`.
+    ram = PeakRamTracker(include_os_peak=True)
     ds = build_l9_origin_dataset(ctx, stride=3)
     ds["ctx_val_idx"] = [sp["val_idx"] for sp in ctx.fold_splits]
     n_folds = len(ds["folds"])

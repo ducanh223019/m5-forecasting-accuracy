@@ -6,7 +6,8 @@ Ba lệnh, chạy theo thứ tự (``python -m m5_forecasting.final_test <lệnh
 - ``lock``: huấn luyện mô hình cuối, dự báo `d_1914..d_1941` và ghi mã băm. Không đọc nhãn Test.
 - ``open``: kiểm mã băm, đọc nhãn Test và chấm. Đã có kết quả thì từ chối chạy lại.
 
-Mọi kết quả nằm ở ``reports/final_E08/``. `run_evaluation()` trong `evaluate.py` vẫn khóa.
+Mọi kết quả nằm ở ``reports/final_E08/``. `run_evaluation()` trong `evaluate.py` chỉ chấm
+OOF; đây là đường duy nhất đọc nhãn Test.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from m5_forecasting.benchmark import peak_ram_mb, time_calls
 from m5_forecasting.config import M5Paths
 from m5_forecasting.evaluate import cluster_bootstrap_weighted_diff
 from m5_forecasting.report_e08 import build_percentage_tables, build_trend_table
-from m5_forecasting.stage4 import Stage4FeatureStore, apply_causal_release_zero_mask
 from m5_forecasting.stage5 import (
     Stage5Context,
     _precompute_fold_wrmsse_context,
@@ -36,7 +36,12 @@ from m5_forecasting.stage5 import (
     load_oof_artifact,
     score_oof,
 )
-from m5_forecasting.train import M5HierarchyMatrixEvaluator, build_price_matrix
+from m5_forecasting.train import (
+    M5HierarchyMatrixEvaluator,
+    Stage4FeatureStore,
+    apply_causal_release_zero_mask,
+    build_price_matrix,
+)
 from m5_forecasting.weekly import SPEC, XGB_PARAMS, _Chunks
 
 OUTPUT_DIR_NAME = "final_E08"
@@ -260,7 +265,7 @@ def lock(paths: M5Paths) -> None:
             "model": sha256(model_path),
             "predictions": sha256(pred_path),
             "final_test.py": sha256(paths.root / "m5_forecasting" / "final_test.py"),
-            "stage4.py": sha256(paths.root / "m5_forecasting" / "stage4.py"),
+            "train.py": sha256(paths.root / "m5_forecasting" / "train.py"),
         },
         "satisficing": {
             "train_time_sec": round(train_seconds, 1),

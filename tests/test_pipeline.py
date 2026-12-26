@@ -314,12 +314,17 @@ def test_price_calendar_and_shared_feature_pipeline_consistency() -> None:
     pd.testing.assert_frame_equal(val_out, serve_out)
 
 
-def test_stage5_evaluation_gate_remains_locked() -> None:
-    """Kiểm tra nút `evaluate` (GĐ 5 của TV3) vẫn khóa an toàn bằng `NotImplementedError`."""
-    with pytest.raises(NotImplementedError):
-        run_evaluation()
-    with pytest.raises(NotImplementedError):
-        cli_main.run_pipeline(stage="evaluate")
+def test_stage5_evaluation_refuses_sealed_test_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nút `evaluate` phải từ chối `valid_end_day > 1913` trước khi chạy bước nào (`L1.1`)."""
+    calls: list[object] = []
+    monkeypatch.setattr("m5_forecasting.stage5.run_stage5", lambda *args: calls.append(args) or 0)
+    with pytest.raises(ValueError, match="sealed Test window"):
+        run_evaluation(config={"data": {"valid_end_day": 1941}})
+    assert calls == []
+    assert cli_main.run_pipeline(stage="evaluate") == ["evaluate"]
+    assert len(calls) == 1
 
 
 def test_dag_entrypoint_enforces_order_and_stage_gates(
@@ -327,8 +332,6 @@ def test_dag_entrypoint_enforces_order_and_stage_gates(
 ) -> None:
     """Kiểm tra CLI thực thi đúng thứ tự DAG `data -> train -> evaluate` và chặn `stage` lạ."""
     assert cli_main.DAG_STAGES == ("data", "train", "evaluate")
-    with pytest.raises(NotImplementedError):
-        cli_main.run_pipeline(stage="evaluate")
     with pytest.raises(ValueError, match="Unknown stage"):
         cli_main.run_pipeline(stage="invalid")  # type: ignore[arg-type]
 

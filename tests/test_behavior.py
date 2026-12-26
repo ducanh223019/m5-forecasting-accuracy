@@ -9,6 +9,7 @@ Quy tắc chống rò rỉ chính: tính trọng số 12 cấp `WRMSSE` chỉ tr
 from __future__ import annotations
 
 import json
+import shutil
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +39,7 @@ from m5_forecasting.evaluate import (
     evaluate_predictions,
     generate_error_analysis_template,
     paired_wilcoxon_or_ttest,
+    run_evaluation,
     suggest_error_causes,
 )
 from m5_forecasting.stage5 import (
@@ -57,6 +59,7 @@ from m5_forecasting.stage5 import (
     load_oof_artifact,
     load_stage5_context,
     measure_shap_stability,
+    plot_stage5_figures,
     run_behavioral_checks,
     run_error_step,
     run_feature_ablation,
@@ -719,6 +722,57 @@ def test_stage5_context_refuses_days_from_sealed_test_window(
     paths, _, _ = stage5_project
     with pytest.raises(ValueError, match="1913"):
         load_stage5_context(paths, config={"data": {"valid_end_day": 1914}})
+
+
+def test_run_evaluation_scores_oof_on_mock_project_and_flags_mismatch(
+    stage5_project: tuple[M5Paths, Stage5Context, np.ndarray],
+) -> None:
+    """`run_evaluation()` chấm OOF trên dữ liệu giả, không đọc file Test, và báo lỗi khi OOF sai."""
+    paths, _, oof = stage5_project
+    config = {"data": {"valid_end_day": STAGE5_N_DAYS}}
+    # File Test trong fixture chứa byte hỏng, nên đọc nhầm sẽ làm vỡ bước này.
+    run_evaluation(config=config, paths=paths, steps=("verify",))
+    report = pd.read_csv(paths.reports_dir / "stage5_oof_rescore.csv")
+    assert report["exp_id"].tolist() == ["E08"] and bool(report["ok"].all())
+
+    np.save(paths.models_dir / "oof_e08_xgboost.npy", oof[::-1])
+    with pytest.raises(RuntimeError, match="does not match"):
+        run_evaluation(config=config, paths=paths, steps=("verify",))
+
+
+def test_stage5_figures_skip_ablation_when_retrain_table_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Thiếu `stage5_ablation_retrain.csv` thì chỉ bỏ hình ablation, các hình khác vẫn được vẽ."""
+    reports, figures = tmp_path / "reports", tmp_path / "figures"
+    reports.mkdir()
+    for table in M5Paths.from_root().reports_dir.glob("stage5_*.csv"):
+        if table.name != "stage5_ablation_retrain.csv":
+            shutil.copy(table, reports)
+    plot_stage5_figures(reports, figures)
+    drawn = {path.name for path in figures.glob("*.png")}
+    assert "stage5_ablation.png" not in drawn
+    assert {"stage5_level_scores.png", "stage5_cause_ceilings.png"} <= drawn
+    assert "WARNING: missing" in capsys.readouterr().out
+
+
+def test_weekly_device_falls_back_to_cpu_and_trains(
+    stage5_project: tuple[M5Paths, Stage5Context, np.ndarray],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Không dùng được CUDA thì `E08-W` phải chọn CPU, và huấn luyện được trên CPU."""
+    from m5_forecasting import weekly
+
+    _, ctx, _ = stage5_project
+    store = weekly.build_store(ctx, 7)
+    pred = weekly.train_predict(ctx, store, 0, slice(0, 7), rounds=2, device="cpu")
+    assert pred.shape == (4, 7) and np.isfinite(pred).all() and (pred >= 0.0).all()
+
+    def no_cuda(*_args: object, **_kwargs: object) -> None:
+        raise weekly.xgb.core.XGBoostError("no CUDA")
+
+    monkeypatch.setattr(weekly.xgb, "train", no_cuda)
+    assert weekly.resolve_xgb_device() == "cpu"
 
 
 def _error_case(**overrides: np.ndarray) -> list[str]:

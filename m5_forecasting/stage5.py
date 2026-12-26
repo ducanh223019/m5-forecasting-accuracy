@@ -44,22 +44,21 @@ from m5_forecasting.evaluate import (
     generate_error_analysis_template,
     suggest_error_causes,
 )
-from m5_forecasting.stage4 import (
-    Stage4FeatureSpec,
-    Stage4FeatureStore,
-    _precompute_fold_wrmsse_context,
-    apply_causal_release_zero_mask,
-    compute_train_release_mask,
-)
 from m5_forecasting.train import (
     M5HierarchyMatrixEvaluator,
+    Stage4FeatureSpec,
+    Stage4FeatureStore,
     _extract_fold_splits,
+    _precompute_fold_wrmsse_context,
+    apply_causal_release_zero_mask,
     build_price_matrix,
+    compute_train_release_mask,
 )
 
 # Ngưỡng lệch WRMSSE cho phép giữa hai máy, khớp `cross_platform_wrmsse_tol` trong `base.yaml`.
 WRMSSE_TOLERANCE = 1e-4
 RESCORE_REPORT_NAME = "stage5_oof_rescore.csv"
+ABLATION_RETRAIN_NAME = "stage5_ablation_retrain.csv"
 
 
 @dataclass(frozen=True)
@@ -1299,6 +1298,29 @@ def _style_axis(ax: Any, title: str, xlabel: str, ylabel: str = "", grid: str = 
     ax.spines["bottom"].set_color("#c2c2c2")
 
 
+def _plot_ablation(retrain: pd.DataFrame, ablation: pd.DataFrame, figures_dir: Path) -> None:
+    """Vẽ ablation: đặc trưng lấy từ bản huấn luyện lại, bước ghép mô hình lấy từ OOF."""
+    diff_cols = [c for c in ablation if c.startswith("diff_fold_")]
+    parts = summarize_retrain_ablation(retrain).set_index("component")
+    blend_steps = ablation.loc[["Blend với LightGBM", "Hệ số nhân theo ngành hàng"]]
+    both = pd.concat([parts, blend_steps])[[*diff_cols, "mean_diff"]]
+    both = both.sort_values("mean_diff", kind="mergesort")
+    fig, ax = plt.subplots(figsize=(8, 4.6))
+    rows = np.arange(len(both))
+    for col in diff_cols:
+        ax.scatter(both[col], rows, s=28, color="#9dc8f7", zorder=2)
+    ax.scatter(both["mean_diff"], rows, s=80, color="#257de0", edgecolor="white", zorder=3)
+    for row, mean in zip(rows, both["mean_diff"], strict=True):
+        ax.annotate(f"{mean:+.3f}", (mean, row), xytext=(0, 9), textcoords="offset points",
+                    ha="center", fontsize=9, color=INK)
+    ax.axvline(0, color="#c2c2c2", linewidth=1)
+    ax.set_yticks(rows, both.index)
+    ax.set_ylim(len(both) - 0.5, -0.7)
+    _style_axis(ax, "Đóng góp của từng thành phần (nhạt: từng fold, đậm: trung bình)",
+                "Thay đổi WRMSSE khi có thành phần (âm là có ích)")
+    _save_figure(figures_dir / "stage5_ablation.png")
+
+
 def plot_stage5_figures(reports_dir: Path, figures_dir: Path) -> None:
     """Vẽ các hình GĐ 5 từ những bảng CSV đã ghi trong `reports_dir`."""
     # 1. Điểm từng fold: E08, blend và E10.
@@ -1350,26 +1372,15 @@ def plot_stage5_figures(reports_dir: Path, figures_dir: Path) -> None:
     ax.legend(frameon=False, fontsize=9, loc="lower left")
     _save_figure(figures_dir / "stage5_level_scores.png")
 
-    # 3. Ablation: đặc trưng lấy từ bản huấn luyện lại, bước ghép mô hình lấy từ OOF.
-    parts = summarize_retrain_ablation(pd.read_csv(reports_dir / "stage5_ablation_retrain.csv"))
-    parts = parts.set_index("component")
-    blend_steps = ablation.loc[["Blend với LightGBM", "Hệ số nhân theo ngành hàng"]]
-    both = pd.concat([parts, blend_steps])[[*diff_cols, "mean_diff"]]
-    both = both.sort_values("mean_diff", kind="mergesort")
-    fig, ax = plt.subplots(figsize=(8, 4.6))
-    rows = np.arange(len(both))
-    for col in diff_cols:
-        ax.scatter(both[col], rows, s=28, color="#9dc8f7", zorder=2)
-    ax.scatter(both["mean_diff"], rows, s=80, color="#257de0", edgecolor="white", zorder=3)
-    for row, mean in zip(rows, both["mean_diff"], strict=True):
-        ax.annotate(f"{mean:+.3f}", (mean, row), xytext=(0, 9), textcoords="offset points",
-                    ha="center", fontsize=9, color=INK)
-    ax.axvline(0, color="#c2c2c2", linewidth=1)
-    ax.set_yticks(rows, both.index)
-    ax.set_ylim(len(both) - 0.5, -0.7)
-    _style_axis(ax, "Đóng góp của từng thành phần (nhạt: từng fold, đậm: trung bình)",
-                "Thay đổi WRMSSE khi có thành phần (âm là có ích)")
-    _save_figure(figures_dir / "stage5_ablation.png")
+    # 3. Ablation: cần bảng của bước `ablation`, vốn không nằm trong `DEFAULT_STEPS`.
+    retrain_path = reports_dir / ABLATION_RETRAIN_NAME
+    if retrain_path.is_file():
+        _plot_ablation(pd.read_csv(retrain_path), ablation, figures_dir)
+    else:
+        print(
+            f"WARNING: missing {retrain_path}; skipped stage5_ablation.png "
+            "(run `python -m m5_forecasting.stage5 --steps ablation,figures`)"
+        )
 
     # 4. Cận trên cải thiện theo nguyên nhân.
     ceilings = pd.read_csv(reports_dir / "stage5_cause_ceilings.csv").sort_values("ceiling_gain")
@@ -1423,27 +1434,29 @@ STEPS: tuple[str, ...] = ("verify", "errors", "compare", "shap", "ablation", "fi
 DEFAULT_STEPS: tuple[str, ...] = ("verify", "errors", "compare", "shap", "figures")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Chạy các bước GĐ 5 trên OOF; trả mã thoát `1` nếu đối chiếu OOF thất bại."""
-    parser = argparse.ArgumentParser(
-        prog="python -m m5_forecasting.stage5",
-        description="Stage 5 evaluation on OOF predictions (never reads d_1914..d_1941).",
-    )
-    parser.add_argument(
-        "--steps",
-        default=",".join(DEFAULT_STEPS),
-        help=f"Comma-separated steps from {', '.join(STEPS)} "
-        "(default: all except ablation, which retrains 30 models on CPU).",
-    )
-    steps = [step.strip() for step in parser.parse_args(argv).steps.split(",")]
+def run_stage5(
+    steps: Sequence[str] = DEFAULT_STEPS,
+    paths: M5Paths | None = None,
+    config: dict[str, Any] | None = None,
+) -> int:
+    """Chạy các bước GĐ 5 trên OOF; trả `1` nếu đối chiếu OOF với nhật ký thất bại.
+
+    Tham số:
+        steps: Tập con của `STEPS`.
+        paths: Bộ đường dẫn dự án; mặc định suy ra từ vị trí module.
+        config: Cấu hình ghi đè, chuyển cho `load_stage5_context()`.
+
+    Ngoại lệ:
+        ValueError: Nếu có bước lạ hoặc cấu hình đòi dữ liệu sau `d_1913`.
+    """
     unknown = sorted(set(steps) - set(STEPS))
     if unknown:
-        parser.error(f"unknown step(s): {', '.join(unknown)}")
+        raise ValueError(f"unknown step(s): {', '.join(unknown)}")
 
-    paths = M5Paths.from_root()
+    paths = paths if paths is not None else M5Paths.from_root()
     figures_dir = paths.figures_dir / "GD5"
     if set(steps) != {"figures"}:
-        ctx = load_stage5_context(paths)
+        ctx = load_stage5_context(paths, config)
     if "verify" in steps:
         report = verify_oof_scores(ctx, paths)
         report.to_csv(paths.reports_dir / RESCORE_REPORT_NAME, index=False)
@@ -1466,7 +1479,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_shap_step(oofs["E08"], ctx, paths, figures_dir)
     if "ablation" in steps:
         retrain = run_feature_ablation(ctx)
-        retrain.to_csv(paths.reports_dir / "stage5_ablation_retrain.csv", index=False)
+        retrain.to_csv(paths.reports_dir / ABLATION_RETRAIN_NAME, index=False)
         summarize_retrain_ablation(retrain).to_csv(
             paths.reports_dir / "stage5_ablation_summary.csv", index=False
         )
@@ -1474,6 +1487,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         plot_stage5_figures(paths.reports_dir, figures_dir)
     print(f"Finished steps: {', '.join(steps)}")
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Phân tích tham số dòng lệnh rồi gọi `run_stage5()`."""
+    parser = argparse.ArgumentParser(
+        prog="python -m m5_forecasting.stage5",
+        description="Stage 5 evaluation on OOF predictions (never reads d_1914..d_1941).",
+    )
+    parser.add_argument(
+        "--steps",
+        default=",".join(DEFAULT_STEPS),
+        help=f"Comma-separated steps from {', '.join(STEPS)} "
+        "(default: all except ablation, which retrains 30 models on CPU).",
+    )
+    steps = [step.strip() for step in parser.parse_args(argv).steps.split(",")]
+    unknown = sorted(set(steps) - set(STEPS))
+    if unknown:
+        parser.error(f"unknown step(s): {', '.join(unknown)}")
+    return run_stage5(steps)
 
 
 if __name__ == "__main__":

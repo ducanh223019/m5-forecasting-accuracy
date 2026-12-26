@@ -4,7 +4,8 @@ Tuần `k` (ngày `7k-6..7k` của kỳ dự báo) dùng lịch sử bán trễ 
 trùng cấu hình `E08` nên lấy luôn dự báo `E08` đã lưu. Đặc trưng, tham số và số cây ở mỗi fold giữ
 nguyên như `E08`, nên khác biệt chỉ đến từ độ trễ.
 
-Chạy: ``python -m m5_forecasting.weekly`` (cần GPU). Kết quả nằm ở ``reports/weekly_E08/``.
+Chạy: ``python -m m5_forecasting.weekly`` (tự dùng GPU nếu có, không thì CPU). Kết quả nằm ở
+``reports/weekly_E08/``.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import gc
 import json
 import time
+import warnings
 from typing import Any
 
 import numpy as np
@@ -20,17 +22,17 @@ import xgboost as xgb
 
 from m5_forecasting.config import M5Paths
 from m5_forecasting.report_e08 import build_percentage_tables, build_trend_table
-from m5_forecasting.stage4 import (
-    Stage4FeatureSpec,
-    Stage4FeatureStore,
-    apply_causal_release_zero_mask,
-    compute_causal_lag_rolling_2d,
-)
 from m5_forecasting.stage5 import (
     Stage5Context,
     load_oof_artifact,
     load_stage5_context,
     score_oof,
+)
+from m5_forecasting.train import (
+    Stage4FeatureSpec,
+    Stage4FeatureStore,
+    apply_causal_release_zero_mask,
+    compute_causal_lag_rolling_2d,
 )
 
 OUTPUT_DIR_NAME = "weekly_E08"
@@ -38,13 +40,13 @@ ROLLING_WINDOWS = (7, 14, 28, 56)
 SPEC = Stage4FeatureSpec(
     filter_structural_zeros=True, use_lag_rolling=True, use_price_snap_interactions=True
 )
-# Trùng `stage4.xgboost` trong `configs/stage4.yaml` và `run_xgboost_experiment`.
+# Trùng `stage4.xgboost` trong `configs/stage4.yaml` và `run_xgboost_experiment`; `device` được chọn
+# lúc chạy bằng `resolve_xgb_device()`.
 XGB_PARAMS: dict[str, Any] = {
     "objective": "reg:tweedie",
     "tweedie_variance_power": 1.1,
     "eval_metric": "rmse",
     "tree_method": "hist",
-    "device": "cuda",
     "learning_rate": 0.05,
     "max_depth": 8,
     "min_child_weight": 50.0,
@@ -56,6 +58,24 @@ XGB_PARAMS: dict[str, Any] = {
     "seed": 42,
 }
 CHUNK_ROWS = 5_000_000
+
+
+def resolve_xgb_device() -> str:
+    """Trả về `"cuda"` nếu XGBoost thật sự chạy được trên GPU, ngược lại `"cpu"`.
+
+    Huấn luyện thử một cây rồi đọc thiết bị XGBoost đã dùng: bản build có CUDA trên máy không có GPU
+    tự lùi về CPU, còn bản build khác có thể báo lỗi. Cả hai trường hợp đều trả `"cpu"`.
+    """
+    data = np.arange(32, dtype=np.float32).reshape(16, 2)
+    params = {"device": "cuda", "tree_method": "hist", "verbosity": 0}
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            probe = xgb.train(params, xgb.QuantileDMatrix(data, data[:, 0]), num_boost_round=1)
+        used = json.loads(probe.save_config())["learner"]["generic_param"]["device"]
+    except xgb.core.XGBoostError:
+        return "cpu"
+    return "cuda" if str(used).startswith("cuda") else "cpu"
 
 
 class _Chunks(xgb.DataIter):
@@ -124,6 +144,7 @@ def train_predict(
     fold_pos: int,
     days: slice,
     rounds: int,
+    device: str,
 ) -> np.ndarray:
     """Train trên quá khứ của fold và dự báo các ngày `days` của kỳ kiểm định."""
     split = ctx.fold_splits[fold_pos]
@@ -134,7 +155,7 @@ def train_predict(
         _Chunks(mats.pop("X_tr"), mats.pop("y_tr")), max_bin=XGB_PARAMS["max_bin"]
     )
     gc.collect()
-    booster = xgb.train(XGB_PARAMS, dtrain, num_boost_round=rounds)
+    booster = xgb.train({**XGB_PARAMS, "device": device}, dtrain, num_boost_round=rounds)
     raw = booster.predict(xgb.DMatrix(features_va))
     pred = np.clip(raw, 0.0, None).reshape(len(target_idx), store.n_series).T
     return apply_causal_release_zero_mask(pred, ctx.price_mat[:, target_idx]).astype(np.float32)
@@ -170,6 +191,8 @@ def main() -> int:
     out_dir = paths.reports_dir / OUTPUT_DIR_NAME
     part_dir = out_dir / "parts"
     part_dir.mkdir(parents=True, exist_ok=True)
+    device = resolve_xgb_device()
+    print(f"xgboost device: {device}", flush=True)
 
     ctx = load_stage5_context(paths)
     base = load_oof_artifact("E08", ctx.oof_shape, paths)
@@ -183,7 +206,7 @@ def main() -> int:
     # Dựng lại E08 ở fold 4, tuần 4 để biết pipeline và máy này lệch bao nhiêu so với bản đã lưu.
     check_path = out_dir / "kiem_tra_tai_lap.json"
     if not check_path.is_file():
-        again = train_predict(ctx, build_store(ctx, 28), 4, slice(21, 28), rounds[4])
+        again = train_predict(ctx, build_store(ctx, 28), 4, slice(21, 28), rounds[4], device)
         saved = base.oof[4][:, 21:28]
         result = {
             "mean_abs_diff": float(np.abs(again - saved).mean()),
@@ -202,7 +225,7 @@ def main() -> int:
             if not part.is_file():
                 started = time.perf_counter()
                 store = store or build_store(ctx, 7 * week)
-                np.save(part, train_predict(ctx, store, fold, days, rounds[fold]))
+                np.save(part, train_predict(ctx, store, fold, days, rounds[fold], device))
                 print(
                     f"week {week} fold {fold}: {rounds[fold]} trees, "
                     f"{time.perf_counter() - started:.0f}s",

@@ -871,21 +871,34 @@ def suggest_error_causes(
 def run_evaluation(
     config: dict[str, Any] | None = None,
     paths: M5Paths | None = None,
+    steps: Sequence[str] | None = None,
 ) -> None:
-    """Điểm vào được bảo vệ cho bước đánh giá Giai đoạn 5.
+    """Chạy đánh giá Giai đoạn 5 trên OOF (`d_1..d_1913`) qua `stage5.run_stage5()`.
+
+    Không bao giờ đọc nhãn Test: tập Test chỉ đi qua `final_test.py`, nơi từ chối mở lần hai.
 
     Tham số:
-        config: Cấu hình chạy đánh giá (chưa kích hoạt trước khi qua Gate 0–4).
-        paths: Đường dẫn thư mục dự án (chưa kích hoạt trước khi qua Gate 0–4).
+        config: Cấu hình ghi đè; `data.valid_end_day` không được vượt `1913`.
+        paths: Đường dẫn thư mục dự án; mặc định suy ra từ vị trí module.
+        steps: Các bước của `stage5`; mặc định `stage5.DEFAULT_STEPS`.
 
     Ngoại lệ:
-        NotImplementedError: Luôn được ném cho đến khi Giai đoạn 0–4 được phê duyệt.
+        ValueError: Nếu cấu hình đòi dữ liệu thuộc tập Test (`L1.1`).
+        RuntimeError: Nếu điểm OOF tính lại không khớp `reports/experiments.csv`.
     """
-    # Chặn chạy sớm để giữ nguyên tính toàn vẹn trước khi hoàn tất Gate 0–4.
-    _ = config, paths
-    raise NotImplementedError(
-        "Stage 5 evaluation execution is disabled prior to Gate 0–4 approval."
-    )
+    # `stage5` import ngược lại module này nên chỉ nạp khi chạy.
+    from m5_forecasting.dataset import STAGE2_MAX_VALID_DAY
+    from m5_forecasting.stage5 import DEFAULT_STEPS, run_stage5
+
+    data_cfg = (config or {}).get("data") or {}
+    valid_end_day = int(data_cfg.get("valid_end_day", STAGE2_MAX_VALID_DAY))
+    if valid_end_day > STAGE2_MAX_VALID_DAY:
+        raise ValueError(
+            f"valid_end_day={valid_end_day} reaches the sealed Test window; "
+            f"run_evaluation() only scores OOF up to d_{STAGE2_MAX_VALID_DAY}."
+        )
+    if run_stage5(steps if steps is not None else DEFAULT_STEPS, paths, config) != 0:
+        raise RuntimeError("Rescored OOF does not match reports/experiments.csv.")
 
 
 if __name__ == "__main__":

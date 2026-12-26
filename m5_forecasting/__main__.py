@@ -2,9 +2,8 @@
 
 Thực thi các bước `data -> train -> evaluate` theo đúng thứ tự tô-pô (GĐ 0–7).
 Hạ tầng điều phối chung do TV1, TV2 và TV3 phối hợp theo từng chặng phụ trách.
-Cố định `seed` trước khi chạy; các nút `data` và `train` đã mở khóa cho Giai đoạn 3
-(`T04`), trong khi nút `evaluate` vẫn bị khóa bởi `NotImplementedError` trước khi
-phê duyệt Gate 0–4 (Giai đoạn 5).
+Cố định `seed` trước khi chạy. Nút `evaluate` chỉ chấm OOF trên `d_1..d_1913` và không đọc
+tập Test `d_1914..d_1941` (`L1.1`).
 """
 
 from __future__ import annotations
@@ -38,8 +37,7 @@ def run_pipeline(
 ) -> list[str]:
     """Chạy một hoặc toàn bộ giai đoạn của DAG M5 theo đúng thứ tự tô-pô.
 
-    Các nút `data` và `train` đã mở khóa phục vụ Giai đoạn 3 (`T04`); riêng nút `evaluate`
-    vẫn bị khóa bởi `NotImplementedError` cho tới khi hoàn tất duyệt Gate 0–4 (Giai đoạn 5).
+    Nút `evaluate` chạy đánh giá OOF của Giai đoạn 5 (`stage5.DEFAULT_STEPS`), không mở tập Test.
 
     Tham số:
         stage: Tên giai đoạn cần chạy (`"all"`, `"data"`, `"train"`, `"evaluate"`).
@@ -50,8 +48,9 @@ def run_pipeline(
         Danh sách tên các giai đoạn đã thực thi theo đúng thứ tự.
 
     Ngoại lệ:
-        ValueError: Nếu `stage` không thuộc tập giai đoạn hợp lệ của DAG.
-        NotImplementedError: Nếu giai đoạn `evaluate` được gọi trước khi qua Gate 0–4 (GĐ 5).
+        ValueError: Nếu `stage` không thuộc tập giai đoạn hợp lệ của DAG, hoặc cấu hình đòi dữ
+            liệu sau `d_1913`.
+        RuntimeError: Nếu điểm OOF tính lại không khớp `reports/experiments.csv`.
     """
     valid_stages = ("all", *DAG_STAGES)
     if stage not in valid_stages:
