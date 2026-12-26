@@ -5,7 +5,7 @@
 | Mục | Nội dung |
 | :-- | :-- |
 | Thành viên | TV3, Evaluation, XAI & Demo |
-| Họ tên, MSSV | Phạm Minh Thiện - 2451062037 |
+| Họ tên, MSSV | Đinh Huy Hoàng - 2451062018 |
 | Mã nguồn phụ trách | `evaluate.py`, `stage5.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` |
 | Mô hình được đánh giá | `E08`, XGBoost với hàm mất mát Tweedie |
 

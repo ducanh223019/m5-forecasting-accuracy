@@ -1290,10 +1290,10 @@ def test_stage_b_report_consistency_checks() -> None:
     # MODEL_CARD Mục 4 phải nêu rõ cả hai ngưỡng Peak RAM (Colab & cục bộ).
     sec4 = card.split("## 4.")[1].split("## 5.")[0]
     assert "12.288 MB" in sec4 and "24.576 MB" in sec4
-    # Đầu BAO_CAO_TV3.md phải có đủ Họ tên và MSSV thật (không còn placeholder).
+    # Đầu BAO_CAO_TV3.md phải có đủ Họ tên và MSSV thật của TV3 (không còn placeholder).
     assert "CHƯA ĐIỀN" not in tv3.splitlines()[7]
-    assert "Phạm Minh Thiện" in tv3.splitlines()[7]
-    assert "2451062037" in tv3.splitlines()[7]
+    assert "Đinh Huy Hoàng" in tv3.splitlines()[7]
+    assert "2451062018" in tv3.splitlines()[7]
     # Notebook 02 Cell 13 phải có đủ cả text/plain và text/html với 100 / 100.
     nb_path = paths.root / "notebooks" / "02-error-analysis.ipynb"
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
