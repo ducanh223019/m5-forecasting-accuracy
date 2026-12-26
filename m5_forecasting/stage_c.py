@@ -50,6 +50,7 @@ from m5_forecasting.stage5 import (
     compute_shap_values,
     load_oof_artifact,
     load_stage5_context,
+    predict_e08_fold,
     score_oof,
 )
 from m5_forecasting.train import (
@@ -77,6 +78,8 @@ PROTECTED_EXP_IDS: tuple[str, ...] = (
     "E09",
     "E10",
 )
+
+STAGE_C_EXP_IDS: tuple[str, ...] = ("E11", "E12", "E13", "E14", "E15")
 
 RELATIVE_PRICE_CHECK = "Giảm giá tương đối 20% (3 biến promo) thì dự báo không giảm"
 
@@ -196,6 +199,12 @@ def _assert_protected_experiments_intact(
             atol=1e-12,
         ):
             raise RuntimeError(f"Protected E00..E10 column {col!r} changed!")
+    for col in ("model_name", "decision", "hypothesis", "notes"):
+        if col in b_prot.columns and col in a_prot.columns:
+            b_vals = b_prot[col].fillna("").astype(str).tolist()
+            a_vals = a_prot[col].fillna("").astype(str).tolist()
+            if b_vals != a_vals:
+                raise RuntimeError(f"Protected E00..E10 column {col!r} changed!")
 
 
 def run_single_experiment(
@@ -204,6 +213,8 @@ def run_single_experiment(
     stream_chunk_days: int = 96,
 ) -> dict[str, Any]:
     """Chạy đầy đủ 5-fold CV cho 1 thí nghiệm Giai đoạn C và lưu OOF/metadata/models."""
+    if exp_def.exp_id in PROTECTED_EXP_IDS:
+        raise ValueError(f"Refusing to overwrite protected experiment {exp_def.exp_id!r}")
     resolved_paths = paths if paths is not None else M5Paths.from_root()
     exp_csv = resolved_paths.reports_dir / "experiments.csv"
     before_df = pd.read_csv(exp_csv)
@@ -383,12 +394,17 @@ def run_ram_benchmark_suite(paths: M5Paths | None = None) -> dict[str, Any]:
     f5_before_rss = by_mode["e08_logged_monolithic_5fold"]["peak_ram_rss_mb"]
     f5_after_rss = by_mode["streaming_5fold"]["peak_ram_rss_mb"]
     f5_after_os = by_mode["streaming_5fold"]["os_peak_wset_mb"]
+    f0_os_red_mb = float(f0_before_os - f0_after_os)
+    f0_os_red_pct = float(100.0 * f0_os_red_mb / f0_before_os)
+    f0_rss_red_mb = float(f0_before_rss - f0_after_rss)
+    f0_rss_red_pct = float(100.0 * f0_rss_red_mb / f0_before_rss)
     summary = {
         "colab_ram_limit_mb": 12288.0,
         "local_ram_limit_mb": 24576.0,
-        "fold0_os_peak_reduction_mb": float(f0_before_os - f0_after_os),
-        "fold0_os_peak_reduction_pct": float(100.0 * (f0_before_os - f0_after_os) / f0_before_os),
-        "fold0_rss_sampled_delta_mb": float(f0_before_rss - f0_after_rss),
+        "fold0_os_peak_reduction_mb": f0_os_red_mb,
+        "fold0_os_peak_reduction_pct": f0_os_red_pct,
+        "fold0_rss_sampled_delta_mb": f0_rss_red_mb,
+        "fold0_rss_sampled_reduction_pct": f0_rss_red_pct,
         "five_fold_rss_sampled_delta_mb": float(f5_before_rss - f5_after_rss),
         "five_fold_streaming_os_peak_mb": float(f5_after_os),
         "five_fold_fits_colab_12gb": bool(f5_after_os <= 12288.0),
@@ -398,11 +414,14 @@ def run_ram_benchmark_suite(paths: M5Paths | None = None) -> dict[str, Any]:
             - by_mode["e08_logged_monolithic_5fold"]["val_wrmsse_mean"]
         ),
         "measurement_note": (
-            "OS peak_wset captures true transient C++ QuantileDMatrix peak: monolithic Fold 0 "
-            "spiked to 22,151 MB while day-chunk streaming cut OS peak by 5,187 MB (-23.4%) "
-            "to 16,964 MB (and 18,010 MB across all 5 folds). Sampled Python RSS appeared lower "
-            "on monolithic because sample() ran only outside QuantileDMatrix, whereas streaming "
-            "sampled inside DataIter.next()."
+            f"Symmetric in-DataIter RSS sampling + OS peak_wset on identical Fold 0 (E08_SPEC): "
+            f"monolithic peaked at {f0_before_os:,.1f} MB OS working set "
+            f"({f0_before_rss:,.1f} MB sampled RSS), while day-chunk streaming cut OS peak by "
+            f"{f0_os_red_mb:,.1f} MB ({-f0_os_red_pct:+.1f}%) to {f0_after_os:,.1f} MB "
+            f"and sampled RSS by {f0_rss_red_mb:,.1f} MB ({-f0_rss_red_pct:+.1f}%) to "
+            f"{f0_after_rss:,.1f} MB. Full 5-fold streaming peaked at {f5_after_os:,.1f} MB "
+            f"OS working set ({f5_after_rss:,.1f} MB sampled RSS). Legacy E08 logged RSS "
+            f"({f5_before_rss:,.1f} MB) did not sample inside QuantileDMatrix.DataIter.next()."
         ),
         "probes": probe_results,
     }
@@ -526,16 +545,15 @@ def diagnose_price_dir_subsets(
         "rel4_excl_sell_price": [*RELATIVE_PRICE_FEATURES, "price_rel_to_dept"],
     }
     rng = np.random.default_rng(DEFAULT_SEED)
-    agg: dict[str, dict[str, Any]] = {
-        k: {"ok": [], "ratios": [], "new_sum": 0.0, "base_sum": 0.0} for k in subsets
-    }
+    fold_rows: list[dict[str, Any]] = []
     for f_pos, split in enumerate(ctx.fold_splits):
         feats = build_validation_features_for_spec(store, ctx, f_pos, spec)
         on_sale = np.isfinite(ctx.price_mat[:, split["val_idx"]]).T.ravel()
         idx = rng.choice(np.flatnonzero(on_sale), size=SHAP_ROWS_PER_FOLD, replace=False)
-        sample = feats.iloc[idx].reset_index(drop=True)
+        sample = feats.iloc[np.sort(idx)].reset_index(drop=True)
         bst = load_experiment_booster(exp_id, int(split["fold"]), paths)
         base = bst.predict(xgb.DMatrix(sample.to_numpy()))
+        base_sum = float(base.sum(dtype=np.float64))
         for name, cols in subsets.items():
             mod = sample.copy()
             for col in cols:
@@ -544,23 +562,21 @@ def diagnose_price_dir_subsets(
                 else:
                     mod[col] = (1.0 + mod[col]) * 0.8 - 1.0
             pred = bst.predict(xgb.DMatrix(mod.to_numpy()))
-            agg[name]["ok"].append((pred >= base).astype(np.float64))
-            agg[name]["ratios"].append(pred / base)
-            agg[name]["new_sum"] += float(pred.sum(dtype=np.float64))
-            agg[name]["base_sum"] += float(base.sum(dtype=np.float64))
+            fold_rows.append(
+                {
+                    "model": exp_id,
+                    "subset": name,
+                    "pass_rate": float(np.mean(pred >= base)),
+                    "median_ratio": float(np.median(pred / base)),
+                    "total_ratio": float(pred.sum(dtype=np.float64) / base_sum),
+                }
+            )
 
-    rows = []
-    for name, d in agg.items():
-        rows.append(
-            {
-                "model": exp_id,
-                "subset": name,
-                "pass_rate": float(np.mean(np.concatenate(d["ok"]))),
-                "median_ratio": float(np.median(np.concatenate(d["ratios"]))),
-                "total_ratio": float(d["new_sum"] / d["base_sum"]),
-            }
-        )
-    return pd.DataFrame(rows)
+    return (
+        pd.DataFrame(fold_rows)
+        .groupby(["model", "subset"], sort=False, as_index=False)
+        .mean(numeric_only=True)
+    )
 
 
 def build_event_table_for_model(
@@ -600,6 +616,12 @@ def build_event_table_for_model(
             phi, _ = compute_shap_values(booster, sample)
             weight = pred[fold][picked, day]
             factor = np.exp(phi[:, col_idxs].sum(axis=1))
+            if float(np.sum(weight)) > 0.0:
+                shap_factor = float(np.average(factor, weights=weight))
+            elif len(factor) > 0:
+                shap_factor = float(np.mean(factor))
+            else:
+                shap_factor = float("nan")
             rows.append(
                 {
                     "model": exp_id,
@@ -609,7 +631,7 @@ def build_event_table_for_model(
                     "n_base_days": int(base.sum()),
                     "actual_ratio": float(actual_daily[day] / actual_daily[base].mean()),
                     "predicted_ratio": float(predicted_daily[day] / predicted_daily[base].mean()),
-                    "shap_event_factor": float(np.average(factor, weights=weight)),
+                    "shap_event_factor": shap_factor,
                 }
             )
     return pd.DataFrame(rows)
@@ -640,10 +662,11 @@ def run_diagnostics_suite(
     truth = np.stack([ctx.sales_mat[:, s["val_idx"]] for s in ctx.fold_splits]).astype(np.float64)
 
     log_df = pd.read_csv(resolved_paths.reports_dir / "experiments.csv")
+    logged_ids = set(log_df["exp_id"].tolist())
     if exp_ids is None:
-        available = [e for e in log_df["exp_id"].tolist() if e.startswith("E1") and e != "E10"]
+        available = [e for e in STAGE_C_EXP_IDS if e in logged_ids]
     else:
-        available = [e for e in exp_ids if e in set(log_df["exp_id"].tolist())]
+        available = [e for e in exp_ids if e in logged_ids]
 
     e08_art = load_oof_artifact("E08", ctx.oof_shape, resolved_paths)
     oofs: dict[str, np.ndarray] = {"E08": e08_art.oof}
@@ -717,10 +740,17 @@ def run_diagnostics_suite(
         fold_checks = []
         for f_pos, split in enumerate(ctx.fold_splits):
             feats = build_validation_features_for_spec(store, ctx, f_pos, specs[mid])
-            on_sale = np.isfinite(ctx.price_mat[:, split["val_idx"]]).T.ravel()
-            idx = rng.choice(np.flatnonzero(on_sale), size=SHAP_ROWS_PER_FOLD, replace=False)
-            sample = feats.iloc[idx].reset_index(drop=True)
             bst = load_experiment_booster(mid, int(split["fold"]), resolved_paths)
+            on_sale_2d = np.isfinite(ctx.price_mat[:, split["val_idx"]])
+            pred_check = predict_e08_fold(bst, feats, ctx, f_pos)
+            gap = float(np.abs(pred_check - oofs[mid][f_pos])[on_sale_2d].max())
+            if gap > 1e-3:
+                raise ValueError(
+                    f"{mid} fold {split['fold']}: booster does not reproduce OOF (gap {gap:.2e})"
+                )
+            on_sale = on_sale_2d.T.ravel()
+            idx = rng.choice(np.flatnonzero(on_sale), size=SHAP_ROWS_PER_FOLD, replace=False)
+            sample = feats.iloc[np.sort(idx)].reset_index(drop=True)
             fold_checks.append(run_behavioral_checks_extended(bst, sample))
         agg_chk = (
             pd.concat(fold_checks, ignore_index=True)

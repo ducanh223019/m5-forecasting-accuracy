@@ -2334,6 +2334,32 @@ def test_stage_c_causal_event_cat_exact_and_no_future_leak() -> None:
     )
     np.testing.assert_array_equal(lift[:, :81], ec_mut["event_cat_past_lift"][:, :81])
 
+    # Biên sự kiện ngay ngày 0 (không có ngày nền trước đó): rơi về prior 1.0, không lỗi.
+    cal_day0 = cal.copy()
+    cal_day0.loc[0, ["event_name_1", "event_type_1"]] = ["DayZeroEvent", "Cultural"]
+    cal_day0.loc[40, ["event_name_1", "event_type_1"]] = ["DayZeroEvent", "Cultural"]
+    ec_day0 = compute_causal_event_cat_2d(
+        sales_df, cal_day0, sales, day_cols, min_lag=min_lag, prior_weight=0.25
+    )
+    assert np.all(ec_day0["event_cat_past_lift"][:, 0] == pytest.approx(1.0))
+    assert np.all(ec_day0["event_cat_past_lift"][:, 40] == pytest.approx(1.0))
+
+    # Kiểm tra từ chối đầu vào không hợp lệ rõ ràng bằng ValueError.
+    with pytest.raises(ValueError, match="2D"):
+        compute_causal_event_cat_2d(sales_df, cal, np.ones(n_days), day_cols)
+    with pytest.raises(ValueError, match="2D"):
+        compute_causal_event_cat_2d(sales_df.iloc[:0], cal, np.empty((0, n_days)), day_cols)
+    with pytest.raises(ValueError, match="sales_val_df rows"):
+        compute_causal_event_cat_2d(sales_df.iloc[:1], cal, sales, day_cols)
+    with pytest.raises(ValueError, match="cat_id"):
+        compute_causal_event_cat_2d(sales_df.drop(columns=["cat_id"]), cal, sales, day_cols)
+    with pytest.raises(ValueError, match="clip_max"):
+        compute_causal_event_cat_2d(sales_df, cal, sales, day_cols, clip_max=0.0)
+    with pytest.raises(ValueError, match="min_lag"):
+        compute_causal_event_cat_2d(sales_df, cal, sales, day_cols, min_lag=0)
+    with pytest.raises(ValueError, match="prior_weight"):
+        compute_causal_event_cat_2d(sales_df, cal, sales, day_cols, prior_weight=0.0)
+
 
 def test_stage_c_streaming_matches_monolithic_and_relative_price_monotone(tmp_path: Path) -> None:
     """Chứng minh streaming `QuantileDMatrix` khớp monolithic và `E14` giữ đơn điệu giá."""
@@ -2495,17 +2521,22 @@ def test_stage_c_guards_combo_eligibility_and_artifacts_integrity(tmp_path: Path
     """Kiểm tra khóa bảo vệ `E00..E10`, logic tổ hợp `E15` và tính toàn vẹn artifact GĐ C."""
     import json
 
+    from m5_forecasting.stage5 import E08_SPEC, PRICE_CHECK
     from m5_forecasting.stage_c import (
         PROTECTED_EXP_IDS,
+        RELATIVE_PRICE_CHECK,
+        StageCExperimentDef,
         _assert_protected_experiments_intact,
         build_combo_experiment_if_eligible,
+        run_single_experiment,
     )
 
-    # 1. Bảo vệ 12 dòng gốc E00..E10: phát hiện ngay khi giá trị hoặc danh sách bị chỉnh sửa.
+    # 1. Bảo vệ 12 dòng gốc E00..E10: phát hiện ngay khi giá trị số hoặc chuỗi bị chỉnh sửa.
     base_df = pd.DataFrame(
         [
             {
                 "exp_id": eid,
+                "model_name": "xgboost",
                 "val_wrmsse_mean": 0.7,
                 "val_wrmsse_std": 0.05,
                 "train_time_sec": 100.0,
@@ -2522,6 +2553,7 @@ def test_stage_c_guards_combo_eligibility_and_artifacts_integrity(tmp_path: Path
                 [
                     {
                         "exp_id": "E11",
+                        "model_name": "xgboost",
                         "val_wrmsse_mean": 0.675,
                         "val_wrmsse_std": 0.05,
                         "train_time_sec": 800.0,
@@ -2539,6 +2571,17 @@ def test_stage_c_guards_combo_eligibility_and_artifacts_integrity(tmp_path: Path
     tampered.loc[tampered["exp_id"] == "E08", "val_wrmsse_mean"] = 0.65
     with pytest.raises(RuntimeError, match="Protected E00..E10"):
         _assert_protected_experiments_intact(base_df, tampered)
+
+    tampered_str = ok_after.copy()
+    tampered_str.loc[tampered_str["exp_id"] == "E08", "decision"] = "discard"
+    with pytest.raises(RuntimeError, match="Protected E00..E10"):
+        _assert_protected_experiments_intact(base_df, tampered_str)
+
+    with pytest.raises(ValueError, match="protected experiment"):
+        run_single_experiment(
+            StageCExperimentDef(exp_id="E08", hypothesis="overwrite attempt", spec=E08_SPEC),
+            paths=M5Paths.from_root(tmp_path),
+        )
 
     # 2. Logic E15: chỉ kích hoạt khi có >= 2 thí nghiệm cá nhân E11..E14 đạt keep.
     tmp_paths = M5Paths.from_root(tmp_path)
@@ -2577,12 +2620,36 @@ def test_stage_c_guards_combo_eligibility_and_artifacts_integrity(tmp_path: Path
         r_data = json.loads(ram_json.read_text(encoding="utf-8"))
         assert s_data["experiments_evaluated"] == ["E11", "E12", "E13", "E14"]
         assert r_data["fold0_os_peak_reduction_mb"] > 0.0
+        assert r_data["fold0_rss_sampled_delta_mb"] > 0.0
         exp_df = pd.read_csv(repo_root / "reports" / "experiments.csv")
         assert list(exp_df["exp_id"].iloc[: len(PROTECTED_EXP_IDS)]) == list(PROTECTED_EXP_IDS)
         assert {"E11", "E12", "E13", "E14"}.issubset(set(exp_df["exp_id"]))
         rescore_df = pd.read_csv(repo_root / "reports" / "stage5_oof_rescore.csv")
         assert bool(rescore_df["ok"].all())
         assert {"E08", "E11", "E12", "E13", "E14"}.issubset(set(rescore_df["exp_id"]))
+
+        # Đối chiếu khớp 100% giữa bảng chẩn đoán giá, CheckList GĐ C và CheckList GĐ 5.
+        chk_df = pd.read_csv(repo_root / "reports" / "stage_c_checklist_comparison.csv")
+        diag_df = pd.read_csv(repo_root / "reports" / "stage_c_price_dir_diagnosis.csv")
+        s5_chk = pd.read_csv(repo_root / "reports" / "stage5_behavioral_checks.csv").set_index(
+            "check"
+        )
+        for mid in ("E08", "E14"):
+            for chk_name, sub_name in (
+                (PRICE_CHECK, "all_5_price"),
+                (RELATIVE_PRICE_CHECK, "relative_3_only"),
+            ):
+                r_chk = chk_df[(chk_df["model"] == mid) & (chk_df["check"] == chk_name)].iloc[0]
+                r_diag = diag_df[(diag_df["model"] == mid) & (diag_df["subset"] == sub_name)].iloc[
+                    0
+                ]
+                for metric in ("pass_rate", "median_ratio", "total_ratio"):
+                    assert float(r_chk[metric]) == pytest.approx(float(r_diag[metric]), abs=1e-9)
+        r_e08 = chk_df[(chk_df["model"] == "E08") & (chk_df["check"] == PRICE_CHECK)].iloc[0]
+        for metric in ("pass_rate", "median_ratio", "total_ratio"):
+            assert float(r_e08[metric]) == pytest.approx(
+                float(s5_chk.loc[PRICE_CHECK, metric]), abs=1e-9
+            )
 
 
 

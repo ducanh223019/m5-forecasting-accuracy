@@ -2629,11 +2629,21 @@ def compute_causal_event_cat_2d(
         raise ValueError(f"min_lag must be >= 1, got {min_lag}")
     if prior_weight <= 0.0:
         raise ValueError(f"prior_weight must be > 0.0, got {prior_weight}")
+    if clip_max <= 0.0:
+        raise ValueError(f"clip_max must be > 0.0, got {clip_max}")
 
     sales_f32 = np.asarray(sales_mat, dtype=np.float32)
+    if sales_f32.ndim != 2 or sales_f32.shape[0] == 0 or sales_f32.shape[1] == 0:
+        raise ValueError(f"sales_mat must be a non-empty 2D array; got {sales_f32.shape}")
     n_series, n_days = sales_f32.shape
     if n_days != len(day_cols):
         raise ValueError(f"sales_mat days ({n_days}) != len(day_cols) ({len(day_cols)})")
+    if "cat_id" not in sales_val_df.columns:
+        raise ValueError("sales_val_df must contain column 'cat_id'")
+    if len(sales_val_df) != n_series:
+        raise ValueError(
+            f"sales_val_df rows ({len(sales_val_df)}) != sales_mat series ({n_series})"
+        )
 
     cat_vals = sales_val_df["cat_id"].astype(str).to_numpy()
     cat_cats = sorted(set(cat_vals.tolist()))
@@ -3035,8 +3045,8 @@ class Stage4FeatureStore:
         """Chuẩn bị metadata, mặt nạ mở bán và ma trận Val (KHÔNG cấp phát toàn bộ `X_tr`).
 
         Cho phép `run_xgboost_experiment()` truyền từng khối ngày trực tiếp vào `QuantileDMatrix`,
-        giảm Peak RAM từ ~13,6 GB xuống ~5,5–7,5 GB mà vẫn bảo toàn đúng thứ tự dòng của
-        `build_fold_matrices()`.
+        loại bỏ đỉnh cấp phát ma trận `X_tr` nguyên khối (~5,4–6,7 GB, giảm ~23% OS Peak Working
+        Set) mà vẫn bảo toàn đúng thứ tự dòng của `build_fold_matrices()`.
         """
         if spec.use_loo_te:
             raise ValueError("prepare_streaming_fold does not support use_loo_te=True")
@@ -4034,17 +4044,26 @@ def run_xgboost_experiment(
     class _ChunkArrayIter(xgb.DataIter):
         """Bộ lặp cấp dữ liệu theo khối từ mảng `X_tr` có sẵn (dự phòng khi bật LOO TE)."""
 
-        def __init__(self, X_arr: np.ndarray, y_arr: np.ndarray, chunk_size: int) -> None:
+        def __init__(
+            self,
+            X_arr: np.ndarray,
+            y_arr: np.ndarray,
+            chunk_size: int,
+            tracker: PeakRamTracker | None = None,
+        ) -> None:
             super().__init__()
             self._X = X_arr
             self._y = y_arr
             self._chunk = max(1, int(chunk_size))
+            self._tracker = tracker
             self._pos = 0
 
         def next(self, input_data: Any) -> int:
             if self._pos >= len(self._X):
                 return 0
             end = min(self._pos + self._chunk, len(self._X))
+            if self._tracker is not None:
+                self._tracker.sample()
             input_data(data=self._X[self._pos : end], label=self._y[self._pos : end])
             self._pos = end
             return 1
@@ -4238,7 +4257,10 @@ def run_xgboost_experiment(
             y_va = mats["y_va"]
             ram_tracker.sample()
 
-            dtrain = xgb.QuantileDMatrix(_ChunkArrayIter(X_tr, y_tr, chunk_rows), max_bin=max_bin)
+            dtrain = xgb.QuantileDMatrix(
+                _ChunkArrayIter(X_tr, y_tr, chunk_rows, ram_tracker),
+                max_bin=max_bin,
+            )
             del X_tr, y_tr
             mats["X_tr"] = None
             mats["y_tr"] = None
@@ -4343,6 +4365,7 @@ def run_xgboost_experiment(
         f"stream={use_streaming}, delta_vs_ref={delta:+.4f}, "
         f"folds={[round(v, 4) for v in fold_wrmsse]})"
     )
+    os_peak_wset_mb = get_process_peak_wset_mb()
     extra_meta: dict[str, Any] = {
         "feature_spec": asdict(spec),
         "feature_names": spec_fnames,
@@ -4352,6 +4375,7 @@ def run_xgboost_experiment(
         "monotone_constraints_map": mono_meta or {},
         "stream_train_chunks": use_streaming,
         "stream_chunk_days": int(stream_chunk_days) if use_streaming else None,
+        "os_peak_wset_mb": float(os_peak_wset_mb) if os_peak_wset_mb is not None else None,
         "n_estimators_budget": n_estimators,
         "fold_best_iterations": fold_best_iters,
         "fold_times_sec": fold_times,
