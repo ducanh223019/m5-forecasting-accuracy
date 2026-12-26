@@ -83,6 +83,15 @@ Số liệu tính trên OOF của 5 fold (`d_1774..d_1913`), tạo bằng `pytho
   Độ lệch tuyệt đối lớn nhất khi suy luận fold 4 so với OOF đã lưu: `E01` `3,81e-6`, `E08` `7,63e-6`, `E09` `6,60e-6`. Thời gian chuẩn bị một lần (trung vị 3 lượt): nạp dữ liệu `7,712 s`, dựng đặc trưng `16,813 s`, nạp mô hình `E08` `0,012 s`.
 - **Điểm OOF hơi lạc quan** vì `E08` dừng sớm trên chính fold kiểm định.
 - OOF của `E08` được lưu trước khi có bước đặt 0 cho SKU chưa mở bán; áp bước này làm trung bình đổi +0,00005.
+- **Cold-start (ngưỡng `<= 1,25x` Seasonal Naive), hai cách đo:**
+
+  | OOF | RMSSE có trọng số, `< 56` ngày | `evaluate_cold_start_bound()`: SKU chưa có giá trong Train, fold 0 / 1 / 2 | Kết quả |
+  | :--- | :---: | :---: | :---: |
+  | `E08`, bản đã lưu | 0,73x | **1,7239x / 1,5851x** / 0,9315x | **Chưa đạt** |
+  | `E08`, sau khi đặt 0 | 0,73x | 0,9157x / 0,8630x / 0,8164x | **Đạt** |
+  | `E13(E08+MLP)` | 0,73x | 0,9175x / 0,8651x / 0,8139x | **Đạt** |
+
+  Cách đầu gán trọng số 0 cho SKU chưa từng bán nên không thấy lỗi này. Mô hình cuối và demo đã áp bước đặt 0. Vì cả hai mô hình đều đạt sau bước này, lý do ưu tiên `E13` là WRMSSE chứ không phải cold-start. Chi tiết: `reports/bao_cao_tv3/BAO_CAO_TV3.md` mục 11.5.
 
 ### 6.2 Hiệu năng rã nhóm
 RMSSE cấp 12 có trọng số doanh thu của `E08`:
@@ -143,7 +152,7 @@ Toàn bộ kết quả dưới đây trích từ `reports/tv3_improvements/*.csv
 | `E11+Blend(E12,E13)` | 0,6435 ± 0,0602 | 0,5294 | 0,5130 | 0,6481 | −0,0248 | [−0,0367; −0,0129] | 5/5 | 0,8623 | 10/10 | 1,1992 |
 
 - **Phân rã giá & quyết định ràng buộc đơn điệu (`E11-DIR`, giảm giá 20% trên `E08` fold 4):** tổng 5 cột giá đạt tỷ lệ qua 49,05% / tổng dự báo đổi **−22,89%** (tỷ số 0,7711); nguyên nhân chính nằm ở `price_rel_to_hist` (40,62% / **−13,93%**) và `price_momentum_7d` (59,40% / **−11,29%**), còn `price_rel_to_max` (44,72% / −2,59%), `price_rel_to_dept` (63,75% / −1,95%) và `sell_price` (64,32% / −0,67%) tác động nhỏ. Ràng buộc đơn điệu chọn lọc (`E11-DIR`, train 640,4 s) nâng tỷ lệ qua lên **96,17%** (tỷ số 5 cột **1,1403**, 3 cột chọn lọc **1,1607**) nhưng WRMSSE tăng lên **0,6750** (kém `E08` +0,0067 và `E11` +0,0005), nên quyết định **`keep_monotone=False`**.
-- **Mô hình cấp `L9` & nhánh Deep Learning (`E12` vs `E13`):** cùng bộ đặc trưng neo gốc `origin -> h=1..28`, `E12` (LightGBM `L9`, 95,62 s, RAM 2.410,1 MB) đạt L9 thô **0,6828**, còn `E13` (PyTorch MLP + Entity Embeddings, 84.367 tham số, RTX 4060 Laptop GPU, 356,51 s, VRAM đỉnh 504,51 MB) đạt L9 thô **0,6685** (thắng 4/5 fold trước `E12`, chỉ thua fold 2: 0,7503 vs 0,7103). Khi điều hòa `L9 → L12` bằng Nested LOFO lên `E08`, `E13(E08+MLP)` giảm **−0,0302 WRMSSE** (5/5 fold, DM p = 0,00338); cold-start ở `E12` chọn `α = 1,0` ở cả 5 fold nên không cần thu hẹp thêm. Trong `E08+Blend(E12,E13)`, Nested LOFO gán trọng số `w_dl = 1,0` ở 4/5 fold (`0,8` ở fold 1).
+- **Mô hình cấp `L9` & nhánh Deep Learning (`E12` vs `E13`):** cùng bộ đặc trưng neo gốc `origin -> h=1..28`, `E12` (LightGBM `L9`, 95,62 s, RAM 2.410,1 MB theo mẫu RSS rời rạc) đạt L9 thô **0,6828**, còn `E13` (PyTorch MLP + Entity Embeddings, 84.367 tham số, RTX 4060 Laptop GPU, 356,51 s, VRAM đỉnh 504,51 MB) đạt L9 thô **0,6685** (thắng 4/5 fold trước `E12`, chỉ thua fold 2: 0,7503 vs 0,7103). Khi điều hòa `L9 → L12` bằng Nested LOFO lên `E08`, `E13(E08+MLP)` giảm **−0,0302 WRMSSE** (5/5 fold, DM p = 0,00338); cold-start ở `E12` chọn `α = 1,0` ở cả 5 fold nên không cần thu hẹp thêm. Trong `E08+Blend(E12,E13)`, Nested LOFO gán trọng số `w_dl = 1,0` ở 4/5 fold (`0,8` ở fold 1).
 - **Thiên lệch `FOODS` theo 10 cửa hàng (chưa giải quyết triệt để):** cả **10/10 cửa hàng** vẫn có độ lệch âm trên mọi ứng viên (`E08`: tổng −3,51%, TB −3,23%, `WI_2` −7,60%; `E13(E08+MLP)`: tổng −2,86%, TB −2,66%, `WI_2` −6,86%; `E11`: tổng −4,25%; `E11-DIR`: tổng −4,33%; `E12(E08+L9)`: tổng −3,84%).
 - **Phản ứng trễ & WAPE tổng 28 ngày so với `MA28`:** `E13(E08+MLP)` hạ WAPE 28 ngày cấp L1 xuống **2,05%** (so với `E08` 2,48%, `E12(E08+L9)` 2,72%, `E11` 2,98%, `E11-DIR` 3,06%, `MA28` 3,53%) và cấp L12 đạt **30,74%** (`E08` 30,81%, `MA28` 30,77%), nhưng phản ứng trễ vẫn rõ (`E13(E08+MLP)`: +29,49% khi giảm >50% và −24,85% khi tăng >100%, so với `E08` +29,10% / −25,41% và `MA28` −44,19% / −2,04%).
 

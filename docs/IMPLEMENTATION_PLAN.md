@@ -30,7 +30,7 @@ flowchart TD
     S6 --> S7["Giai đoạn 7: Báo cáo 10 phần, REFORMS/Pineau, MODEL_CARD & Bảo vệ"]
 ```
 
-> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–4 (`Gate 0–4 PASS`)** — bao gồm toàn bộ GĐ 2 của TV1 (`01-eda.ipynb`, `DATASHEET.md`, kiểm toán `L1.1–L3.3`, `data/processed/folds.csv`, `StructuralZeroTransformer`), GĐ 3 của **TV2** (`T04`: `E00` = `1.1235 ± 0.1916`, `E01` = `0.8496 ± 0.0657`, **PASS 3/3 Sanity Checks** tại `reports/stage3_sanity_checks.json`), và **GĐ 4 của TV2 (`T05`)**: chuỗi vòng lặp khoa học 1-biến **`E02..E10`** trên `folds.csv` cố định (`m5_forecasting/train.py`, `configs/stage4.yaml`), đạt đơn mô hình tốt nhất **`E08` XGBoost CUDA** (`0.6683 ± 0.0619`, `595.6 s`), **`E09` LightGBM Optuna** (`0.6807 ± 0.0639`, `2,263.9 s`, `< 12 GB` RAM), và ứng viên cuối **`E10` Nested LOFO OOF Blend (`0.856 XGB + 0.144 LGBM Tuned`) + Category-Scale Reconciliation** = **`0.6650 ± 0.0395`** (`-21.7%` so với `E01`, `-40.8%` so với `E00`, giảm `36.2%` độ lệch chuẩn giữa các fold, **PASS 100% Satisficing**). Tập kiểm thử cuối `d_1914..d_1941` vẫn niêm phong tuyệt đối và `run_evaluation()` tiếp tục khóa an toàn bằng `NotImplementedError` cho GĐ 5 của TV3.
+> **Trạng thái cổng giai đoạn hiện hành:** Đã hoàn tất nghiệm thu **Cổng 0–4 (`Gate 0–4 PASS`)** — bao gồm toàn bộ GĐ 2 của TV1 (`01-eda.ipynb`, `DATASHEET.md`, kiểm toán `L1.1–L3.3`, `data/processed/folds.csv`, `StructuralZeroTransformer`), GĐ 3 của **TV2** (`T04`: `E00` = `1.1235 ± 0.1916`, `E01` = `0.8496 ± 0.0657`, **PASS 3/3 Sanity Checks** tại `reports/stage3_sanity_checks.json`), và **GĐ 4 của TV2 (`T05`)**: chuỗi vòng lặp khoa học 1-biến **`E02..E10`** trên `folds.csv` cố định (`m5_forecasting/train.py`, `configs/stage4.yaml`), đạt đơn mô hình tốt nhất **`E08` XGBoost CUDA** (`0.6683 ± 0.0619`, `595.6 s`), **`E09` LightGBM Optuna** (`0.6807 ± 0.0639`, `2,263.9 s`, `< 12 GB` RAM), và ứng viên cuối **`E10` Nested LOFO OOF Blend (`0.856 XGB + 0.144 LGBM Tuned`) + Category-Scale Reconciliation** = **`0.6650 ± 0.0395`** (`-21.7%` so với `E01`, `-40.8%` so với `E00`, giảm `36.2%` độ lệch chuẩn giữa các fold, **PASS 100% Satisficing**). Tập Test `d_1914..d_1941` đã được mở một lần ngày 25/12/2026 cho `E08` (commit `4bed372`); `run_evaluation()` của TV3 chỉ chấm OOF `d_1..d_1913`.
 
 ---
 
@@ -293,7 +293,7 @@ Chỉ sau khi chốt toàn bộ pipeline, siêu tham số và trọng số ensem
 
 ### 5.6 Cổng Kiểm Soát 5 (Quality Gate 5)
 - [ ] Kết quả Test (`d_1914..d_1941`) nhất quán với Val CV 5-fold (không sụp đổ hiệu năng).
-- [ ] Hoàn tất bảng Error Analysis 100 mẫu, bảng Ablation Study, kiểm định thống kê ($p$-value + Bootstrap CI) và biểu đồ SHAP sạch rò rỉ `L2`. *(Đã có đủ bảng và hình trên OOF; còn thiếu bước người rà soát 100 nhãn gợi ý.)*
+- [ ] Hoàn tất bảng Error Analysis 100 mẫu, bảng Ablation Study, kiểm định thống kê ($p$-value + Bootstrap CI) và biểu đồ SHAP sạch rò rỉ `L2`. *(Đã có đủ bảng và hình trên OOF; 100/100 mẫu đã rà soát.)*
 
 ---
 

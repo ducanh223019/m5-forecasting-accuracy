@@ -517,7 +517,7 @@ Xếp theo mức ưu tiên. Trừ đề xuất 1, các đề xuất này **chưa
 
 ## 13. Việc còn lại
 
-1. **Rà soát 100 mẫu lỗi:** mở biểu đồ ở Phụ lục A, điền cột `reviewer_cause` và `reviewer_notes` trong `bang/ra_soat_100_mau.csv`. Chạy lại script không làm mất phần đã điền.
+1. **Rà soát 100 mẫu lỗi:** đã xong 100/100 (cột `reviewer_cause` và `reviewer_notes` trong `bang/ra_soat_100_mau.csv`). Chạy lại script không làm mất phần đã điền.
 2. **Demo:** đã nối với mô hình cuối; chạy bằng `python -m m5_forecasting.demo`.
 
 Tập Test đã mở, nên không chỉnh mô hình dựa trên kết quả ở mục 4.6.
@@ -540,7 +540,7 @@ Mỗi ô gồm 56 ngày trước kỳ dự báo, thực tế và dự báo.
 
 ```bash
 python -m m5_forecasting.report_e08    # khoảng 30 giây; tạo lại thư mục bang/ và hinh/
-python -m m5_forecasting.weekly        # E08-W, cần GPU trống; khoảng 18 phút
+python -m m5_forecasting.weekly        # E08-W, tự dùng GPU nếu có; khoảng 18 phút trên RTX 5070 Ti
 python -m m5_forecasting.final_test lock   # mô hình cuối, cần khoảng 17 GB RAM; đã khóa thì từ chối
 python -m m5_forecasting.final_test open   # đã mở ngày 25/12/2026, chạy lại sẽ bị từ chối
 ```

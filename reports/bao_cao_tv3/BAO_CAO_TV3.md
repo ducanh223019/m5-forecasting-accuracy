@@ -5,7 +5,7 @@
 | Mục | Nội dung |
 | :-- | :-- |
 | Thành viên | TV3, Evaluation, XAI & Demo |
-| Họ tên, MSSV | ……………………………… |
+| Họ tên, MSSV | Đinh Huy Hoàng, 2451062013 |
 | Mã nguồn phụ trách | `evaluate.py`, `stage5.py`, `benchmark.py`, `improvements.py`, `dl_model.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` |
 | Mô hình được đánh giá | `E08` (mô hình cuối trên Test); `E11`, `E11-DIR`, `E12`, `E13` (chỉ 5-fold CV) |
 
@@ -298,7 +298,15 @@ Mỗi tuần chỉ 0,7–1,7% mức giá thay đổi nên mô hình học đư�
 
 ### 9.2 Kiểm thử tự động
 
-`pytest --collect-only -q` ghi nhận **126** bài kiểm thử tự động (chạy qua **126/126**, 0 lỗi, 0 bỏ qua), trong đó **45** bài ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi CheckList, hợp đồng đầu vào của demo, khớp dự báo trong demo với Test, cùng các kiểm thử cho `benchmark`, `improvements`, `dl_model` và bảng `foods_store_bias`.
+`pytest -q` có **129** bài kiểm thử tự động. Không môi trường nào có bài lỗi; số bài bỏ qua phụ thuộc thư viện và dữ liệu có trên máy (đo ngày 26/12/2026, Linux, Python 3.12):
+
+| Môi trường | Qua | Bỏ qua | Lỗi | Lý do bỏ qua |
+| :-- | :-: | :-: | :-: | :-- |
+| Clone mới, chỉ cài `requirements.txt`, chưa có dữ liệu thô | 126 | 3 | 0 | 2 bài demo cần `features_test.npy` (dựng từ dữ liệu thô); 1 bài `E13` cần `torch` |
+| Như trên, có dữ liệu thô trong `data_raw/` | 128 | 1 | 0 | Thiếu `torch` (gói tùy chọn, `pip install -e .[dl]`) |
+| Có dữ liệu thô và `torch` | 129 | 0 | 0 | — |
+
+**48** bài nằm ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi CheckList, hợp đồng đầu vào của demo, khớp dự báo trong demo với Test, cùng các kiểm thử cho `benchmark`, `improvements`, `dl_model` và bảng `foods_store_bias`.
 
 ## 10. Demo sản phẩm
 
@@ -390,7 +398,26 @@ Mô hình cuối (`d_1..d_1913`, CPU, 212 cây) train trong **336,4 giây**, RAM
 | RAM đỉnh `E08` 5 fold (CPU) | 24.057,0 MB | ≤ 24.576 MB (máy cục bộ) | **Đạt** (dư 519 MB) |
 | RAM đỉnh mô hình cuối (CPU) | 17.079 MB | ≤ 51.200 MB / ≤ 24.576 MB | **Đạt** cả hai |
 | Dự báo không âm, không NaN | nhỏ nhất 0,019 | ≥ 0 | **Đạt** |
-| Mặt hàng mới so với Seasonal Naive | 0,73 lần | ≤ 1,25 lần | **Đạt** |
+| Mặt hàng mới, RMSSE có trọng số (`< 56` ngày có giá) | 0,73 lần | ≤ 1,25 lần | **Đạt** |
+| Mặt hàng mới, `evaluate_cold_start_bound()`, OOF `E08` đã lưu | **1,72 lần** | ≤ 1,25 lần | **Chưa đạt** |
+| Như trên, sau bước đặt 0 cho SKU chưa mở bán | 0,92 lần | ≤ 1,25 lần | **Đạt** |
+
+### 11.5 Hai cách đo mặt hàng mới (cold-start)
+
+Hai con số 0,73 và 1,72 lần của `E08` đều tính trên cùng một file OOF, nhưng trả lời hai câu hỏi khác nhau:
+
+- **Cách A, `disaggregate_scores()` (`stage5.py`):** RMSSE cấp 12 của SKU có dưới 56 ngày có giá trong Train, **trọng số theo doanh thu 28 ngày cuối của Train**. SKU chưa từng bán trong Train có trọng số bằng 0, nên cách này không nhìn thấy lỗi ở nhóm đó.
+- **Cách B, `evaluate_cold_start_bound()` (`train.py`):** RMSE **không trọng số** so với Seasonal Naive, tách hai nhóm: SKU mở bán trong khoảng 8 tuần cuối của Train (gồm cả SKU chưa từng có giá), và riêng SKU chưa từng có giá trong Train (`unseen_in_train`, chỉ có ở fold 0–2). Phải đạt ngưỡng ở mọi fold. Đây là cách dùng cho ràng buộc `≤ 1,25 lần`.
+
+| OOF | Cách A | Cách B, SKU mới (fold cao nhất) | Cách B, `unseen_in_train` fold 0 / 1 / 2 | Theo cách B | WRMSSE |
+| :-- | :-: | :-: | :-: | :-: | :-: |
+| `E08`, bản đã lưu | 0,7287 | 0,8675 | **1,7239 / 1,5851** / 0,9315 | **Chưa đạt** | 0,668277 |
+| `E08`, sau khi đặt 0 | 0,7287 | 0,8675 | 0,9157 / 0,8630 / 0,8164 | **Đạt** | 0,668324 |
+| `E13(E08+MLP)` | 0,7293 | 0,8678 | 0,9175 / 0,8651 / 0,8139 | **Đạt** | 0,638116 |
+
+**Nguyên nhân:** OOF của `E02–E09` được lưu trước khi có bước `apply_causal_release_zero_mask()`, nên vẫn dự báo dương ở những ngày SKU chưa có giá niêm yết. Bước này chỉ dùng giá đã biết trước, không dùng doanh số; với `E08` nó đổi 1.065 ô và làm WRMSSE trung bình đổi +0,00005. Mô hình cuối và demo đã áp bước này khi dự báo; các file OOF trong `models/` thì chưa được lưu lại.
+
+**Ý nghĩa khi chọn mô hình:** sau bước đặt 0, `E08` và `E13` đều đạt và gần như ngang nhau ở cold-start. Lý do ưu tiên `E13` là WRMSSE trên 5 fold (mục 12.3), không phải cold-start.
 
 ## 12. Thử nghiệm cải tiến sau phân tích lỗi và nhánh Deep Learning (5-fold CV)
 
@@ -421,7 +448,7 @@ Ràng buộc đơn điệu sửa gần triệt để chiều phản ứng giá n
 
 ### 12.2 `E12`: LightGBM cấp `L9` và điều hòa Nested LOFO
 
-Để giảm sai số cấp gộp do cộng dồn từ 30.490 chuỗi đáy nhiều nhiễu, `E12` huấn luyện LightGBM Tweedie neo gốc dự báo `origin` ở cấp `L9` (`70 Store × Dept`, 32 đặc trưng; `95,62 s`, RAM đỉnh `2.410,1 MB`), rồi điều hòa tỷ lệ có giảm chấn `L9 → L12` với hệ số `λ` chọn qua Nested LOFO (`[0,5; 0,5; 0,35; 0,4; 0,4]` với `E08`, `[0,6; 0,5; 0,4; 0,55; 0,5]` với `E11`).
+Để giảm sai số cấp gộp do cộng dồn từ 30.490 chuỗi đáy nhiều nhiễu, `E12` huấn luyện LightGBM Tweedie neo gốc dự báo `origin` ở cấp `L9` (`70 Store × Dept`, 32 đặc trưng; `95,62 s`, RAM `2.410,1 MB` theo cách lấy mẫu RSS rời rạc, thấp hơn mức đỉnh do hệ điều hành ghi ở mục 11.2), rồi điều hòa tỷ lệ có giảm chấn `L9 → L12` với hệ số `λ` chọn qua Nested LOFO (`[0,5; 0,5; 0,35; 0,4; 0,4]` với `E08`, `[0,6; 0,5; 0,4; 0,55; 0,5]` với `E11`).
 
 - Ở cấp `L9` trước điều hòa, `E12` đạt **0,6828**, thấp hơn tổng `E08` (**0,6912**).
 - Sau điều hòa, `E12(E08+L9)` đạt WRMSSE **0,6594** (Δ **−0,0089** so với `E08`, CI 95% [−0,0283; +0,0106], thắng 3/5 fold, `DM p = 0,0436`).
@@ -507,7 +534,8 @@ So sánh độ lệch theo xu hướng và WAPE tổng 28 ngày (%) với `MA28`
 
 ```bash
 pytest -q
-python -m m5_forecasting.stage5                                    # so sánh, phân tích lỗi, ablation, SHAP, CheckList
+python -m m5_forecasting --stage evaluate                          # đánh giá OOF GĐ 5 (không đọc Test), khoảng 1 phút
+python -m m5_forecasting.stage5                                    # như trên; thêm --steps ablation để huấn luyện lại ablation
 python -m m5_forecasting.report_e08                                # bảng và hình E08
 python -m m5_forecasting.benchmark --inference                     # đo suy luận & chuẩn bị
 python -m m5_forecasting.benchmark --train E08                     # E00, E01, E08, E09, E10 (từng mô hình)
