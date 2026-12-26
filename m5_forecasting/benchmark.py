@@ -76,7 +76,10 @@ def describe_machine() -> dict[str, Any]:
     ram_gb: float | None = None
     if hasattr(os, "sysconf"):
         try:
-            ram_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            phys_pages = os.sysconf("SC_PHYS_PAGES")
+            if page_size > 0 and phys_pages > 0:
+                ram_gb = page_size * phys_pages / 1024**3
         except (ValueError, OSError):
             ram_gb = None
     if ram_gb is None:

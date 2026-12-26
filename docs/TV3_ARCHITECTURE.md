@@ -72,7 +72,7 @@ so với số đã ghi khoảng `1e-9`, tính cả từng fold và từng cấp.
 
 ## 3. Hợp đồng artefact với TV2
 
-Lấy từ `stage4.py` trên `feat/tv2-stage3-baseline`:
+Lấy từ `m5_forecasting/train.py` (đã gộp từ `stage4.py` lịch sử của `feat/tv2-stage3-baseline`):
 
 - OOF: `models/oof_{exp}_{model}.npy`, `float32`, shape `(5, 30490, 28)`, trục là fold, chuỗi, ngày.
   Thứ tự chuỗi theo `sales_train_validation.csv`.

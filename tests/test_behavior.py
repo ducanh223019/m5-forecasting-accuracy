@@ -1034,16 +1034,59 @@ def test_demo_e08_rejects_unknown_series_and_other_start_dates(e08_demo) -> None
         e08_demo.series_index("CA_1", "KHONG_CO")
 
 
+def test_demo_e08_explain_views_and_missing_files_guard(e08_demo, tmp_path: Path) -> None:
+    """Kiểm tra biên ngày SHAP, các hàm hiển thị demo và từ chối sạch khi thiếu file."""
+    from m5_forecasting.demo import (
+        E08Demo,
+        build_demo,
+        forecast_view,
+        validate_view,
+        waterfall_view,
+    )
+
+    for bad_day in (0, -1, 29, True):
+        with pytest.raises(ValueError):
+            e08_demo.explain("CA_1", "FOODS_3_064", bad_day)
+
+    exp = e08_demo.explain("CA_1", "FOODS_3_064", 1)
+    assert len(exp.values) == len(e08_demo.feature_names)
+    assert np.isfinite(exp.values).all()
+
+    summary, fig, table = forecast_view(e08_demo, "CA_1", "FOODS_3_064", 28)
+    assert "E08" in summary
+    assert fig is not None
+    assert len(table) == 28
+
+    wf = waterfall_view(e08_demo, "CA_1", "FOODS_3_064", 1)
+    assert wf is not None
+    assert waterfall_view(e08_demo, "CA_1", "FOODS_3_064", 0) is None
+    assert "Bị từ chối" in validate_view(35, "1, 0, 2, 3, 0, 1, 4", 2.5, "2016-04-25")
+    assert "Hợp lệ" in validate_view(28, "1, 0, 2, 3, 0, 1, 4", 2.5, "2016-04-25")
+
+    app = build_demo(e08_demo)
+    assert app is not None
+
+    with pytest.raises(FileNotFoundError):
+        E08Demo(paths=M5Paths.from_root(tmp_path))
+
+
 def test_tv3_modules_import_without_stage4_and_benchmark_helpers_cross_platform(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """Bảo đảm mọi module TV3 nạp sạch qua `train.py` và helper benchmark chạy đa nền tảng."""
+    """Bảo đảm mọi module TV3 nạp sạch qua `train.py`, backend Agg và helper đa nền tảng."""
     import importlib
+    import os
+
+    import matplotlib
 
     for mod_name in ("stage5", "benchmark", "final_test", "weekly", "report_e08", "demo"):
         importlib.import_module(f"m5_forecasting.{mod_name}")
 
+    assert matplotlib.get_backend().lower() == "agg"
+
     from m5_forecasting import benchmark as bench_mod
+    from m5_forecasting import final_test as final_mod
 
     info = bench_mod.describe_machine()
     assert info["device"] == "cpu"
@@ -1051,6 +1094,19 @@ def test_tv3_modules_import_without_stage4_and_benchmark_helpers_cross_platform(
     assert isinstance(info["ram_gb"], float) and info["ram_gb"] > 0.0
     assert bench_mod.peak_ram_mb() > 0.0
 
+    # Nếu `os.sysconf` trả giá trị âm (-1), `describe_machine` phải rơi sạch sang `psutil`.
+    monkeypatch.setattr(os, "sysconf", lambda _name: -1, raising=False)
+    fallback_info = bench_mod.describe_machine()
+    assert isinstance(fallback_info["ram_gb"], float) and fallback_info["ram_gb"] > 0.0
+
     # Khi OS không trả peak_wset/ru_maxrss, `peak_ram_mb` phải dự phòng sạch sang RSS.
     monkeypatch.setattr(bench_mod, "get_process_peak_wset_mb", lambda: None)
     assert bench_mod.peak_ram_mb() > 0.0
+
+    # Khóa tập Test: đã có `ket_qua_test.json` thì `open_test` bắt buộc từ chối chạy lại.
+    fake_paths = M5Paths.from_root(tmp_path)
+    out_dir = fake_paths.reports_dir / final_mod.OUTPUT_DIR_NAME
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "ket_qua_test.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="already opened"):
+        final_mod.open_test(fake_paths)
