@@ -159,5 +159,5 @@ Chi tiết ánh xạ theo Phiếu chấm điểm (`8.0` điểm nhóm + `2.0` đ
 | Thành viên | Vai trò chính | Module & Tài liệu phụ trách | Giai đoạn chủ trì |
 | :--- | :--- | :--- | :--- |
 | **TV1** — **Lê Nguyễn Đức Anh** (`2451060001`) | **Data Engineering, EDA & Anti-Leakage Lead** | `dataset.py`, `features.py`, `tests/test_data.py`, `notebooks/01-eda.ipynb`, `references/DATASHEET.md` | Stages 0, 2, 3 (`folds.csv`, kiểm toán 8 loại Leakage, Adversarial Validation) — **Hoàn tất `T02–T03` (Gate 2 PASS)** |
-| **TV2** | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) — **Hoàn tất `T04–T05` (Gate 3–4 PASS)** |
+| **TV2** — **Phạm Minh Thiện** (`2451062037`) | **Modeling, Experimentation & Tuning Lead** | `train.py`, `configs/`, `tests/test_pipeline.py` | Stages 3, 4 (Baselines 2 tầng, LightGBM/CatBoost/XGBoost, Optuna, OOF Blending, Experiment Log) — **Hoàn tất `T04–T05` (Gate 3–4 PASS)** |
 | **TV3** — **Đinh Huy Hoàng** (`2451062013`) | **Evaluation, XAI & Demo Lead** | `evaluate.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` | Stages 5, 6, 7 (WRMSSE 12 cấp, Error Analysis 100 mẫu, Ablation, kiểm định thống kê, SHAP, Demo trực tiếp Gradio/Notebook) |
