@@ -2298,7 +2298,7 @@ def test_tv2_rubric_artifacts_experiments_and_team_docs_consistent() -> None:
             "Phạm Minh Thiện",
             "2451062037",
             "Đinh Huy Hoàng",
-            "2451062018",
+            "2451062013",
         ):
             assert expected in text, f"Missing {expected!r} in {doc_rel}"
         assert "[Điền tên TV2]" not in text, f"Unfilled TV2 placeholder in {doc_rel}"

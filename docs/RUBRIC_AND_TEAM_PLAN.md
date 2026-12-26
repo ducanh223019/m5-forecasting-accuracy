@@ -39,7 +39,7 @@ Theo Phiếu chấm điểm chính thức, tổng quỹ điểm của nhóm tố
 | :---: | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | **1** | **Lê Nguyễn Đức Anh** | `2451060001` | Data Engineering, EDA, Leakage Audit & Features (`dataset.py`, `features.py`, `01-eda.ipynb`, `DATASHEET.md`, `test_data.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **2** | **Phạm Minh Thiện** | `2451062037` | Modeling, CV Experimentation & HPO (`train.py`, `configs/`, `test_pipeline.py`, Stage 3–4 Log) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
-| **3** | **Đinh Huy Hoàng** | `2451062018` | Evaluation, Error Analysis, XAI, Demo & Docs (`evaluate.py`, `demo.py`, `02-error-analysis.ipynb`, `MODEL_CARD.md`, `test_behavior.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
+| **3** | **Đinh Huy Hoàng** | `2451062013` | Evaluation, Error Analysis, XAI, Demo & Docs (`evaluate.py`, `demo.py`, `02-error-analysis.ipynb`, `MODEL_CARD.md`, `test_behavior.py`) | *~33.3%* | *.../8.0* | *.../2.0* | *.../10.0* | |
 | **TỔNG** | | | **Tổng hợp 3 thành viên** | **100%** | **$\le$ Quỹ điểm** | — | — | **Đủ 3/3 chữ ký** |
 
 ---
