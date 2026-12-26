@@ -59,11 +59,13 @@ Mọi bước từ S1 đến S5 chỉ dùng OOF trên `d_1774..d_1913`. Chỉ S6
 so với số đã ghi khoảng `1e-9`, tính cả từng fold và từng cấp. Kết quả ở
 `reports/stage5_oof_rescore.csv`; lệnh trả mã thoát `1` nếu có thí nghiệm lệch quá `1e-4`.
 
-**S1, S2, S4, S5 đã chạy trên dữ liệu thật.** Trừ ablation, lệnh trên tạo lại các bảng `reports/stage5_*.csv` và hình
-`reports/figures/GD5/` trong khoảng 1 phút; notebook 02 trình bày kết quả. Còn lại:
+**S1–S8 đã hoàn tất trên dữ liệu thật.** Trừ ablation, lệnh `python -m m5_forecasting.stage5` tạo lại các bảng `reports/stage5_*.csv` và hình
+`reports/figures/GD5/` trong khoảng 1 phút; notebook 02 trình bày kết quả. Các mốc hoàn tất chính:
 
-- **Người rà soát 100 mẫu:** sửa nhãn trong `reports/stage5_error_sample_100.csv`, đặt `reviewed = True`.
-  Chạy lại chương trình không ghi đè bảng đã có dòng được rà soát.
+- **Rà soát 100/100 mẫu lỗi (đã hoàn tất, `reviewed = True`):** đã đối chiếu đầy đủ 100/100 mẫu đồng bộ giữa
+  `reports/stage5_error_sample_100.csv` và `reports/bao_cao_E08/bang/ra_soat_100_mau.csv` (bảng tổng hợp ở
+  `reports/bao_cao_E08/bang/tong_hop_ra_soat_100_mau.csv`). Chạy lại `stage5.py` hay `report_e08.py` không ghi đè các dòng đã rà soát.
+- **S6–S7 (đã hoàn tất):** đã chốt `E08`, mở Test `d_1914..d_1941` duy nhất 1 lần ngày 25/12/2026 (`WRMSSE = 0.6741`, khóa tại `reports/final_E08/`), và hoàn thiện demo offline `demo.py`.
 - **Ablation** (`--steps ablation`, khoảng 40 phút trên CPU) huấn luyện lại bản thu nhỏ của `E08` rồi bỏ từng nhóm
   đặc trưng theo plan §5.2. Mẫu ngày Train phải giữ mọi ngày sự kiện: bản thử lấy cách đều 5 ngày bỏ sót cả bốn
   ngày Giáng sinh và làm WRMSSE fold 0 tăng lên 1,19.
@@ -115,7 +117,7 @@ của XGBoost. Với Tweedie, SHAP cộng tính ở thang log: đóng góp `phi`
 **4.5. Mở Test một lần bằng cơ chế, không bằng lời hứa.** S6 ghi file khóa chứa cấu hình đã chốt, hash
 artefact và commit trước khi đọc nhãn Test. Đã có file khóa thì từ chối chạy lại.
 
-## 5. Việc nhóm cần chốt trước S6
+## 5. Quyết định chọn mô hình trước S6 (Đã chốt `E08` & mở Test 1 lần ngày 25/12/2026)
 
 1. **`E10` hay `E08`?** Theo `experiments.csv`, `E10` chỉ hơn `E08` trung bình `0.0033`, và thua ở 2/5
    fold, gồm fold 4 gần Test nhất:

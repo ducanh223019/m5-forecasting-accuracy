@@ -188,7 +188,7 @@ RMSSE cấp 12 có trọng số doanh thu, theo từng nhóm:
 | Bang | TX 1,006 · CA 1,035 · WI 1,092 |
 | Ngành hàng | HOUSEHOLD 1,011 · HOBBIES 1,048 · FOODS 1,059 |
 | Nhóm hàng tốt nhất và kém nhất | HOUSEHOLD_2 0,919 · FOODS_2 1,201 |
-| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,943 · Lumpy 1,076 · Intermittent 1,085 |
+| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,942 · Lumpy 1,076 · Intermittent 1,085 |
 | Mặt hàng có dưới 56 ngày bán | 6,147, dự báo cao 25%; chỉ 134 cửa sổ, 0,05% doanh thu |
 
 ### 4.6 Kết quả trên tập Test
@@ -325,7 +325,7 @@ Phân rã nguyên nhân thực của **64 mẫu không thuộc 5 nhóm chuẩn**
 
 ![Cận trên cải thiện](hinh/stage5_cause_ceilings.png)
 
-Hình cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn một nhóm. Trong bốn nguyên nhân cụ thể ngoài lễ/SNAP, lớn nhất là đơn mua sỉ, chỉ 0,030. Con số 0,107 của lễ/SNAP quá lạc quan vì nhãn này dính nhiều trùng hợp.
+Hình cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn từng nhóm nguyên nhân theo **luật gợi ý tự động trên toàn bộ 152.450 cửa sổ OOF** (5 fold × 30.490 chuỗi; độc lập với bảng rà soát thủ công 100 mẫu ở mục 6.3). Trong bốn nguyên nhân cụ thể ngoài lễ/SNAP, lớn nhất là đơn mua sỉ, chỉ 0,030. Con số 0,107 của lễ/SNAP quá lạc quan vì luật tự động gắn nhiều nhãn trùng hợp.
 
 ### 6.5 Thử nghiệm: mỗi tuần một mô hình (`E08-W`)
 

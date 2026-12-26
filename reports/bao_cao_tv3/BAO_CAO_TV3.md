@@ -108,7 +108,7 @@ Cả hai khoảng tin cậy đều nằm dưới 0, nên `E08` tốt hơn hai m�
 | :-- | :-- |
 | Bang | TX 1,006 · CA 1,035 · WI 1,092 |
 | Ngành hàng | HOUSEHOLD 1,011 · HOBBIES 1,048 · FOODS 1,059 |
-| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,943 · Lumpy 1,076 · Intermittent 1,085 |
+| Kiểu nhu cầu | Erratic 0,939 · Smooth 0,942 · Lumpy 1,076 · Intermittent 1,085 |
 | Mặt hàng có dưới 56 ngày bán | 6,147 (Seasonal Naive 8,435), dự báo cao 25% |
 
 ![Sai số theo cửa hàng và ngành hàng](../bao_cao_E08/hinh/cua_hang_nganh_hang.png)
@@ -216,7 +216,7 @@ Trong **64 mẫu không thuộc 5 nhóm chuẩn**, rà soát tách rõ: **34** `
 
 ![Cận trên cải thiện theo nguyên nhân](../bao_cao_E08/hinh/stage5_cause_ceilings.png)
 
-Hình trên cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn từng nhóm. Đơn mua sỉ là nguyên nhân cụ thể lớn nhất ngoài lễ/SNAP, chỉ 0,030.
+Hình trên tính theo **luật gợi ý tự động trên toàn bộ 152.450 cửa sổ OOF** (5 fold × 30.490 chuỗi), cho biết WRMSSE giảm tối đa bao nhiêu nếu dự báo đúng hoàn toàn từng nhóm. Đơn mua sỉ là nguyên nhân cụ thể lớn nhất ngoài lễ/SNAP, chỉ 0,030 (con số 0,107 của lễ/SNAP quá lạc quan do nhãn trùng hợp đã kiểm chứng ở trên).
 
 ### 6.4 Thử nghiệm khắc phục phản ứng trễ (`E08-W`)
 
@@ -298,7 +298,7 @@ Mỗi tuần chỉ 0,7–1,7% mức giá thay đổi nên mô hình học đư�
 
 ### 9.2 Kiểm thử tự động
 
-`pytest -q` qua 124/124 (0 warnings), trong đó 49 test ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi, hợp đồng đầu vào của demo, việc dự báo trong demo trùng dự báo đã chấm trên Test, đồng bộ rà soát 100/100 mẫu lỗi và tính nhất quán báo cáo.
+`pytest -q` qua 126/126 (0 warnings), trong đó 51 test ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi, hợp đồng đầu vào của demo, việc dự báo trong demo trùng dự báo đã chấm trên Test, đồng bộ/bảo toàn rà soát 100/100 mẫu lỗi và tính nhất quán báo cáo.
 
 ## 10. Demo sản phẩm
 
@@ -414,7 +414,7 @@ python -m m5_forecasting.final_test open    # đã mở thì từ chối
 python -m m5_forecasting.demo
 ```
 
-Bảng gốc nằm ở `reports/stage5_*.csv`, `reports/weekly_E08/` và `reports/final_E08/`.
+Bảng gốc nằm ở `reports/stage5_*.csv`, `reports/bao_cao_E08/bang/`, `reports/weekly_E08/` và `reports/final_E08/`.
 
 ## Tài liệu tham khảo
 

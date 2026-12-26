@@ -1153,10 +1153,115 @@ def test_error_review_100_samples_synced_and_summarized() -> None:
     recomputed = summarize_review_table(ra)
     pd.testing.assert_frame_equal(recomputed, summary_disk)
     assert int(recomputed["n_reviewed"].iloc[0]) == 100
+    assert (
+        recomputed["reviewed_count"]
+        == recomputed["confirmed_from_suggested"] + recomputed["newly_added"]
+    ).all()
+    assert (
+        recomputed["delta"]
+        == recomputed["newly_added"] - recomputed["removed_false_positive"]
+    ).all()
+    none_count = int(
+        recomputed.loc[
+            recomputed["cause"] == "(không thuộc 5 nhóm chuẩn)", "reviewed_count"
+        ].iloc[0]
+    )
+    non_tax_only_sum = int(
+        recomputed.loc[
+            recomputed["group"] == "non_taxonomy", "only_outside_taxonomy_5"
+        ].sum()
+    )
+    assert non_tax_only_sum == none_count == 64
+
+
+def test_summarize_review_table_string_false_and_invariants() -> None:
+    """`summarize_review_table` không đếm `'False'` là đã rà soát và giữ bất biến cộng."""
+    from m5_forecasting.report_e08 import _parse_bool_flag, summarize_review_table
+
+    assert _parse_bool_flag("False") is False
+    assert _parse_bool_flag("false") is False
+    assert _parse_bool_flag("") is False
+    assert _parse_bool_flag("0") is False
+    assert _parse_bool_flag("True") is True
+    assert _parse_bool_flag("1") is True
+    assert _parse_bool_flag(True) is True
+    assert _parse_bool_flag(False) is False
+
+    df = pd.DataFrame(
+        {
+            "suggested_causes": ["hết hàng", "không có", "lễ/SNAP"],
+            "reviewer_cause": ["", "hết hàng; phản ứng trễ", "phản ứng trễ"],
+            "reviewed": ["False", "True", "False"],
+        }
+    )
+    summary = summarize_review_table(df)
+    assert int(summary["n_reviewed"].iloc[0]) == 1
+    assert int(summary["n_total"].iloc[0]) == 3
+    by_cause = summary.set_index("cause")
+    assert int(by_cause.loc["hết hàng", "reviewed_count"]) == 1
+    assert int(by_cause.loc["(không thuộc 5 nhóm chuẩn)", "reviewed_count"]) == 0
+    assert int(by_cause.loc["phản ứng trễ", "reviewed_count"]) == 1
+    assert int(by_cause.loc["phản ứng trễ", "newly_added"]) == 1
+    assert int(by_cause.loc["phản ứng trễ", "only_outside_taxonomy_5"]) == 0
+    assert (
+        summary["reviewed_count"]
+        == summary["confirmed_from_suggested"] + summary["newly_added"]
+    ).all()
+
+
+def test_merge_preserved_reviews_key_alignment_and_sample_fallback() -> None:
+    """Gộp rà soát phải khớp theo `(fold, item_id, store_id)` và lấy fallback từ `sample`."""
+    from m5_forecasting.report_e08 import merge_preserved_reviews
+
+    review = pd.DataFrame(
+        {
+            "fold": [0, 1],
+            "item_id": ["ITEM_A", "ITEM_B"],
+            "store_id": ["CA_1", "TX_2"],
+            "reviewer_cause": ["", ""],
+            "reviewer_notes": ["", ""],
+            "reviewed": [False, False],
+        }
+    )
+    sample = pd.DataFrame(
+        {
+            "fold": [0, 1],
+            "item_id": ["ITEM_A", "ITEM_B"],
+            "store_id": ["CA_1", "TX_2"],
+            "stockout_zero_inflation": ["True", "False"],
+            "promo_price_spike": ["False", "False"],
+            "holiday_event_shift": ["False", "True"],
+            "cold_start_new_item": ["False", "False"],
+            "outlier_bulk_order": ["False", "False"],
+            "notes": ["note A from sample", "note B from sample"],
+            "reviewed": ["True", "False"],
+        }
+    )
+    # 1) Khi `filled` bị đảo thứ tự dòng (vd sắp xếp trong Excel), nhãn vẫn gắn đúng SKU.
+    shuffled_filled = pd.DataFrame(
+        {
+            "fold": [1, 0],
+            "item_id": ["ITEM_B", "ITEM_A"],
+            "store_id": ["TX_2", "CA_1"],
+            "reviewer_cause": ["phản ứng trễ", "hết hàng"],
+            "reviewer_notes": ["note B filled", "note A filled"],
+            "reviewed": ["True", "True"],
+        }
+    )
+    merged_keyed = merge_preserved_reviews(review, sample, shuffled_filled)
+    assert list(merged_keyed["reviewer_cause"]) == ["hết hàng", "phản ứng trễ"]
+    assert list(merged_keyed["reviewer_notes"]) == ["note A filled", "note B filled"]
+    assert list(merged_keyed["reviewed"]) == [True, True]
+
+    # 2) Khi chưa có `ra_soat_100_mau.csv` (`filled=None`), phải giữ phần đã rà soát trong `sample`.
+    merged_fallback = merge_preserved_reviews(review, sample, filled=None)
+    assert list(merged_fallback["reviewer_cause"]) == ["hết hàng", ""]
+    assert list(merged_fallback["reviewer_notes"]) == ["note A from sample", ""]
+    assert list(merged_fallback["reviewed"]) == [True, False]
 
 
 def test_stage_b_report_consistency_checks() -> None:
-    """Bảo đảm các lỗi tài liệu GĐ B (MA28, RAM kép, 0/100, placeholder MSSV) đã được sửa."""
+    """Bảo đảm các lỗi tài liệu GĐ B (MA28, RAM kép, 0/100, MSSV, Smooth) đã được sửa."""
     paths = M5Paths.from_root()
     bao_cao = (paths.reports_dir / "bao_cao_E08" / "BAO_CAO.md").read_text(encoding="utf-8")
     tv3 = (paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.md").read_text(encoding="utf-8")
@@ -1164,15 +1269,24 @@ def test_stage_b_report_consistency_checks() -> None:
 
     # Mục 4.6 BAO_CAO.md phải có 1,188 cho MA28 (không còn dấu '—').
     assert "| Trung bình 28 ngày (MA28) | 1,118 | 1,188 |" in bao_cao
-    # Không còn trạng thái 0/100 hay chưa rà soát ở cả 3 báo cáo.
+    # Không còn trạng thái 0/100 hay chưa rà soát ở cả 3 báo cáo, và Smooth khớp 0,942.
     for text in (bao_cao, tv3, card):
         assert "(0/100)" not in text
         assert "100/100" in text
         assert "chưa được người rà soát xác nhận" not in text
         assert "chưa có người rà soát" not in text
+        assert "Smooth 0,942" in text
+        assert "Smooth 0,943" not in text
     assert "chưa được rà soát bằng mắt" not in tv3
     # MODEL_CARD Mục 4 phải nêu rõ cả hai ngưỡng Peak RAM (Colab & cục bộ).
     sec4 = card.split("## 4.")[1].split("## 5.")[0]
     assert "12.288 MB" in sec4 and "24.576 MB" in sec4
     # Đầu BAO_CAO_TV3.md phải đánh dấu rõ placeholder Họ tên, MSSV.
     assert "CHƯA ĐIỀN" in tv3.splitlines()[7]
+    # Notebook 02 Cell 13 phải có đủ cả text/plain và text/html với 100 / 100.
+    nb_path = paths.root / "notebooks" / "02-error-analysis.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    cell13_outputs = nb["cells"][13]["outputs"]
+    assert "100 / 100" in "".join(cell13_outputs[0]["text"])
+    assert "text/html" in cell13_outputs[1]["data"]
+    assert "text/plain" in cell13_outputs[1]["data"]
