@@ -1,0 +1,11 @@
+group,cause,suggested_count,reviewed_count,delta,confirmed_from_suggested,newly_added,removed_false_positive,n_reviewed,n_total
+taxonomy_5,hết hàng,8,21,13,8,13,0,100,100
+taxonomy_5,giảm giá,0,0,0,0,0,0,100,100
+taxonomy_5,lễ/SNAP,31,12,-19,11,1,20,100,100
+taxonomy_5,SKU mới,1,1,0,1,0,0,100,100
+taxonomy_5,đơn mua sỉ,3,4,1,3,1,0,100,100
+taxonomy_5,(không thuộc 5 nhóm chuẩn),64,64,0,53,11,11,100,100
+non_taxonomy,phản ứng trễ,0,19,19,0,10,0,100,100
+non_taxonomy,đổi mức nhu cầu,0,8,8,0,8,0,100,100
+non_taxonomy,dự báo thấp hệ thống,0,12,12,0,12,0,100,100
+non_taxonomy,dao động từng ngày,0,34,34,0,34,0,100,100

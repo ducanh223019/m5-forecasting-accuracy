@@ -5,7 +5,7 @@
 | Mục | Nội dung |
 | :-- | :-- |
 | Thành viên | TV3, Evaluation, XAI & Demo |
-| Họ tên, MSSV | ……………………………… |
+| Họ tên, MSSV | **[CHƯA ĐIỀN — ĐIỀN HỌ TÊN & MSSV TRƯỚC KHI NỘP]** |
 | Mã nguồn phụ trách | `evaluate.py`, `stage5.py`, `demo.py`, `tests/test_behavior.py`, `notebooks/02-error-analysis.ipynb`, `models/MODEL_CARD.md` |
 | Mô hình được đánh giá | `E08`, XGBoost với hàm mất mát Tweedie |
 
@@ -197,21 +197,22 @@ Chia các chuỗi theo lượng bán 28 ngày gần nhất so với 28 ngày tr�
 
 ### 6.3 Một trăm lỗi lớn nhất
 
-Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. 100 mẫu chỉ gồm 27 mặt hàng; bốn mặt hàng `HOBBIES_1_354`, `HOBBIES_1_158`, `FOODS_3_120`, `FOODS_1_096` chiếm 63 mẫu.
+Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. 100 mẫu chỉ gồm 27 mặt hàng; bốn mặt hàng `HOBBIES_1_354`, `HOBBIES_1_158`, `FOODS_3_120`, `FOODS_1_096` chiếm 63 mẫu. **Đã hoàn tất rà soát 100/100 mẫu** (`reviewed = True`, đồng bộ giữa `reports/bao_cao_E08/bang/ra_soat_100_mau.csv` và `reports/stage5_error_sample_100.csv`; bảng tổng hợp ở `reports/bao_cao_E08/bang/tong_hop_ra_soat_100_mau.csv`).
 
-| Nguyên nhân do luật gợi ý | Số mẫu |
-| :-- | :-: |
-| Lễ hoặc SNAP | 31 |
-| Hết hàng | 8 |
-| Đơn mua sỉ | 3 |
-| Mặt hàng mới | 1 |
-| Giảm giá | 0 |
-| Không có nhãn | 64 |
+| Nguyên nhân chuẩn M5 (một mẫu có thể nhiều nhãn) | Luật gợi ý | Sau rà soát (100/100) | Chênh lệch |
+| :-- | :-: | :-: | :-: |
+| Hết hàng | 8 | **21** | +13 |
+| Lễ hoặc SNAP | 31 | **12** | −19 |
+| Đơn mua sỉ | 3 | **4** | +1 |
+| Mặt hàng mới | 1 | **1** | 0 |
+| Giảm giá | 0 | **0** | 0 |
+| Không thuộc 5 nhóm chuẩn | 64 | **64** | 0 |
 
-**Các nhãn này do luật tự động gợi ý, chưa được người rà soát xác nhận**, và một mẫu có thể có nhiều nhãn.
+Trong **64 mẫu không thuộc 5 nhóm chuẩn**, rà soát tách rõ: **34** `dao động từng ngày`, **12** `dự báo thấp hệ thống` (tập trung ở `FOODS` bán nhanh như `FOODS_3_511@CA_1`), **10** thuần `phản ứng trễ` (**19** mẫu nếu tính cả các ca kết hợp với hết hàng/lễ/SKU mới), và **8** `đổi mức nhu cầu` đột ngột trong kỳ.
 
-- Nhãn lễ/SNAP phần lớn là trùng hợp: dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn 18,6–20,9% cửa sổ, so với 22,3% ở lịch thật.
-- Luật hết hàng chỉ tính từ 7 ngày 0 liên tiếp, nên có thể bỏ sót các đợt đứt bán ngắn.
+- **Xác nhận giả dược lễ/SNAP:** Dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn 18,6–20,9% cửa sổ (so với 22,3% ở lịch thật). Rà soát tay loại **20/31** nhãn trùng hợp (7 ca thực chất là hết hàng rơi vào ngày SNAP/lễ, 3 ca phản ứng trễ, `#11` đơn mua sỉ, `#14` SKU mới và 8 ca dao động ngẫu nhiên), chỉ giữ 11 ca thật và bổ sung `#3` (tụt bán sát Giáng sinh `23–24/12`).
+- **Luật hết hàng `>= 7` ngày bỏ sót nhiều đợt đứt bán ngắn:** Trong 11 mẫu đứt bán 3–6 ngày (`#2, #8, #15, #28, #30, #37, #45, #48, #51, #59, #94`), **8/11 mẫu là hết hàng thật** (gồm bộ ba `#45, #51, #59` mở đầu đợt hết hàng chuỗi `FOODS_3_120` kéo dài 16 ngày sang fold 3); 3 mẫu còn lại (`#15, #30, #94`) không phải hết hàng. Ngoài ra rà soát phát hiện thêm `#70` (đứt bán 13 ngày bị bỏ sót do `nz=61% < 70%`), 2 ca đứt ngắn 2 ngày tốc độ cao (`#10, #43`) và 2 ca di chứng hết hàng kỳ trước (`#22, #96`).
+- **Đơn mua sỉ:** Bổ sung `#11` (`FOODS_3_120@TX_2` bùng `130–141` cái ngày `14–15/12`, bị luật bỏ sót vì trùng `Chanukah End`). Giảm giá giữ `0/100` (duy nhất `#65` giảm `-20,1%` nhưng đang hết hàng `a=0`).
 
 ![Cận trên cải thiện theo nguyên nhân](../bao_cao_E08/hinh/stage5_cause_ceilings.png)
 
@@ -297,7 +298,7 @@ Mỗi tuần chỉ 0,7–1,7% mức giá thay đổi nên mô hình học đư�
 
 ### 9.2 Kiểm thử tự động
 
-`pytest -q` qua 117/117, trong đó 45 test ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi, hợp đồng đầu vào của demo và việc dự báo trong demo trùng dự báo đã chấm trên Test.
+`pytest -q` qua 124/124 (0 warnings), trong đó 49 test ở `tests/test_behavior.py`: công thức RMSSE/WRMSSE, tổng hợp 12 cấp, kiểm định thống kê, hành vi, hợp đồng đầu vào của demo, việc dự báo trong demo trùng dự báo đã chấm trên Test, đồng bộ rà soát 100/100 mẫu lỗi và tính nhất quán báo cáo.
 
 ## 10. Demo sản phẩm
 
@@ -313,7 +314,7 @@ Demo Gradio chạy tại chỗ, đã thử khi chặn mạng ngoài.
 python -m m5_forecasting.demo      # mở http://127.0.0.1:7860
 ```
 
-Cần có `reports/final_E08/e08_final.ubj` và `features_test.npy` (khoảng 126 MB, không nằm trong Git).
+Cần có `reports/final_E08/e08_final.ubj`. Nếu file `features_test.npy` (khoảng 126 MB, không nằm trong Git) chưa có sẵn trên đĩa, `demo.py` tự động tái dựng nhân quả đúng ma trận đặc trưng trong RAM chỉ từ `d_1..d_1913` (không đọc nhãn Test, khớp dự báo Test đã khóa trong `3,8×10⁻⁶`).
 
 **Kịch bản khoảng 2 phút:**
 
@@ -359,7 +360,7 @@ Intel Core i9-14900K, 30,6 GB RAM. Thời gian train gồm dựng đặc trưng,
 | `E09` | 933,5 | 16.039 | 0,17 / 0,18 | 636 |
 | `E10`, đầu-cuối | **3.270,9** | 19.621 | 0,38 / 0,42 | 861 |
 
-Trên CPU, `E08` train chậm hơn `E09` khoảng 2,5 lần nhưng dự báo nhanh nhất trong các mô hình có học. Mỗi mô hình chỉ đo một lượt train; `E08` bị dừng hai lần do gần hết RAM rồi chạy tiếp, nên số của nó có thể hơi cao.
+Trên CPU, `E08` train chậm hơn `E09` khoảng 2,5 lần nhưng dự báo nhanh nhất trong các mô hình có học. Mỗi mô hình chỉ đo một lượt train; `E08` bị dừng hai lần do gần hết RAM rồi chạy tiếp từ fold đã lưu, nên số `2.297,8 s` có thể hơi cao. Bảng đo đồng bộ trên `i9-14900K` được giữ nguyên để so sánh công bằng cả 5 mô hình trên cùng phần cứng, không ghi đè riêng `E08` từ CPU khác.
 
 ### 11.3 Thời gian dự báo
 
@@ -394,7 +395,6 @@ Mô hình cuối (`d_1..d_1913`, CPU, 212 cây) train trong **336,4 giây**, RAM
 4. Phản ứng trễ khi nhu cầu vừa thay đổi.
 5. Không phân biệt được hết hàng với không có khách mua vì dữ liệu không có tồn kho. Nếu dùng dự báo để nhập hàng, điều này có thể tạo vòng lặp khiến thiếu hàng nặng thêm.
 6. SHAP không phải quan hệ nhân quả; khớp với EDA không chứng minh mô hình đúng.
-7. 100 mẫu lỗi chưa được rà soát bằng mắt.
 
 **Hướng cải thiện**, chưa thử nghiệm trừ đề xuất đầu:
 

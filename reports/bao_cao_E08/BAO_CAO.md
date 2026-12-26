@@ -199,7 +199,7 @@ Tập Test `d_1914..d_1941` (25/04 đến 22/05/2016) được mở **một lầ
 | :-- | :-: | :-: |
 | **`E08`** | **0,674** | 0,668 |
 | Seasonal Naive (`E00`) | 0,913 | 1,124 |
-| Trung bình 28 ngày (MA28) | 1,118 | — |
+| Trung bình 28 ngày (MA28) | 1,118 | 1,188 |
 
 - `E08` thấp hơn Seasonal Naive 26,1% và thấp hơn MA28 39,7%, tốt hơn cả hai ở đủ 12 cấp.
 - Điểm Test sát trung bình kiểm định, nhưng kém fold 4 (0,550), fold gần Test nhất.
@@ -281,7 +281,7 @@ Mục 6.5 thử một cách khắc phục.
 
 ### 6.3 Một trăm lỗi lớn nhất
 
-Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. Bảng đầy đủ: [`bang/ra_soat_100_mau.csv`](bang/ra_soat_100_mau.csv). Biểu đồ từng mẫu: Phụ lục A.
+Lấy 20 chuỗi đóng góp nhiều nhất vào WRMSSE cấp 12 ở mỗi fold. Bảng đầy đủ: [`bang/ra_soat_100_mau.csv`](bang/ra_soat_100_mau.csv) (đồng bộ với [`../stage5_error_sample_100.csv`](../stage5_error_sample_100.csv)); bảng tổng hợp số liệu: [`bang/tong_hop_ra_soat_100_mau.csv`](bang/tong_hop_ra_soat_100_mau.csv). Biểu đồ từng mẫu: Phụ lục A.
 
 **Lỗi tập trung vào ít sản phẩm:** 100 mẫu chỉ gồm 27 mặt hàng và 43 cặp mặt hàng × cửa hàng. Bốn mặt hàng `HOBBIES_1_354` (19), `HOBBIES_1_158` (17), `FOODS_3_120` (14) và `FOODS_1_096` (13) chiếm 63 mẫu.
 
@@ -294,21 +294,32 @@ Hình dạng của lỗi:
 | Dự báo cao cả kỳ | 5 | Từ nửa sai số trở lên do lệch mức, thực tế thấp hơn |
 | Một ngày đột biến | 2 | Một ngày chiếm từ nửa sai số trở lên |
 
-Nguyên nhân do luật tự động gợi ý (một mẫu có thể có nhiều nhãn):
+> **Đã hoàn tất rà soát 100/100 mẫu** (`reviewed = True` ở cả hai file CSV), đối chiếu trực tiếp dữ liệu bán và giá 56 ngày trước + 28 ngày kiểm định cùng 10 trang biểu đồ Phụ lục A.
 
-| Nguyên nhân gợi ý | Số mẫu |
-| :-- | :-: |
-| Lễ hoặc SNAP | 31 |
-| Hết hàng | 8 |
-| Đơn mua sỉ | 3 |
-| Mặt hàng mới | 1 |
-| Giảm giá | 0 |
-| Không có nhãn nào | 64 |
+So sánh nhãn 5 nhóm nguyên nhân chuẩn M5 giữa **luật tự động gợi ý** và **sau rà soát thủ công** (một mẫu có thể mang nhiều nhãn; `#7` và `#31` mang đồng thời `lễ/SNAP` và `đơn mua sỉ`):
 
-> **Các nhãn này chưa được người rà soát xác nhận (0/100).** Không trích dẫn như kết luận.
+| Nguyên nhân chuẩn M5 | Luật gợi ý | Sau rà soát (100/100) | Chênh lệch | Ghi nhận chính từ rà soát |
+| :-- | :-: | :-: | :-: | :-- |
+| Hết hàng | 8 | **21** | +13 | Giữ 8/8; bổ sung 8/11 ca đứt bán ngắn 3–6 ngày, `#70` (13 ngày 0 bị bỏ sót do `nz=61% < 70%`), 2 ca đứt ngắn 2 ngày tốc độ cao (`#10, #43`) và 2 ca di chứng hết hàng kỳ trước (`#22, #96`) |
+| Lễ hoặc SNAP | 31 | **12** | −19 | Giữ 11, thêm `#3` (tụt bán sát Giáng sinh `23–24/12`); **loại 20/31 nhãn trùng hợp** (7 ca thực chất là hết hàng rơi vào ngày SNAP/lễ, 3 ca phản ứng trễ, 1 ca đơn mua sỉ `#11`, 1 ca SKU mới `#14`, 8 ca dao động ngày thường) |
+| Đơn mua sỉ | 3 | **4** | +1 | Giữ `#7, #31, #94`; bổ sung `#11` (`FOODS_3_120@TX_2` bùng `130–141` cái ngày `14–15/12`, bị luật bỏ sót do trùng `Chanukah End`) |
+| Mặt hàng mới | 1 | **1** | 0 | Xác nhận `#14` (`FOODS_2_029@CA_2`, chỉ 44 ngày mở bán) |
+| Giảm giá | 0 | **0** | 0 | Xác nhận 0/100 (duy nhất `#65` giảm giá `-20,1%` nhưng rơi đúng đợt hết hàng `a=0`) |
+| Không thuộc 5 nhóm chuẩn | 64 | **64** | 0 | 11 mẫu chuyển vào 5 nhóm chuẩn, 11 mẫu loại nhãn `lễ/SNAP` trùng hợp chuyển ra |
 
-- **Nhãn lễ/SNAP phần lớn là trùng hợp.** Khi dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn cho 18,6–20,9% cửa sổ, gần bằng 22,3% ở lịch thật.
-- **Luật hết hàng có thể bỏ sót.** Luật chỉ tính từ 7 ngày 0 liên tiếp. Trong 99 mẫu bán từ 28 cái trở lên, có 11 mẫu bị đứt bán 3–6 ngày mà không được gắn nhãn hết hàng. Nên xem các mẫu này trước: #2, #8, #15, #28, #30, #37, #45, #48, #51, #59, #94.
+Phân rã nguyên nhân thực của **64 mẫu không thuộc 5 nhóm chuẩn** (và tổng số lượt xuất hiện khi tính cả các mẫu kết hợp với 5 nhóm chuẩn):
+
+| Nguyên nhân ngoài 5 nhóm chuẩn | Chỉ thuộc nhóm ngoài (trong 64 mẫu) | Tổng lượt xuất hiện (cả 100 mẫu) | Ví dụ điển hình |
+| :-- | :-: | :-: | :-- |
+| Dao động từng ngày | 34 | 34 | `#12, #44, #57, #81, #91` (tổng 28 ngày sát, nhiễu theo ngày) |
+| Dự báo thấp hệ thống | 12 | 12 | `FOODS_3_511@CA_1` (`#18, #32, #54, #73`), `FOODS_3_120@CA_3` (`#29`) |
+| Phản ứng trễ (`lag >= 28`) | 10 | **19** | Thuần: `#5, #36, #40, #60, #84, #86`; kèm nhóm chuẩn: `#22, #28, #95, #96, #99` |
+| Đổi mức nhu cầu đột ngột | 8 | 8 | `#15` (+134%), `#71` (−68%), `#72` (+108%), `#88` (−62%), `#100` (−50%) |
+
+- **Kiểm chứng trực tiếp giả dược lễ/SNAP:** Khi dời lịch sự kiện đi 7–21 ngày, luật vẫn gắn nhãn cho 18,6–20,9% cửa sổ (so với 22,3% ở lịch thật). Rà soát 100 mẫu xác nhận trực tiếp điều này: **20/31 (64,5%)** nhãn `lễ/SNAP` do luật gợi ý là trùng hợp; 12 ca thật chủ yếu là sóng SNAP đầu tháng tại `WI_2` (`#7, #30, #31, #49, #58, #74, #97, #99`), SuperBowl (`#56`) và tuần Giáng sinh–Tết Dương lịch (`#1, #3, #6`).
+- **Kết quả kiểm tra 11 mẫu đứt bán ngắn 3–6 ngày (`#2, #8, #15, #28, #30, #37, #45, #48, #51, #59, #94`):**
+  - **8/11 mẫu được xác nhận là hết hàng:** `#2` (`24–28/12`, 5 ngày, 56% SSE), `#8` (`15–18/12` & `24–29/12`, 71% SSE), `#28` (12 ngày 0, hai đợt 3 ngày, 69% SSE), `#37` (`18–21/01`, 4 ngày, kèm di chứng `#8`), `#48` (`02–04/02`, 3 ngày, 50% SSE), và đặc biệt bộ ba `#45, #51, #59` (`FOODS_3_120` tại `CA_3, CA_2, TX_3`, cùng đứt `26–28/02` — chính là 3 ngày mở đầu của đợt hết hàng toàn chuỗi `FOODS_3_120` kéo dài 16 ngày sang fold 3 ở `#65, #67, #69, #70, #80`).
+  - **3/11 mẫu không phải hết hàng:** `#15` (3 ngày 0 đầu kỳ chỉ chiếm 3% SSE, 97% SSE là đổi mức nhu cầu tăng gần gấp 3), `#30` (4 ngày 0 đầu kỳ là đáy tự nhiên giữa hai sóng SNAP WI, 65% SSE là sóng SNAP `11–15/01` + lệch pha 28 ngày), và `#94` (SKU bán thưa tự nhiên `1,2` cái/ngày, `nz=34%`, lỗi chính là đột biến cuối kỳ `23–24/04`).
 
 ### 6.4 Sửa từng nguyên nhân thì được bao nhiêu
 
@@ -488,6 +499,7 @@ Bốn ca còn lại: [fold 0](hinh/stage5_shap_waterfall_fold_0.png), [fold 1](h
 | Dự báo toàn bộ 30.490 chuỗi × 28 ngày | 175 ms |
 
 - Thời gian huấn luyện đạt ngưỡng 2.700 giây. RAM vượt ngưỡng 12.288 MB của Colab nhưng đạt ngưỡng 24.576 MB của máy cục bộ.
+- **Giới hạn phép đo CPU của `E08`:** trong lượt đo đồng bộ trên `i9-14900K` (`30,6 GB` RAM), `E08` bị dừng hai lần do gần hết RAM rồi chạy tiếp từ fold đã lưu, nên tổng `2.297,8 s` có thể hơi cao. Bảng đo trên cùng một máy này được giữ nguyên (không ghi đè riêng `E08` bằng số đo trên CPU khác để bảo toàn so sánh công bằng với `E00, E01, E09, E10`).
 - Mô hình đang dùng trong báo cáo được huấn luyện trên GPU, mất 595,6 giây. Bản huấn luyện lại bằng CPU đạt WRMSSE 0,676, hơi khác bản GPU.
 - `E08-W` cần train thêm 15 mô hình (3 tuần × 5 fold), mất khoảng 18 phút trên RTX 5070 Ti.
 - Mô hình cuối (`d_1..d_1913`, CPU): huấn luyện 336,4 giây, **RAM đỉnh 17.079 MB** (vượt 12.288 MB, đạt 24.576 MB), dự báo 1 mặt hàng × 28 ngày 0,21 ms (p95: 0,32 ms).
@@ -517,8 +529,9 @@ Xếp theo mức ưu tiên. Trừ đề xuất 1, các đề xuất này **chưa
 
 ## 13. Việc còn lại
 
-1. **Rà soát 100 mẫu lỗi:** mở biểu đồ ở Phụ lục A, điền cột `reviewer_cause` và `reviewer_notes` trong `bang/ra_soat_100_mau.csv`. Chạy lại script không làm mất phần đã điền.
+1. **Rà soát 100 mẫu lỗi:** đã hoàn tất **100/100** mẫu (`reviewed = True`), đồng bộ giữa `bang/ra_soat_100_mau.csv` và `../stage5_error_sample_100.csv`, bảng tổng hợp tại `bang/tong_hop_ra_soat_100_mau.csv`. Chạy lại script không làm mất phần đã điền.
 2. **Demo:** đã nối với mô hình cuối; chạy bằng `python -m m5_forecasting.demo`.
+3. **Thử nghiệm cải tiến trên 5-fold CV (Giai đoạn C):** thử nghiệm 1 biến/lần các đề xuất ở Mục 12 (đặc trưng xu hướng `lag >= 28`, cờ nghi hết hàng nhân quả, tương tác sự kiện × ngành hàng, ràng buộc đơn điệu chỉ trên biến giảm giá tương đối và tối ưu RAM đỉnh).
 
 Tập Test đã mở, nên không chỉnh mô hình dựa trên kết quả ở mục 4.6.
 
@@ -551,7 +564,7 @@ python -m m5_forecasting.final_test open   # đã mở ngày 25/12/2026, chạy 
 | WRMSSE của MA28 và điểm 12 cấp | `bang/wrmsse_moc_so_sanh.csv` |
 | Độ lệch theo xu hướng | `bang/do_lech_theo_xu_huong.csv` |
 | Từng sự kiện | `bang/su_kien_eda_shap.csv` |
-| 100 mẫu lỗi | `bang/ra_soat_100_mau.csv` |
+| 100 mẫu lỗi & tổng hợp rà soát | `bang/ra_soat_100_mau.csv`, `bang/tong_hop_ra_soat_100_mau.csv` |
 | Kiểm định, ablation, SHAP, kiểm thử hành vi | `../stage5_*.csv` |
 | Nhật ký thí nghiệm `E00–E10` | `../experiments.csv` |
 | Đặc điểm dữ liệu | `../../notebooks/01-eda.ipynb` |

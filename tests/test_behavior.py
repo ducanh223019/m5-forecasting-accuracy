@@ -1110,3 +1110,69 @@ def test_tv3_modules_import_without_stage4_and_benchmark_helpers_cross_platform(
     (out_dir / "ket_qua_test.json").write_text("{}", encoding="utf-8")
     with pytest.raises(SystemExit, match="already opened"):
         final_mod.open_test(fake_paths)
+
+
+def test_error_review_100_samples_synced_and_summarized() -> None:
+    """100/100 mẫu lỗi phải đã rà soát, đồng bộ giữa 2 CSV và khớp bảng tổng hợp."""
+    from m5_forecasting.report_e08 import (
+        CAUSE_LABELS,
+        NON_TAXONOMY_CAUSES,
+        _parse_cause_tokens,
+        summarize_review_table,
+    )
+
+    paths = M5Paths.from_root()
+    st_path = paths.reports_dir / "stage5_error_sample_100.csv"
+    ra_path = paths.reports_dir / "bao_cao_E08" / "bang" / "ra_soat_100_mau.csv"
+    sum_path = paths.reports_dir / "bao_cao_E08" / "bang" / "tong_hop_ra_soat_100_mau.csv"
+    if not (st_path.is_file() and ra_path.is_file() and sum_path.is_file()):
+        pytest.skip("error review artifacts not generated")
+
+    st = pd.read_csv(st_path, keep_default_na=False)
+    ra = pd.read_csv(ra_path, keep_default_na=False)
+    summary_disk = pd.read_csv(sum_path)
+
+    assert len(st) == 100 and len(ra) == 100
+    assert (st["item_id"].values == ra["item_id"].values).all()
+    assert (st["store_id"].values == ra["store_id"].values).all()
+    assert (st["fold"].astype(int).values == ra["fold"].astype(int).values).all()
+
+    assert (st["reviewed"].astype(str) == "True").all()
+    assert (ra["reviewed"].astype(str) == "True").all()
+    assert (ra["reviewer_cause"].astype(str).str.strip() != "").all()
+    assert (ra["reviewer_notes"].astype(str).str.strip() != "").all()
+    assert (st["notes"].values == ra["reviewer_notes"].values).all()
+
+    allowed = set(CAUSE_LABELS.values()) | set(NON_TAXONOMY_CAUSES)
+    for i in range(100):
+        tokens = _parse_cause_tokens(ra.loc[i, "reviewer_cause"])
+        assert tokens and tokens <= allowed
+        for col, label in CAUSE_LABELS.items():
+            assert (label in tokens) == (str(st.loc[i, col]) == "True")
+
+    recomputed = summarize_review_table(ra)
+    pd.testing.assert_frame_equal(recomputed, summary_disk)
+    assert int(recomputed["n_reviewed"].iloc[0]) == 100
+
+
+def test_stage_b_report_consistency_checks() -> None:
+    """Bảo đảm các lỗi tài liệu GĐ B (MA28, RAM kép, 0/100, placeholder MSSV) đã được sửa."""
+    paths = M5Paths.from_root()
+    bao_cao = (paths.reports_dir / "bao_cao_E08" / "BAO_CAO.md").read_text(encoding="utf-8")
+    tv3 = (paths.reports_dir / "bao_cao_tv3" / "BAO_CAO_TV3.md").read_text(encoding="utf-8")
+    card = (paths.models_dir / "MODEL_CARD.md").read_text(encoding="utf-8")
+
+    # Mục 4.6 BAO_CAO.md phải có 1,188 cho MA28 (không còn dấu '—').
+    assert "| Trung bình 28 ngày (MA28) | 1,118 | 1,188 |" in bao_cao
+    # Không còn trạng thái 0/100 hay chưa rà soát ở cả 3 báo cáo.
+    for text in (bao_cao, tv3, card):
+        assert "(0/100)" not in text
+        assert "100/100" in text
+        assert "chưa được người rà soát xác nhận" not in text
+        assert "chưa có người rà soát" not in text
+    assert "chưa được rà soát bằng mắt" not in tv3
+    # MODEL_CARD Mục 4 phải nêu rõ cả hai ngưỡng Peak RAM (Colab & cục bộ).
+    sec4 = card.split("## 4.")[1].split("## 5.")[0]
+    assert "12.288 MB" in sec4 and "24.576 MB" in sec4
+    # Đầu BAO_CAO_TV3.md phải đánh dấu rõ placeholder Họ tên, MSSV.
+    assert "CHƯA ĐIỀN" in tv3.splitlines()[7]

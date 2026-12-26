@@ -16,7 +16,7 @@ Tạo bằng `python -m m5_forecasting.benchmark`; bảng gốc là các file `b
 - **Chuẩn bị khi mở ứng dụng** (một lần, trung vị 3 lượt): nạp dữ liệu 5,5 s và dựng đặc trưng 12,5 s.
 - **RAM đỉnh cao hơn `experiments.csv`** vì ở đây lấy mức đỉnh do hệ điều hành ghi, gồm cả nạp dữ liệu; lượt gốc của `E08` và `E09` chỉ lấy mẫu tại vài thời điểm. `E08` và `E09` đều vượt 12.288 MB, đạt mức 24.576 MB cho máy cục bộ.
 - **Độ chính xác lấy theo mô hình đã lưu của TV2 (`experiments.csv`), không theo lượt đo này.** Train lại cho cùng WRMSSE ở `E00`, `E01` và gần như bằng ở `E09` (0,6808 so với 0,6807). `E08` lệch rõ hơn: CPU 0,6757, GPU 0,6683.
-- **Giới hạn của phép đo:** mỗi mô hình chỉ huấn luyện một lượt, trong khi máy có vài tiến trình nền. `E08` bị dừng hai lần do gần hết RAM và chạy tiếp từ fold đã lưu; thời gian là tổng của 5 fold hoàn tất, có thể hơi cao vì thiếu RAM.
+- **Giới hạn của phép đo:** mỗi mô hình chỉ huấn luyện một lượt, trong khi máy có vài tiến trình nền. `E08` bị dừng hai lần do gần hết RAM và chạy tiếp từ fold đã lưu; thời gian là tổng của 5 fold hoàn tất, có thể hơi cao vì thiếu RAM. Bảng đo đồng bộ trên `i9-14900K` được giữ nguyên toàn bộ (không ghi đè riêng dòng `E08` từ máy có CPU khác như `AMD Ryzen 7 7840H` với `18,5 GB` RAM trống < đỉnh `19,6 GB`, nhằm tránh làm sai lệch so sánh cùng phần cứng giữa 5 mô hình); các phép đo Peak RAM mới sau khi tối ưu bộ nhớ sẽ được ghi nhận riêng ở Giai đoạn C.
 
 ## So với lượt chạy gốc của TV2
 

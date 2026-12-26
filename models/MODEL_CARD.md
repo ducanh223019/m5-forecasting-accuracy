@@ -42,7 +42,7 @@
 - **1 Chỉ số Tối ưu hóa (Optimizing Metric):** **Hierarchical WRMSSE (12 levels)** — trọng số đô-la tính nghiêm ngặt trên 28 ngày cuối của tập **Train** thuộc từng fold (`L2` anti-leakage), mỗi cấp chiếm đúng $1/12$ tổng trọng số.
 - **3 Chỉ số Ngưỡng Thỏa Mãn (Satisficing Metrics):**
   1. Thời gian huấn luyện 5-fold CV: `< 45 phút` (`<= 2700 s`).
-  2. Bộ nhớ đỉnh (`Peak RAM`): `< 12 GB` (`<= 12288 MB`).
+  2. Bộ nhớ đỉnh (`Peak RAM`): chuẩn Google Colab `<= 12.288 MB` (`12 GB`, `configs/base.yaml`); chuẩn máy cục bộ `<= 24.576 MB` (`24 GB`, `configs/local.yaml`).
   3. Ràng buộc vật lý & Cold-start: $\min(\hat{y}) \ge 0.0$, không `NaN/Inf`, sai số cold-start $\le 1.25\times$ Seasonal Naive.
 
 ---
@@ -69,7 +69,8 @@ Số liệu tính trên OOF của 5 fold (`d_1774..d_1913`), tạo bằng `pytho
 
 - **Chưa chứng minh được `E10` tốt hơn `E08`:** hiệu −0,0033, CI 95% [−0,052; +0,046], thắng 3/5 fold, p = 0,51. `E10` thua ở fold 4 (0,592 so với 0,550), fold gần Test nhất.
 - **Wilcoxon trên 5 fold** có p nhỏ nhất là 0,0625 nên không dùng để kết luận ở mức 0,05.
-- **Chi phí của `E10`** tính đầu-cuối (`E08` + `E09` + bước blend), vượt ngưỡng 2.700 s. RAM đỉnh của `E08` vượt ngưỡng 12.288 MB trong `configs/base.yaml`, nhưng đạt mức 24.576 MB cho máy cục bộ.
+- **Chi phí của `E10`** tính đầu-cuối (`E08` + `E09` + bước blend), vượt ngưỡng 2.700 s. RAM đỉnh của `E08` vượt ngưỡng 12.288 MB trong `configs/base.yaml`, nhưng đạt mức 24.576 MB cho máy cục bộ (`configs/local.yaml`).
+- **Đo lại đồng bộ trên CPU (`Intel Core i9-14900K`, `30,6 GB` RAM):** `E08` mất `2.297,8 s`, RAM đỉnh `19.621 MB` (bị dừng 2 lần do gần hết RAM rồi chạy tiếp từ fold đã lưu nên thời gian có thể hơi cao; bảng giữ nguyên trên cùng phần cứng để so công bằng với `E00/E01/E09/E10` — chi tiết ở `reports/benchmark_local/README.md`).
 - **Điểm OOF hơi lạc quan** vì `E08` dừng sớm trên chính fold kiểm định.
 - OOF của `E08` được lưu trước khi có bước đặt 0 cho SKU chưa mở bán; áp bước này làm trung bình đổi +0,00005.
 
@@ -86,7 +87,8 @@ RMSSE cấp 12 có trọng số doanh thu của `E08`:
 | Cấp phân cấp (WRMSSE) | Cấp 1: 0,412 · Cấp 12: 1,043 |
 
 ### 6.3 Phân tích lỗi, ablation, SHAP và CheckList
-- **100 mẫu lỗi lớn nhất** (nhãn do luật gợi ý, **chưa có người rà soát**; một mẫu có thể có nhiều nhãn): lễ/SNAP 31, hết hàng 8, đơn mua sỉ 3, cold-start 1, giảm giá 0, không nhãn nào 64. Nhãn lễ/SNAP phần lớn là trùng hợp: dời lịch đi 7–21 ngày vẫn gắn nhãn 18,6–20,9% cửa sổ, so với 22,3% ở lịch thật.
+- **100 mẫu lỗi lớn nhất (đã hoàn tất rà soát 100/100 mẫu, `reviewed = True`; một mẫu có thể mang nhiều nhãn):**
+  - *Sau rà soát thủ công (so với luật gợi ý ban đầu):* **hết hàng 21** (luật: 8; xác nhận 8/11 ca đứt bán ngắn 3–6 ngày, thêm `#70` 13 ngày 0, `#10/#43` 2 ngày 0 và `#22/#96` di chứng hết hàng kỳ trước), **lễ/SNAP 12** (luật: 31; loại 20/31 nhãn trùng hợp, khớp kết quả giả dược 18,6–20,9% vs 22,3%), **đơn mua sỉ 4** (luật: 3; thêm `#11`), **SKU mới 1** (luật: 1), **giảm giá 0** (luật: 0), **không thuộc 5 nhóm chuẩn 64** (gồm 34 dao động từng ngày, 12 dự báo thấp hệ thống, 10 thuần phản ứng trễ — tổng 19 nếu tính cả kèm nhóm chuẩn — và 8 đổi mức nhu cầu đột ngột). Bảng gốc đồng bộ ở `reports/stage5_error_sample_100.csv`, `reports/bao_cao_E08/bang/ra_soat_100_mau.csv` và `reports/bao_cao_E08/bang/tong_hop_ra_soat_100_mau.csv`.
 - **Thành phần sai số cấp 12:** khoảng 53% ngang mức nhiễu ngẫu nhiên tối thiểu (Poisson), 15% do lệch mức bán, 32% còn lại.
 - **Ablation** (hiệu WRMSSE "có − không có", âm là có ích). Bốn dòng đầu huấn luyện lại bản thu nhỏ của `E08` (1/5 số ngày thường, mọi ngày sự kiện, 250 cây, một seed); bản đủ đặc trưng đạt 0,701.
 

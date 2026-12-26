@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Any
 
 import matplotlib
 
@@ -21,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from m5_forecasting.config import M5Paths
+from m5_forecasting.evaluate import suggest_error_causes
 from m5_forecasting.stage5 import (
     GRID,
     INK,
@@ -50,6 +52,12 @@ CAUSE_LABELS = {
     "cold_start_new_item": "SKU mới",
     "outlier_bulk_order": "đơn mua sỉ",
 }
+NON_TAXONOMY_CAUSES: tuple[str, ...] = (
+    "phản ứng trễ",
+    "đổi mức nhu cầu",
+    "dự báo thấp hệ thống",
+    "dao động từng ngày",
+)
 # Hình GĐ 5 có sẵn được chép vào để thư mục báo cáo đọc được độc lập.
 REUSED_FIGURES = (
     "stage5_level_scores.png",
@@ -277,17 +285,146 @@ def build_event_table(
     return pd.DataFrame(rows)
 
 
+def _compute_suggested_flags(
+    sample: pd.DataFrame, truth: np.ndarray, pred: np.ndarray, ctx: Stage5Context
+) -> pd.DataFrame:
+    """Tính lại nhãn gợi ý tự động cho đúng 100 mẫu, không phụ thuộc cột đã sửa trong CSV."""
+    calendar = ctx.calendar_df.set_index("d").loc[ctx.day_cols]
+    event_all = calendar["event_name_1"].notna().to_numpy()
+    snap_by_state = {
+        state: calendar[f"snap_{state}"].to_numpy(dtype=bool)
+        for state in sorted(sample["state_id"].astype(str).unique())
+    }
+    frames = []
+    for fold, group in sample.groupby("fold", sort=False):
+        fold_i = int(fold)
+        split = ctx.fold_splits[fold_i]
+        tr, va = split["train_idx"], split["val_idx"]
+        pos = group["series_pos"].to_numpy(dtype=int)
+        snap_days = np.stack([snap_by_state[str(s)][va] for s in group["state_id"]])
+        flags = suggest_error_causes(
+            history=ctx.sales_mat[np.ix_(pos, tr)],
+            history_prices=ctx.price_mat[np.ix_(pos, tr)],
+            y_true=truth[fold_i, pos],
+            y_pred=pred[fold_i, pos],
+            prices=ctx.price_mat[np.ix_(pos, va)],
+            event_days=event_all[va],
+            snap_days=snap_days,
+        )
+        flags.index = group.index
+        frames.append(flags)
+    return pd.concat(frames).loc[sample.index]
+
+
+def _parse_cause_tokens(value: Any) -> set[str]:
+    """Tách chuỗi nhãn phân cách bởi `;` thành tập nhãn chuẩn hóa."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return set()
+    tokens = {part.strip() for part in str(value).split(";") if part.strip()}
+    tokens.discard("không có")
+    return tokens
+
+
+def summarize_review_table(review: pd.DataFrame) -> pd.DataFrame:
+    """Tổng hợp số mẫu theo nguyên nhân gợi ý tự động và sau khi người rà soát xác nhận."""
+    suggested_sets = [_parse_cause_tokens(v) for v in review["suggested_causes"]]
+    reviewed_flags = review["reviewed"].astype(bool).tolist() if "reviewed" in review else [
+        bool(str(v).strip()) for v in review["reviewer_cause"]
+    ]
+    reviewed_sets = [
+        _parse_cause_tokens(v) if done else set()
+        for v, done in zip(review["reviewer_cause"], reviewed_flags, strict=True)
+    ]
+    n_reviewed = int(sum(reviewed_flags))
+    taxonomy_labels = list(CAUSE_LABELS.values())
+    taxonomy_set = set(taxonomy_labels)
+    rows: list[dict[str, Any]] = []
+    for label in taxonomy_labels:
+        sug_mask = [label in s for s in suggested_sets]
+        rev_mask = [label in s for s in reviewed_sets]
+        rows.append(
+            {
+                "group": "taxonomy_5",
+                "cause": label,
+                "suggested_count": int(sum(sug_mask)),
+                "reviewed_count": int(sum(rev_mask)),
+                "delta": int(sum(rev_mask) - sum(sug_mask)),
+                "confirmed_from_suggested": int(
+                    sum(a and b for a, b in zip(sug_mask, rev_mask, strict=True))
+                ),
+                "newly_added": int(
+                    sum((not a) and b for a, b in zip(sug_mask, rev_mask, strict=True))
+                ),
+                "removed_false_positive": int(
+                    sum(a and (not b) for a, b in zip(sug_mask, rev_mask, strict=True))
+                ),
+                "n_reviewed": n_reviewed,
+                "n_total": len(review),
+            }
+        )
+    sug_none = [not (s & taxonomy_set) for s in suggested_sets]
+    rev_none = [
+        done and not (s & taxonomy_set)
+        for s, done in zip(reviewed_sets, reviewed_flags, strict=True)
+    ]
+    rows.append(
+        {
+            "group": "taxonomy_5",
+            "cause": "(không thuộc 5 nhóm chuẩn)",
+            "suggested_count": int(sum(sug_none)),
+            "reviewed_count": int(sum(rev_none)),
+            "delta": int(sum(rev_none) - sum(sug_none)),
+            "confirmed_from_suggested": int(
+                sum(a and b for a, b in zip(sug_none, rev_none, strict=True))
+            ),
+            "newly_added": int(sum((not a) and b for a, b in zip(sug_none, rev_none, strict=True))),
+            "removed_false_positive": int(
+                sum(a and (not b) for a, b in zip(sug_none, rev_none, strict=True))
+            ),
+            "n_reviewed": n_reviewed,
+            "n_total": len(review),
+        }
+    )
+    for label in NON_TAXONOMY_CAUSES:
+        rev_count = int(sum(label in s for s in reviewed_sets))
+        only_non_tax = int(
+            sum(
+                (label in s) and not (s & taxonomy_set)
+                for s in reviewed_sets
+            )
+        )
+        rows.append(
+            {
+                "group": "non_taxonomy",
+                "cause": label,
+                "suggested_count": 0,
+                "reviewed_count": rev_count,
+                "delta": rev_count,
+                "confirmed_from_suggested": 0,
+                "newly_added": only_non_tax,
+                "removed_false_positive": 0,
+                "n_reviewed": n_reviewed,
+                "n_total": len(review),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def build_review_table(
     sample: pd.DataFrame, truth: np.ndarray, pred: np.ndarray, ctx: Stage5Context
 ) -> pd.DataFrame:
-    """Bổ sung số liệu khách quan cho 100 mẫu lỗi và để trống cột dành cho người rà soát.
+    """Bổ sung số liệu khách quan cho 100 mẫu lỗi và giữ tách biệt nhãn gợi ý với nhãn rà soát.
 
     `error_form` mô tả hình dạng sai số, không phải nguyên nhân: lệch mức cả kỳ nếu
     `bias_share >= 0,5`; một ngày đột biến nếu một ngày chiếm từ nửa sai số bình phương.
     """
     calendar = ctx.calendar_df.set_index("d").loc[ctx.day_cols]
+    suggested_flags = _compute_suggested_flags(sample, truth, pred, ctx)
     rows = []
-    for number, row in enumerate(sample.itertuples(index=False), start=1):
+    for number, (row, sug_row) in enumerate(
+        zip(sample.itertuples(index=False), suggested_flags.itertuples(index=False), strict=True),
+        start=1,
+    ):
         fold, pos = int(row.fold), int(row.series_pos)
         val_idx = ctx.fold_splits[fold]["val_idx"]
         a, p = truth[fold, pos], pred[fold, pos]
@@ -303,7 +440,7 @@ def build_review_table(
         else:
             form = "dao động từng ngày"
         half = "a" if (number - 1) % 20 < 10 else "b"
-        labels = [text for name, text in CAUSE_LABELS.items() if getattr(row, name)]
+        labels = [text for name, text in CAUSE_LABELS.items() if getattr(sug_row, name)]
         rows.append(
             {
                 "no": number,
@@ -325,6 +462,7 @@ def build_review_table(
                 "suggested_causes": "; ".join(labels) or "không có",
                 "reviewer_cause": "",
                 "reviewer_notes": "",
+                "reviewed": False,
             }
         )
     return pd.DataFrame(rows)
@@ -510,7 +648,11 @@ def plot_review_pages(
             totals = f"thật {row.actual_28d:.0f}, dự báo {row.predicted_28d:.0f}"
             title = f"#{row.no}  {row.item_id} · {row.store_id}  ({totals})"
             _style_axis(ax, title, "", grid="y")
-            ax.annotate(f"{row.error_form} | máy gợi ý: {row.suggested_causes}", (0, 1),
+            if bool(getattr(row, "reviewed", False)) and str(row.reviewer_cause).strip():
+                subtitle = f"{row.error_form} | rà soát: {row.reviewer_cause}"
+            else:
+                subtitle = f"{row.error_form} | máy gợi ý: {row.suggested_causes}"
+            ax.annotate(subtitle, (0, 1),
                         xycoords="axes fraction", xytext=(0, -2), textcoords="offset points",
                         fontsize=8, color=MUTED, va="top",
                         bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
@@ -564,9 +706,17 @@ def main() -> int:
         # Không ghi đè công sức của người đã điền nhãn.
         filled = pd.read_csv(review_path, keep_default_na=False)
         for column in ("reviewer_cause", "reviewer_notes"):
-            review[column] = filled[column].to_numpy()
+            if column in filled:
+                review[column] = filled[column].to_numpy()
+        if "reviewed" in filled:
+            review["reviewed"] = (
+                filled["reviewed"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
+            )
+        else:
+            review["reviewed"] = review["reviewer_cause"].astype(str).str.strip().ne("")
     # `utf-8-sig` để Excel hiển thị đúng tiếng Việt.
     review.to_csv(review_path, index=False, encoding="utf-8-sig")
+    tables["tong_hop_ra_soat_100_mau"] = summarize_review_table(review)
     for name, table in tables.items():
         table.round(5).to_csv(table_dir / f"{name}.csv", index=False)
 
