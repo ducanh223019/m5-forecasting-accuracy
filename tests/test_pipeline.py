@@ -2162,3 +2162,427 @@ def test_gitattributes_protects_lgbm_model_lf_and_loads_cleanly() -> None:
         booster = lgb.Booster(model_file=str(sample_model))
         assert booster.num_trees() > 0
 
+
+def test_stage_c_causal_trend_ratios_exact_and_no_future_leak() -> None:
+    """Chứng minh `E11` trend ratios khớp công thức tay và bất biến trước rò rỉ `L3.1`/`L3.2`."""
+    from m5_forecasting.train import (
+        E11_TREND_RATIO_NAMES,
+        compute_causal_trend_ratios_2d,
+    )
+
+    n_days = 100
+    min_lag = 28
+    sales = np.zeros((2, n_days), dtype=np.float32)
+    # Chuỗi 0: 42 ngày đầu bán 2 cái/ngày, 14 ngày kế (ngày 42..55) tăng lên 6 cái/ngày.
+    sales[0, :42] = 2.0
+    sales[0, 42:56] = 6.0
+    sales[0, 56:] = 1.0
+    # Chuỗi 1: toàn số 0 để kiểm tra biên mẫu số 0 + eps không sinh NaN/Inf.
+    sales[1, :] = 0.0
+
+    res = compute_causal_trend_ratios_2d(sales, min_lag=min_lag, eps=0.1)
+    assert tuple(res.keys()) == E11_TREND_RATIO_NAMES
+
+    # `min_lag` ngày đầu phải là NaN (không có lịch sử hợp lệ).
+    for name in E11_TREND_RATIO_NAMES:
+        assert np.isnan(res[name][:, :min_lag]).all()
+
+    # Tại t = 83, lịch sử nhân quả kết thúc ở t - 28 = 55:
+    # 7d [49..55]->6.0; 14d [42..55]->6.0; 28d [28..55]->4.0; 56d [0..55]->3.0.
+    t = 83
+    assert res["trend_ratio_7_56"][0, t] == pytest.approx(6.0 / (3.0 + 0.1), rel=1e-5)
+    assert res["trend_ratio_14_56"][0, t] == pytest.approx(6.0 / (3.0 + 0.1), rel=1e-5)
+    assert res["trend_ratio_28_56"][0, t] == pytest.approx(4.0 / (3.0 + 0.1), rel=1e-5)
+    # Chuỗi 1 toàn 0 phải trả 0.0 hữu hạn sau min_lag.
+    for name in E11_TREND_RATIO_NAMES:
+        assert res[name][1, t] == pytest.approx(0.0, abs=1e-7)
+
+    # Chống rò rỉ L3.1 & L3.2: đổi dữ liệu [t-27..99] và chuỗi 1 không đổi chuỗi 0 tại t.
+    sales_mut = sales.copy()
+    sales_mut[0, t - min_lag + 1 :] = 9999.0
+    sales_mut[1, :] = 777.0
+    res_mut = compute_causal_trend_ratios_2d(sales_mut, min_lag=min_lag, eps=0.1)
+    for name in E11_TREND_RATIO_NAMES:
+        np.testing.assert_array_equal(res[name][0, : t + 1], res_mut[name][0, : t + 1])
+
+    with pytest.raises(ValueError, match="min_lag"):
+        compute_causal_trend_ratios_2d(sales, min_lag=0)
+    with pytest.raises(ValueError, match="eps"):
+        compute_causal_trend_ratios_2d(sales, min_lag=28, eps=0.0)
+
+
+def test_stage_c_causal_stockout_features_exact_and_no_future_leak() -> None:
+    """Chứng minh `E12` tính đúng chuỗi 0 trong cửa sổ và bất biến `L3.1`/`L3.2`."""
+    from m5_forecasting.train import (
+        E12_STOCKOUT_NAMES,
+        compute_causal_stockout_features_2d,
+    )
+
+    n_days = 110
+    min_lag = 28
+    sales = np.full((3, n_days), 4.0, dtype=np.float32)
+    # Chuỗi 0: bán đều 4/ngày nhưng đứt hàng 4 ngày liên tiếp tại ngày 50..53.
+    sales[0, 50:54] = 0.0
+    # Chuỗi 1: chuỗi 5 ngày 0 tại 26..30 vắt ngang biên [28..55] -> trong 28d chỉ còn 3 ngày!
+    sales[1, 26:31] = 0.0
+    # Chuỗi 2: bán thưa (80% ngày bằng 0) -> không phải hàng bán đều nên cờ nghi hết hàng phải = 0.
+    sales[2, :] = 0.0
+    sales[2, ::5] = 2.0
+
+    res = compute_causal_stockout_features_2d(sales, min_lag=min_lag)
+    assert tuple(res.keys()) == E12_STOCKOUT_NAMES
+
+    t = 83  # shifted history ends at day 55; 28d window = [28..55], 56d window = [0..55]
+    for name in E12_STOCKOUT_NAMES:
+        assert np.isnan(res[name][:, :min_lag]).all()
+
+    assert res["max_zero_run_28"][0, t] == pytest.approx(4.0)
+    assert res["max_zero_run_56"][0, t] == pytest.approx(4.0)
+    assert res["suspected_stockout_flag"][0, t] == pytest.approx(1.0)
+    assert res["roll_mean_active_28"][0, t] == pytest.approx(4.0)
+    assert res["roll_mean_active_56"][0, t] == pytest.approx(4.0)
+
+    # Cắt biên cửa sổ cho chuỗi 1: 5 ngày 0 ở [26..30] chỉ có 3 ngày nằm trong [28..55].
+    assert res["max_zero_run_28"][1, t] == pytest.approx(3.0)
+    assert res["max_zero_run_56"][1, t] == pytest.approx(5.0)
+    assert res["suspected_stockout_flag"][1, t] == pytest.approx(1.0)
+
+    # Chuỗi 2 bán thưa (zero_rate_56 = 0.8 > 0.5) không được gắn cờ hết hàng.
+    assert res["suspected_stockout_flag"][2, t] == pytest.approx(0.0)
+    assert res["roll_mean_active_28"][2, t] == pytest.approx(2.0)
+
+    # Chống rò rỉ L3.1 & L3.2: đổi dữ liệu sau t - min_lag và chuỗi khác không đổi tại t.
+    sales_mut = sales.copy()
+    sales_mut[0, t - min_lag + 1 :] = 0.0
+    sales_mut[1, :] = 99.0
+    res_mut = compute_causal_stockout_features_2d(sales_mut, min_lag=min_lag)
+    for name in E12_STOCKOUT_NAMES:
+        np.testing.assert_array_equal(res[name][0, : t + 1], res_mut[name][0, : t + 1])
+
+
+def test_stage_c_causal_event_cat_exact_and_no_future_leak() -> None:
+    """Chứng minh `E13` event × cat lift chỉ dùng quá khứ `<= t - min_lag` và tách ngành."""
+    from m5_forecasting.train import compute_causal_event_cat_2d
+
+    n_days = 100
+    min_lag = 28
+    day_cols = [f"d_{i}" for i in range(1, n_days + 1)]
+    cal = pd.DataFrame(
+        {
+            "d": day_cols,
+            "date": pd.date_range("2015-01-01", periods=n_days, freq="D").strftime("%Y-%m-%d"),
+            "wm_yr_wk": [11501 + (i // 7) for i in range(n_days)],
+            "wday": [(i % 7) + 1 for i in range(n_days)],
+            "month": 1,
+            "year": 2015,
+            "event_name_1": [None] * n_days,
+            "event_type_1": [None] * n_days,
+            "event_name_2": [None] * n_days,
+            "event_type_2": [None] * n_days,
+            "snap_CA": 0,
+            "snap_TX": 0,
+            "snap_WI": 0,
+        }
+    )
+    # Đặt cùng sự kiện SuperBowl ở ngày 35 và ngày 80 (cách nhau 45 ngày >= 28).
+    cal.loc[35, ["event_name_1", "event_type_1"]] = ["SuperBowl", "Sporting"]
+    cal.loc[80, ["event_name_1", "event_type_1"]] = ["SuperBowl", "Sporting"]
+    # Đặt sự kiện quá gần (ngày 60, cách ngày 80 chỉ 20 ngày < 28) để kiểm tra chặn L3.1.
+    cal.loc[60, ["event_name_1", "event_type_1"]] = ["SuperBowl", "Sporting"]
+
+    sales_df = pd.DataFrame(
+        {
+            "item_id": ["FOODS_1_001", "HOBBIES_1_001"],
+            "dept_id": ["FOODS_1", "HOBBIES_1"],
+            "cat_id": ["FOODS", "HOBBIES"],
+            "store_id": ["CA_1", "CA_1"],
+            "state_id": ["CA", "CA"],
+        }
+    )
+    sales = np.full((2, n_days), 10.0, dtype=np.float32)
+    # Lần 1 (ngày 35): FOODS tăng gấp đôi (20), HOBBIES giảm một nửa (5).
+    sales[0, 35] = 20.0
+    sales[1, 35] = 5.0
+    # Lần ngày 60 (trong vùng cấm < 28 ngày trước t=80): không được lọt vào t=80!
+    sales[0, 60] = 0.0
+    sales[1, 60] = 30.0
+    # Lần ngày 80 (chính ngày mục tiêu): KHÔNG được tự đọc!
+    sales[0, 80] = 1.0
+    sales[1, 80] = 99.0
+
+    ec = compute_causal_event_cat_2d(
+        sales_df, cal, sales, day_cols, min_lag=min_lag, prior_weight=0.25
+    )
+    lift = ec["event_cat_past_lift"]  # (n_cats=2: FOODS=0, HOBBIES=1)
+
+    # Ngày thường và lần xuất hiện đầu tiên (ngày 35) phải giữ prior 1.0.
+    assert lift[0, 10] == pytest.approx(1.0)
+    assert lift[0, 35] == pytest.approx(1.0)
+    assert lift[1, 35] == pytest.approx(1.0)
+
+    # Ngày 80 chỉ được dùng ngày 35 (<= 52), KHÔNG dùng ngày 60 hay ngày 80!
+    expected_foods = (2.0 + 0.25 * 1.0) / (1.0 + 0.25)
+    expected_hobbies = (0.5 + 0.25 * 1.0) / (1.0 + 0.25)
+    assert lift[0, 80] == pytest.approx(expected_foods, rel=1e-5)
+    assert lift[1, 80] == pytest.approx(expected_hobbies, rel=1e-5)
+
+    # Đột biến mọi doanh số từ t - min_lag + 1 = 53 trở đi phải giữ nguyên lift[:, :81].
+    sales_mut = sales.copy()
+    sales_mut[:, 53:] = 500.0
+    ec_mut = compute_causal_event_cat_2d(
+        sales_df, cal, sales_mut, day_cols, min_lag=min_lag, prior_weight=0.25
+    )
+    np.testing.assert_array_equal(lift[:, :81], ec_mut["event_cat_past_lift"][:, :81])
+
+
+def test_stage_c_streaming_matches_monolithic_and_relative_price_monotone(tmp_path: Path) -> None:
+    """Chứng minh streaming `QuantileDMatrix` khớp monolithic và `E14` giữ đơn điệu giá."""
+    import xgboost as xgb
+
+    from m5_forecasting.train import (
+        RELATIVE_PRICE_FEATURES,
+        Stage4FeatureStore,
+        run_xgboost_experiment,
+    )
+
+    rng = np.random.default_rng(7)
+    n_series, n_days = 6, 90
+    day_cols = [f"d_{i}" for i in range(1, n_days + 1)]
+    sales_df = pd.DataFrame(
+        {
+            "item_id": [f"FOODS_1_00{i}" if i < 3 else f"HOBBIES_1_00{i}" for i in range(n_series)],
+            "dept_id": ["FOODS_1"] * 3 + ["HOBBIES_1"] * 3,
+            "cat_id": ["FOODS"] * 3 + ["HOBBIES"] * 3,
+            "store_id": ["CA_1", "TX_1", "WI_1"] * 2,
+            "state_id": ["CA", "TX", "WI"] * 2,
+        }
+    )
+    cal = pd.DataFrame(
+        {
+            "d": day_cols,
+            "date": pd.date_range("2015-01-01", periods=n_days, freq="D").strftime("%Y-%m-%d"),
+            "wm_yr_wk": [11501 + (i // 7) for i in range(n_days)],
+            "wday": [(i % 7) + 1 for i in range(n_days)],
+            "month": [(i // 30) + 1 for i in range(n_days)],
+            "year": 2015,
+            "event_name_1": ["SuperBowl" if i in (20, 65) else None for i in range(n_days)],
+            "event_type_1": ["Sporting" if i in (20, 65) else None for i in range(n_days)],
+            "event_name_2": [None] * n_days,
+            "event_type_2": [None] * n_days,
+            "snap_CA": [1 if i % 10 < 3 else 0 for i in range(n_days)],
+            "snap_TX": [1 if i % 10 == 4 else 0 for i in range(n_days)],
+            "snap_WI": [1 if i % 10 == 6 else 0 for i in range(n_days)],
+        }
+    )
+    sales_mat = rng.poisson(lam=4.0, size=(n_series, n_days)).astype(np.float32)
+    price_mat = rng.uniform(2.0, 8.0, size=(n_series, n_days)).astype(np.float32)
+    # Giả lập chuỗi 0 mở bán muộn để kiểm tra lọc số 0 cấu trúc trên cả hai chế độ.
+    price_mat[0, :14] = np.nan
+    sales_mat[0, :14] = 0.0
+
+    store = Stage4FeatureStore(
+        sales_val_df=sales_df,
+        calendar_df=cal,
+        sales_mat=sales_mat,
+        price_mat=price_mat,
+        day_cols=day_cols,
+        lags=(28, 35),
+        min_lag=28,
+        rolling_windows=(7, 14, 28, 56),
+    )
+    tr_idx = np.arange(0, 75, dtype=np.int64)
+    va_idx = np.arange(75, 90, dtype=np.int64)
+
+    for spec in (
+        Stage4FeatureSpec(
+            filter_structural_zeros=True,
+            use_lag_rolling=True,
+            use_price_snap_interactions=True,
+            use_trend_ratios=True,
+            use_stockout_features=True,
+            use_event_cat_interactions=True,
+        ),
+        Stage4FeatureSpec(
+            filter_structural_zeros=False,
+            use_lag_rolling=True,
+            use_price_snap_interactions=True,
+        ),
+    ):
+        mono = store.build_fold_matrices(tr_idx, va_idx, spec)
+        s_ctx = store.prepare_streaming_fold(tr_idx, va_idx, spec)
+        chunks = list(store.iter_train_day_chunks(s_ctx, spec, chunk_days=17))
+        X_stream = np.vstack([c[0] for c in chunks])
+        y_stream = np.concatenate([c[1] for c in chunks])
+        np.testing.assert_array_equal(X_stream, mono["X_tr"])
+        np.testing.assert_array_equal(y_stream, mono["y_tr"])
+        np.testing.assert_array_equal(s_ctx["X_va"], mono["X_va"])
+        np.testing.assert_array_equal(s_ctx["y_va"], mono["y_va"])
+
+    # Kiểm tra ràng buộc đơn điệu -1 chỉ trên 3 biến giảm giá tương đối trong XGBoost.
+    spec_e08 = Stage4FeatureSpec(
+        filter_structural_zeros=True, use_lag_rolling=True, use_price_snap_interactions=True
+    )
+    evaluator = M5HierarchyMatrixEvaluator(sales_df)
+    splits = [
+        {"fold": 0, "train_idx": tr_idx, "val_idx": va_idx, "val_days": list(range(76, 91))}
+    ]
+    paths = M5Paths.from_root(tmp_path)
+    cfg = {
+        "project": {"seed": 42},
+        "cv": {"weight_window_days": 14},
+        "stage4": {
+            "xgboost": {
+                "n_estimators": 20,
+                "early_stopping_rounds": 10,
+                "max_depth": 4,
+                "min_child_weight": 1.0,
+                "prefer_gpu": False,
+            }
+        },
+    }
+    res = run_xgboost_experiment(
+        exp_id="E14T",
+        hypothesis="test relative price monotone",
+        spec=spec_e08,
+        objective_name="tweedie",
+        tweedie_power=1.1,
+        store=store,
+        evaluator=evaluator,
+        fold_splits=splits,
+        cfg=cfg,
+        paths=paths,
+        reference_wrmsse=1.0,
+        save_models=True,
+        log_to_csv=False,
+        monotone_constraints={col: -1 for col in RELATIVE_PRICE_FEATURES},
+        stream_train_chunks=True,
+        stream_chunk_days=20,
+        save_artifacts=False,
+    )
+    bst = xgb.Booster()
+    bst.load_model(res["model_files"][0])
+    s_ctx = store.prepare_streaming_fold(tr_idx, va_idx, spec_e08)
+    feats = pd.DataFrame(s_ctx["X_va"], columns=s_ctx["feature_names"])
+    base_pred = bst.predict(xgb.DMatrix(feats.to_numpy()))
+    cheaper_rel3 = feats.copy()
+    for col in RELATIVE_PRICE_FEATURES:
+        cheaper_rel3[col] = (1.0 + cheaper_rel3[col]) * 0.8 - 1.0
+    rel_pred = bst.predict(xgb.DMatrix(cheaper_rel3.to_numpy()))
+    assert np.all(rel_pred >= base_pred - 1e-6)
+
+    with pytest.raises(ValueError, match="Unknown feature"):
+        run_xgboost_experiment(
+            exp_id="E14BAD",
+            hypothesis="bad constraint",
+            spec=spec_e08,
+            objective_name="tweedie",
+            tweedie_power=1.1,
+            store=store,
+            evaluator=evaluator,
+            fold_splits=splits,
+            cfg=cfg,
+            paths=paths,
+            reference_wrmsse=1.0,
+            save_models=False,
+            log_to_csv=False,
+            monotone_constraints={"nonexistent_col": -1},
+            save_artifacts=False,
+        )
+    store.release_caches()
+
+
+def test_stage_c_guards_combo_eligibility_and_artifacts_integrity(tmp_path: Path) -> None:
+    """Kiểm tra khóa bảo vệ `E00..E10`, logic tổ hợp `E15` và tính toàn vẹn artifact GĐ C."""
+    import json
+
+    from m5_forecasting.stage_c import (
+        PROTECTED_EXP_IDS,
+        _assert_protected_experiments_intact,
+        build_combo_experiment_if_eligible,
+    )
+
+    # 1. Bảo vệ 12 dòng gốc E00..E10: phát hiện ngay khi giá trị hoặc danh sách bị chỉnh sửa.
+    base_df = pd.DataFrame(
+        [
+            {
+                "exp_id": eid,
+                "val_wrmsse_mean": 0.7,
+                "val_wrmsse_std": 0.05,
+                "train_time_sec": 100.0,
+                "peak_ram_mb": 1000.0,
+                "decision": "keep",
+            }
+            for eid in PROTECTED_EXP_IDS
+        ]
+    )
+    ok_after = pd.concat(
+        [
+            base_df,
+            pd.DataFrame(
+                [
+                    {
+                        "exp_id": "E11",
+                        "val_wrmsse_mean": 0.675,
+                        "val_wrmsse_std": 0.05,
+                        "train_time_sec": 800.0,
+                        "peak_ram_mb": 15000.0,
+                        "decision": "discard",
+                    }
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    _assert_protected_experiments_intact(base_df, ok_after)
+
+    tampered = ok_after.copy()
+    tampered.loc[tampered["exp_id"] == "E08", "val_wrmsse_mean"] = 0.65
+    with pytest.raises(RuntimeError, match="Protected E00..E10"):
+        _assert_protected_experiments_intact(base_df, tampered)
+
+    # 2. Logic E15: chỉ kích hoạt khi có >= 2 thí nghiệm cá nhân E11..E14 đạt keep.
+    tmp_paths = M5Paths.from_root(tmp_path)
+    tmp_paths.reports_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {"exp_id": "E11", "decision": "keep"},
+            {"exp_id": "E12", "decision": "discard"},
+            {"exp_id": "E13", "decision": "discard"},
+            {"exp_id": "E14", "decision": "discard"},
+        ]
+    ).to_csv(tmp_paths.reports_dir / "experiments.csv", index=False)
+    assert build_combo_experiment_if_eligible(tmp_paths) is None
+
+    pd.DataFrame(
+        [
+            {"exp_id": "E11", "decision": "keep"},
+            {"exp_id": "E12", "decision": "discard"},
+            {"exp_id": "E13", "decision": "keep"},
+            {"exp_id": "E14", "decision": "discard"},
+        ]
+    ).to_csv(tmp_paths.reports_dir / "experiments.csv", index=False)
+    combo = build_combo_experiment_if_eligible(tmp_paths)
+    assert combo is not None and combo.exp_id == "E15"
+    assert combo.spec.use_trend_ratios is True
+    assert combo.spec.use_event_cat_interactions is True
+    assert combo.spec.use_stockout_features is False
+    assert combo.monotone_constraints is None
+
+    # 3. Kiểm tra đối chiếu artifact thật trên repo (nếu đã chạy Giai đoạn C).
+    repo_root = Path(__file__).resolve().parent.parent
+    summary_json = repo_root / "reports" / "stage_c_summary.json"
+    ram_json = repo_root / "reports" / "stage_c_ram_benchmark.json"
+    if summary_json.is_file() and ram_json.is_file():
+        s_data = json.loads(summary_json.read_text(encoding="utf-8"))
+        r_data = json.loads(ram_json.read_text(encoding="utf-8"))
+        assert s_data["experiments_evaluated"] == ["E11", "E12", "E13", "E14"]
+        assert r_data["fold0_os_peak_reduction_mb"] > 0.0
+        exp_df = pd.read_csv(repo_root / "reports" / "experiments.csv")
+        assert list(exp_df["exp_id"].iloc[: len(PROTECTED_EXP_IDS)]) == list(PROTECTED_EXP_IDS)
+        assert {"E11", "E12", "E13", "E14"}.issubset(set(exp_df["exp_id"]))
+        rescore_df = pd.read_csv(repo_root / "reports" / "stage5_oof_rescore.csv")
+        assert bool(rescore_df["ok"].all())
+        assert {"E08", "E11", "E12", "E13", "E14"}.issubset(set(rescore_df["exp_id"]))
+
+
+

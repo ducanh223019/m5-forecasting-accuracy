@@ -1,0 +1,187 @@
+{
+  "experiments_evaluated": [
+    "E11",
+    "E12",
+    "E13",
+    "E14"
+  ],
+  "summary": [
+    {
+      "exp_id": "E08",
+      "n_features": 37,
+      "val_wrmsse_mean": 0.6682768208868444,
+      "val_wrmsse_std": 0.06190699565614028,
+      "delta_vs_e08": 0.0,
+      "ci_low": null,
+      "ci_high": null,
+      "wins_vs_e08": null,
+      "wilcoxon_p": null,
+      "level12_diff": null,
+      "level12_ci_low": null,
+      "level12_ci_high": null,
+      "dm_p": null,
+      "peak_ram_mb": 13579.04296875,
+      "os_peak_wset_mb": null,
+      "train_time_sec": 595.6426723999994,
+      "decision": "keep",
+      "dir_price_all5_pass": 0.5277000000000001,
+      "dir_price_all5_total_ratio": 0.8095819352350395,
+      "dir_price_rel3_pass": 0.50705,
+      "dir_price_rel3_total_ratio": 0.8084968534174027
+    },
+    {
+      "exp_id": "E11",
+      "n_features": 40,
+      "val_wrmsse_mean": 0.6753043053455954,
+      "val_wrmsse_std": 0.05468569474593394,
+      "delta_vs_e08": 0.00702748445875101,
+      "ci_low": -0.010989028260866436,
+      "ci_high": 0.025043997178368943,
+      "wins_vs_e08": 2,
+      "wilcoxon_p": 0.4375,
+      "level12_diff": -0.001554089262047354,
+      "level12_ci_low": -0.002727756118325955,
+      "level12_ci_high": -0.0004242374414226179,
+      "dm_p": 0.3478471547639794,
+      "peak_ram_mb": 15658.58203125,
+      "os_peak_wset_mb": 19569.91015625,
+      "train_time_sec": 893.7744037999992,
+      "decision": "discard",
+      "dir_price_all5_pass": 0.51235,
+      "dir_price_all5_total_ratio": 0.8191403685034656,
+      "dir_price_rel3_pass": 0.49960000000000004,
+      "dir_price_rel3_total_ratio": 0.8221190057649906
+    },
+    {
+      "exp_id": "E12",
+      "n_features": 42,
+      "val_wrmsse_mean": 0.6740391613598897,
+      "val_wrmsse_std": 0.06646224987807672,
+      "delta_vs_e08": 0.005762340473045358,
+      "ci_low": -0.009282246438495588,
+      "ci_high": 0.02080692738458644,
+      "wins_vs_e08": 2,
+      "wilcoxon_p": 0.4375,
+      "level12_diff": -0.0025290225501348406,
+      "level12_ci_low": -0.003710733464035064,
+      "level12_ci_high": -0.0012449442007830454,
+      "dm_p": 0.4311466277800976,
+      "peak_ram_mb": 16575.9609375,
+      "os_peak_wset_mb": 20681.1171875,
+      "train_time_sec": 961.8667771,
+      "decision": "discard",
+      "dir_price_all5_pass": 0.49285000000000007,
+      "dir_price_all5_total_ratio": 0.792772731038103,
+      "dir_price_rel3_pass": 0.48114999999999997,
+      "dir_price_rel3_total_ratio": 0.79653339811794
+    },
+    {
+      "exp_id": "E13",
+      "n_features": 42,
+      "val_wrmsse_mean": 0.6703597580836924,
+      "val_wrmsse_std": 0.06781890995136766,
+      "delta_vs_e08": 0.002082937196848045,
+      "ci_low": -0.023906350962173965,
+      "ci_high": 0.028072225355870145,
+      "wins_vs_e08": 4,
+      "wilcoxon_p": 0.625,
+      "level12_diff": -0.0013829281989452592,
+      "level12_ci_low": -0.0025230152617700015,
+      "level12_ci_high": -0.000389782622215422,
+      "dm_p": 0.782426179761431,
+      "peak_ram_mb": 15477.453125,
+      "os_peak_wset_mb": 19589.046875,
+      "train_time_sec": 962.9092693999992,
+      "decision": "discard",
+      "dir_price_all5_pass": 0.49345,
+      "dir_price_all5_total_ratio": 0.7892523655979,
+      "dir_price_rel3_pass": 0.47454999999999997,
+      "dir_price_rel3_total_ratio": 0.7909453387482916
+    },
+    {
+      "exp_id": "E14",
+      "n_features": 37,
+      "val_wrmsse_mean": 0.6760835957543726,
+      "val_wrmsse_std": 0.06954540965455501,
+      "delta_vs_e08": 0.007806774867528232,
+      "ci_low": -0.010527611509434504,
+      "ci_high": 0.02614116124449128,
+      "wins_vs_e08": 2,
+      "wilcoxon_p": 0.625,
+      "level12_diff": 0.0016723282684775645,
+      "level12_ci_low": 0.000637474713262112,
+      "level12_ci_high": 0.0027592083274927226,
+      "dm_p": 0.17083236249388584,
+      "peak_ram_mb": 14282.02734375,
+      "os_peak_wset_mb": 17902.7265625,
+      "train_time_sec": 814.4158243000002,
+      "decision": "discard",
+      "dir_price_all5_pass": 0.9441499999999999,
+      "dir_price_all5_total_ratio": 1.123561008388076,
+      "dir_price_rel3_pass": 1.0,
+      "dir_price_rel3_total_ratio": 1.141025469429645
+    }
+  ],
+  "e11_trend_highlights": {
+    "E08": {
+      "Giảm trên 50%": {
+        "bias_pct": 29.099574144582796,
+        "wape": 71.65135207247147
+      },
+      "Giảm 20–50%": {
+        "bias_pct": 4.989709933877373,
+        "wape": 29.193970051716217
+      },
+      "Ổn định": {
+        "bias_pct": -2.312488445883054,
+        "wape": 21.673118508377616
+      },
+      "Tăng 25–100%": {
+        "bias_pct": -8.84748219735636,
+        "wape": 25.132651534266184
+      },
+      "Tăng trên 100%": {
+        "bias_pct": -25.405210652289078,
+        "wape": 38.60841196059703
+      }
+    },
+    "E11": {
+      "Giảm trên 50%": {
+        "bias_pct": 28.378862659657255,
+        "wape": 72.52035670509751
+      },
+      "Giảm 20–50%": {
+        "bias_pct": 5.197281058969616,
+        "wape": 28.99842541762436
+      },
+      "Ổn định": {
+        "bias_pct": -2.667621958157018,
+        "wape": 21.6466425264208
+      },
+      "Tăng 25–100%": {
+        "bias_pct": -10.218119350183496,
+        "wape": 25.409734777577057
+      },
+      "Tăng trên 100%": {
+        "bias_pct": -26.307495514574107,
+        "wape": 38.696016341721844
+      }
+    }
+  },
+  "e12_foods_negative_stores": {
+    "E08": {
+      "n_negative_stores": 10,
+      "mean_bias_pct": -3.230300959852508,
+      "min_bias_pct": -7.604623142575173
+    },
+    "E12": {
+      "n_negative_stores": 10,
+      "mean_bias_pct": -3.7124885329287887,
+      "min_bias_pct": -8.21804413364835
+    }
+  },
+  "e13_event_ratio_mae": {
+    "E08": 0.049146157236662234,
+    "E13": 0.04444249306557307
+  }
+}

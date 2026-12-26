@@ -1914,15 +1914,47 @@ E05_PRICE_SNAP_NAMES: tuple[str, ...] = (
     "days_to_next_event",
 )
 
+# Danh sách đặc trưng cải tiến nhân quả Giai đoạn C (lag >= 28, không rò rỉ L1.1–L3.2).
+E11_TREND_RATIO_NAMES: tuple[str, ...] = (
+    "trend_ratio_7_56",
+    "trend_ratio_14_56",
+    "trend_ratio_28_56",
+)
+
+E12_STOCKOUT_NAMES: tuple[str, ...] = (
+    "max_zero_run_28",
+    "max_zero_run_56",
+    "suspected_stockout_flag",
+    "roll_mean_active_28",
+    "roll_mean_active_56",
+)
+
+E13_EVENT_CAT_NAMES: tuple[str, ...] = (
+    "event_type_1_x_cat",
+    "is_event_x_foods",
+    "is_event_x_hobbies",
+    "is_event_x_household",
+    "event_cat_past_lift",
+)
+
+RELATIVE_PRICE_FEATURES: tuple[str, ...] = (
+    "price_rel_to_hist",
+    "price_rel_to_max",
+    "price_momentum_7d",
+)
+
 
 @dataclass(frozen=True)
 class Stage4FeatureSpec:
-    """Cấu hình bật/tắt từng nhóm đặc trưng 1-biến cho các thí nghiệm `E02..E09`."""
+    """Cấu hình bật/tắt từng nhóm đặc trưng 1-biến cho các thí nghiệm `E02..E15`."""
 
     filter_structural_zeros: bool = False
     use_lag_rolling: bool = False
     use_loo_te: bool = False
     use_price_snap_interactions: bool = False
+    use_trend_ratios: bool = False
+    use_stockout_features: bool = False
+    use_event_cat_interactions: bool = False
 
     def feature_names(
         self,
@@ -1937,6 +1969,12 @@ class Stage4FeatureSpec:
             names.extend(E04_LOO_TE_NAMES)
         if self.use_price_snap_interactions:
             names.extend(E05_PRICE_SNAP_NAMES)
+        if self.use_trend_ratios:
+            names.extend(E11_TREND_RATIO_NAMES)
+        if self.use_stockout_features:
+            names.extend(E12_STOCKOUT_NAMES)
+        if self.use_event_cat_interactions:
+            names.extend(E13_EVENT_CAT_NAMES)
         return names
 
     def categorical_indices(self) -> list[int]:
@@ -2008,46 +2046,58 @@ def _causal_rolling_mean_std(
     shifted_2d: np.ndarray,
     window: int,
     compute_std: bool = True,
+    series_chunk: int = 4096,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """Tính `roll_mean` (và tùy chọn `roll_std` với `ddof=0`) nhân quả trên ma trận đã dịch.
 
-    Khớp hoàn toàn `CausalLagRollingTransformer`: `min_periods=1`, `ddof=0`, và `roll_std` điền
-    `0.0` tại các ô chỉ có 0–1 điểm hợp lệ (giống `.std(ddof=0).fillna(0.0)`).
+    Chia khối theo chuỗi (`series_chunk`) khi tích lũy `float64` để loại bỏ đỉnh RAM trung gian
+    ~3,7 GB trên 30.490 chuỗi mà vẫn bảo toàn kết quả khớp tuyệt đối `CausalLagRollingTransformer`.
     """
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
-    _, n_days = shifted_2d.shape
-    valid = (~np.isnan(shifted_2d)).astype(np.float64)
-    zeroed = np.where(np.isnan(shifted_2d), 0.0, shifted_2d).astype(np.float64)
+    n_series, n_days = shifted_2d.shape
+    step = max(1, int(series_chunk))
 
-    cs_sum = np.cumsum(zeroed, axis=1)
-    cs_cnt = np.cumsum(valid, axis=1)
-    if window < n_days:
-        w_sum = cs_sum.copy()
-        w_sum[:, window:] -= cs_sum[:, :-window]
-        w_cnt = cs_cnt.copy()
-        w_cnt[:, window:] -= cs_cnt[:, :-window]
-    else:
-        w_sum = cs_sum
-        w_cnt = cs_cnt
+    mean_f32 = np.empty((n_series, n_days), dtype=np.float32)
+    std_f32 = np.empty((n_series, n_days), dtype=np.float32) if compute_std else None
 
-    safe_cnt = np.where(w_cnt > 0.0, w_cnt, 1.0)
-    mean_f64 = np.where(w_cnt > 0.0, w_sum / safe_cnt, np.nan)
-    mean_f32 = mean_f64.astype(np.float32)
+    for s0 in range(0, n_series, step):
+        s1 = min(s0 + step, n_series)
+        chunk = shifted_2d[s0:s1]
+        is_nan = np.isnan(chunk)
+        valid = (~is_nan).astype(np.float64)
+        zeroed = np.where(is_nan, 0.0, chunk).astype(np.float64)
 
-    if not compute_std:
-        return mean_f32, None
+        cs_sum = np.cumsum(zeroed, axis=1)
+        cs_cnt = np.cumsum(valid, axis=1)
+        if window < n_days:
+            w_sum = cs_sum.copy()
+            w_sum[:, window:] -= cs_sum[:, :-window]
+            w_cnt = cs_cnt.copy()
+            w_cnt[:, window:] -= cs_cnt[:, :-window]
+        else:
+            w_sum = cs_sum
+            w_cnt = cs_cnt
 
-    cs_sq = np.cumsum(zeroed * zeroed, axis=1)
-    if window < n_days:
-        w_sq = cs_sq.copy()
-        w_sq[:, window:] -= cs_sq[:, :-window]
-    else:
-        w_sq = cs_sq
+        safe_cnt = np.where(w_cnt > 0.0, w_cnt, 1.0)
+        mean_f64 = np.where(w_cnt > 0.0, w_sum / safe_cnt, np.nan)
+        mean_f32[s0:s1] = mean_f64.astype(np.float32)
 
-    # Dùng ddof=0 và kẹp phương sai >= 0.0 tránh nhiễu làm tròn âm nhỏ (~ -1e-12).
-    var_f64 = np.where(w_cnt > 0.0, np.maximum(w_sq / safe_cnt - mean_f64 * mean_f64, 0.0), 0.0)
-    std_f32 = np.sqrt(var_f64).astype(np.float32)
+        if compute_std and std_f32 is not None:
+            cs_sq = np.cumsum(zeroed * zeroed, axis=1)
+            if window < n_days:
+                w_sq = cs_sq.copy()
+                w_sq[:, window:] -= cs_sq[:, :-window]
+            else:
+                w_sq = cs_sq
+            # Dùng ddof=0 và kẹp phương sai >= 0.0 tránh nhiễu làm tròn âm nhỏ (~ -1e-12).
+            var_f64 = np.where(
+                w_cnt > 0.0,
+                np.maximum(w_sq / safe_cnt - mean_f64 * mean_f64, 0.0),
+                0.0,
+            )
+            std_f32[s0:s1] = np.sqrt(var_f64).astype(np.float32)
+
     return mean_f32, std_f32
 
 
@@ -2181,49 +2231,58 @@ def compute_price_calendar_snap_2d(
         np.float32
     )
 
-    # Động lượng & chuẩn hóa giá nhân quả 2D trên `price_mat` (chỉ nhìn <= t, không dùng sales).
-    p_f64 = np.asarray(price_mat, dtype=np.float64)
-    valid_p = (~np.isnan(p_f64)) & (p_f64 > 0.0)
-    safe_p = np.where(valid_p, p_f64, 0.0)
-    cum_sum = np.cumsum(safe_p, axis=1)
-    cum_cnt = np.cumsum(valid_p.astype(np.float64), axis=1)
-    exp_mean = np.where(cum_cnt > 0.0, cum_sum / np.where(cum_cnt > 0.0, cum_cnt, 1.0), np.nan)
-    price_rel_to_hist = np.where(
-        valid_p & (exp_mean > 0.0),
-        (p_f64 / np.where(exp_mean > 0.0, exp_mean, 1.0)) - 1.0,
-        0.0,
-    ).astype(np.float32)
+    # Động lượng & chuẩn hóa giá nhân quả 2D theo từng khối chuỗi để tiết kiệm RAM trung gian.
+    price_rel_to_hist = np.zeros((n_series, n_days), dtype=np.float32)
+    price_rel_to_max = np.zeros((n_series, n_days), dtype=np.float32)
+    price_momentum_7d = np.zeros((n_series, n_days), dtype=np.float32)
+    price_momentum: np.ndarray | None = (
+        np.zeros((n_series, n_days), dtype=np.float32) if include_daily_momentum else None
+    )
 
-    # Giá đỉnh tích lũy nhân quả: < 0 khi đang giảm giá / khuyến mãi (promo proxy).
-    exp_max = np.maximum.accumulate(np.where(valid_p, p_f64, 0.0), axis=1)
-    price_rel_to_max = np.where(
-        valid_p & (exp_max > 0.0),
-        (p_f64 / np.where(exp_max > 0.0, exp_max, 1.0)) - 1.0,
-        0.0,
-    ).astype(np.float32)
+    series_chunk = 4096
+    for s0 in range(0, n_series, series_chunk):
+        s1 = min(s0 + series_chunk, n_series)
+        p_f64 = np.asarray(price_mat[s0:s1], dtype=np.float64)
+        valid_p = (~np.isnan(p_f64)) & (p_f64 > 0.0)
+        safe_p = np.where(valid_p, p_f64, 0.0)
 
-    # Động lượng giá theo ngày (`shift(1)`, tùy chọn tiết kiệm RAM) và tuần (`shift(7)`).
-    price_momentum: np.ndarray | None = None
-    if include_daily_momentum:
-        prev_1d = np.full_like(p_f64, np.nan)
-        if n_days > 1:
-            prev_1d[:, 1:] = p_f64[:, :-1]
-        valid_p1 = valid_p & (~np.isnan(prev_1d)) & (prev_1d > 0.0)
-        price_momentum = np.where(
-            valid_p1,
-            (p_f64 - prev_1d) / np.where(valid_p1, prev_1d, 1.0),
+        cum_sum = np.cumsum(safe_p, axis=1)
+        cum_cnt = np.cumsum(valid_p.astype(np.float64), axis=1)
+        exp_mean = np.where(cum_cnt > 0.0, cum_sum / np.where(cum_cnt > 0.0, cum_cnt, 1.0), np.nan)
+        price_rel_to_hist[s0:s1] = np.where(
+            valid_p & (exp_mean > 0.0),
+            (p_f64 / np.where(exp_mean > 0.0, exp_mean, 1.0)) - 1.0,
             0.0,
         ).astype(np.float32)
 
-    prev_7d = np.full_like(p_f64, np.nan)
-    if n_days > 7:
-        prev_7d[:, 7:] = p_f64[:, :-7]
-    valid_p7 = valid_p & (~np.isnan(prev_7d)) & (prev_7d > 0.0)
-    price_momentum_7d = np.where(
-        valid_p7,
-        (p_f64 - prev_7d) / np.where(valid_p7, prev_7d, 1.0),
-        0.0,
-    ).astype(np.float32)
+        # Giá đỉnh tích lũy nhân quả: < 0 khi đang giảm giá / khuyến mãi (promo proxy).
+        exp_max = np.maximum.accumulate(safe_p, axis=1)
+        price_rel_to_max[s0:s1] = np.where(
+            valid_p & (exp_max > 0.0),
+            (p_f64 / np.where(exp_max > 0.0, exp_max, 1.0)) - 1.0,
+            0.0,
+        ).astype(np.float32)
+
+        if price_momentum is not None:
+            prev_1d = np.full_like(p_f64, np.nan)
+            if n_days > 1:
+                prev_1d[:, 1:] = p_f64[:, :-1]
+            valid_p1 = valid_p & (~np.isnan(prev_1d)) & (prev_1d > 0.0)
+            price_momentum[s0:s1] = np.where(
+                valid_p1,
+                (p_f64 - prev_1d) / np.where(valid_p1, prev_1d, 1.0),
+                0.0,
+            ).astype(np.float32)
+
+        prev_7d = np.full_like(p_f64, np.nan)
+        if n_days > 7:
+            prev_7d[:, 7:] = p_f64[:, :-7]
+        valid_p7 = valid_p & (~np.isnan(prev_7d)) & (prev_7d > 0.0)
+        price_momentum_7d[s0:s1] = np.where(
+            valid_p7,
+            (p_f64 - prev_7d) / np.where(valid_p7, prev_7d, 1.0),
+            0.0,
+        ).astype(np.float32)
 
     # Tỷ số giá tương đối so với trung bình cùng `dept_id` tại đúng ngày `t` (không dùng `sales`).
     dept_vals = sales_val_df["dept_id"].astype(str).to_numpy()
@@ -2234,8 +2293,8 @@ def compute_price_calendar_snap_2d(
         d_mask = dept_codes == d_code
         if not d_mask.any():
             continue
-        sub_p = p_f64[d_mask]
-        sub_v = valid_p[d_mask]
+        sub_p = np.asarray(price_mat[d_mask], dtype=np.float64)
+        sub_v = (~np.isnan(sub_p)) & (sub_p > 0.0)
         cnt_t = np.sum(sub_v, axis=0)
         sum_t = np.sum(np.where(sub_v, sub_p, 0.0), axis=0)
         mean_t = np.where(cnt_t > 0, sum_t / np.where(cnt_t > 0, cnt_t, 1.0), np.nan)
@@ -2350,15 +2409,323 @@ def compute_in_fold_loo_te(
     return te_tr, te_va
 
 
-class Stage4FeatureStore:
-    """Kho dựng đặc trưng Giai đoạn 4 tiết kiệm RAM, không rò rỉ (`L1.1`–`L3.2`).
+def compute_causal_trend_ratios_2d(
+    sales_mat: np.ndarray,
+    min_lag: int = M5_FORECAST_HORIZON,
+    lag_rolling_cache: dict[str, np.ndarray] | None = None,
+    eps: float = 0.1,
+    series_chunk: int = 4096,
+) -> dict[str, np.ndarray]:
+    """Tính 3 tỷ số xu hướng nhân quả (`lag >= min_lag`) phát hiện tăng/giảm tốc sớm (`C.1`).
 
-    Mở rộng trực tiếp nền 17 đặc trưng tĩnh + lịch + giá của `E01FeatureBuilder` với 4 công tắc
-    độc lập phục vụ chuỗi thí nghiệm 1-biến `E02..E09`:
+    Mỗi tỷ số `roll_mean_w / (roll_mean_56 + eps)` (`w in {7, 14, 28}`) chỉ đọc dữ liệu từ
+    `t - min_lag` trở về trước (bảo toàn `NaN` ở `min_lag` ngày đầu, chống rò rỉ `L3.1` & `L3.2`).
+    """
+    if min_lag < 1:
+        raise ValueError(f"min_lag must be >= 1, got {min_lag}")
+    if eps <= 0.0:
+        raise ValueError(f"eps must be > 0.0, got {eps}")
+
+    sales_f32 = np.asarray(sales_mat, dtype=np.float32)
+    if sales_f32.ndim != 2 or sales_f32.shape[0] == 0 or sales_f32.shape[1] == 0:
+        raise ValueError(f"sales_mat must be a non-empty 2D array; got {sales_f32.shape}")
+
+    cache = lag_rolling_cache or {}
+    base_shifted: np.ndarray | None = None
+
+    def _get_rm(window: int) -> np.ndarray:
+        nonlocal base_shifted
+        key = f"roll_mean_{window}"
+        if key in cache:
+            return cache[key]
+        if base_shifted is None:
+            base_shifted = _shift_2d_causal(sales_f32, min_lag)
+        rm, _ = _causal_rolling_mean_std(
+            base_shifted, window=window, compute_std=False, series_chunk=series_chunk
+        )
+        return rm
+
+    rm56 = _get_rm(56)
+    n_series, n_days = sales_f32.shape
+    step = max(1, int(series_chunk))
+    eps_f64 = float(eps)
+
+    out: dict[str, np.ndarray] = {}
+    for w in (7, 14, 28):
+        rm_w = _get_rm(w)
+        ratio = np.empty((n_series, n_days), dtype=np.float32)
+        for s0 in range(0, n_series, step):
+            s1 = min(s0 + step, n_series)
+            num = rm_w[s0:s1].astype(np.float64)
+            den = rm56[s0:s1].astype(np.float64)
+            invalid = np.isnan(num) | np.isnan(den)
+            ratio[s0:s1] = np.where(invalid, np.nan, num / (den + eps_f64)).astype(np.float32)
+        out[f"trend_ratio_{w}_56"] = ratio
+    return out
+
+
+def _causal_rolling_max_zero_run(shifted_chunk: np.ndarray, window: int) -> np.ndarray:
+    """Tính độ dài chuỗi ngày bằng 0 liên tiếp dài nhất bên trong mỗi cửa sổ trượt `window`.
+
+    Chặt chẽ theo từng cửa sổ `[t - window + 1 .. t]`: cắt phần đuôi kéo dài từ trước cửa sổ
+    bằng `min(run_len[k], offset + 1)` và giữ `NaN` khi toàn bộ cửa sổ là `NaN`.
+    """
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    n_s, n_d = shifted_chunk.shape
+    is_zero = shifted_chunk == 0.0
+    valid = ~np.isnan(shifted_chunk)
+
+    # Độ dài chuỗi số 0 liên tiếp kết thúc tại từng ngày d (bị ngắt bởi số dương hoặc NaN).
+    run_len = np.zeros((n_s, n_d), dtype=np.int16)
+    cur = np.zeros(n_s, dtype=np.int16)
+    cap = np.int16(min(window, 32767))
+    for d in range(n_d):
+        z_d = is_zero[:, d]
+        cur = np.where(z_d, np.minimum(cur + np.int16(1), cap), np.int16(0))
+        run_len[:, d] = cur
+
+    pad = window - 1
+    padded_run = np.zeros((n_s, n_d + pad), dtype=np.int16)
+    padded_run[:, pad:] = run_len
+
+    best = np.zeros((n_s, n_d), dtype=np.int16)
+    for offset in range(window):
+        seg = padded_run[:, offset : offset + n_d]
+        clamped = np.minimum(seg, np.int16(offset + 1))
+        np.maximum(best, clamped, out=best)
+
+    # Xác định các ô có ít nhất 1 ngày hợp lệ trong cửa sổ trượt `window`.
+    cs_valid = np.cumsum(valid.astype(np.int32), axis=1)
+    if window < n_d:
+        w_valid = cs_valid.copy()
+        w_valid[:, window:] -= cs_valid[:, :-window]
+    else:
+        w_valid = cs_valid
+
+    return np.where(w_valid > 0, best.astype(np.float32), np.nan).astype(np.float32)
+
+
+def compute_causal_stockout_features_2d(
+    sales_mat: np.ndarray,
+    min_lag: int = M5_FORECAST_HORIZON,
+    stockout_min_run: int = 3,
+    steady_min_active_mean: float = 1.0,
+    steady_max_zero_rate: float = 0.5,
+    series_chunk: int = 4096,
+) -> dict[str, np.ndarray]:
+    """Tính 5 đặc trưng nghi hết hàng nhân quả (`lag >= min_lag`) xử lý đứt bán ngắn (`C.2`).
+
+    Phát hiện chuỗi bán đều (`roll_mean_active_56 >= 1.0`, `zero_rate_56 <= 0.5`) có chuỗi
+    `>= stockout_min_run` ngày 0 liên tiếp trong `[t - min_lag - 55 .. t - min_lag]`
+    và cung cấp tốc độ bán không bị kéo tụt bởi ngày hết hàng (`roll_mean_active_28/56`).
+    """
+    if min_lag < 1:
+        raise ValueError(f"min_lag must be >= 1, got {min_lag}")
+    if stockout_min_run < 1:
+        raise ValueError(f"stockout_min_run must be >= 1, got {stockout_min_run}")
+
+    sales_f32 = np.asarray(sales_mat, dtype=np.float32)
+    if sales_f32.ndim != 2 or sales_f32.shape[0] == 0 or sales_f32.shape[1] == 0:
+        raise ValueError(f"sales_mat must be a non-empty 2D array; got {sales_f32.shape}")
+
+    n_series, n_days = sales_f32.shape
+    step = max(1, int(series_chunk))
+
+    max_zero_run_28 = np.empty((n_series, n_days), dtype=np.float32)
+    max_zero_run_56 = np.empty((n_series, n_days), dtype=np.float32)
+    suspected_stockout_flag = np.empty((n_series, n_days), dtype=np.float32)
+    roll_mean_active_28 = np.empty((n_series, n_days), dtype=np.float32)
+    roll_mean_active_56 = np.empty((n_series, n_days), dtype=np.float32)
+
+    def _rolling_window_sum(arr_f64: np.ndarray, window: int) -> np.ndarray:
+        cs = np.cumsum(arr_f64, axis=1)
+        if window < arr_f64.shape[1]:
+            w_arr = cs.copy()
+            w_arr[:, window:] -= cs[:, :-window]
+            return w_arr
+        return cs
+
+    for s0 in range(0, n_series, step):
+        s1 = min(s0 + step, n_series)
+        shifted = _shift_2d_causal(sales_f32[s0:s1], min_lag)
+        z28 = _causal_rolling_max_zero_run(shifted, window=28)
+        z56 = _causal_rolling_max_zero_run(shifted, window=56)
+        max_zero_run_28[s0:s1] = z28
+        max_zero_run_56[s0:s1] = z56
+
+        is_nan = np.isnan(shifted)
+        valid_f64 = (~is_nan).astype(np.float64)
+        pos_mask = (~is_nan) & (shifted > 0.0)
+        pos_sales = np.where(pos_mask, shifted, 0.0).astype(np.float64)
+        pos_cnt_f64 = pos_mask.astype(np.float64)
+        zero_f64 = ((~is_nan) & (shifted == 0.0)).astype(np.float64)
+
+        val_cnt_28 = _rolling_window_sum(valid_f64, 28)
+        pos_sum_28 = _rolling_window_sum(pos_sales, 28)
+        pos_cnt_28 = _rolling_window_sum(pos_cnt_f64, 28)
+        safe_pos_28 = np.where(pos_cnt_28 > 0.0, pos_cnt_28, 1.0)
+        act_28 = np.where(
+            val_cnt_28 <= 0.0,
+            np.nan,
+            np.where(pos_cnt_28 > 0.0, pos_sum_28 / safe_pos_28, 0.0),
+        ).astype(np.float32)
+        roll_mean_active_28[s0:s1] = act_28
+
+        val_cnt_56 = _rolling_window_sum(valid_f64, 56)
+        pos_sum_56 = _rolling_window_sum(pos_sales, 56)
+        pos_cnt_56 = _rolling_window_sum(pos_cnt_f64, 56)
+        safe_pos_56 = np.where(pos_cnt_56 > 0.0, pos_cnt_56, 1.0)
+        act_56 = np.where(
+            val_cnt_56 <= 0.0,
+            np.nan,
+            np.where(pos_cnt_56 > 0.0, pos_sum_56 / safe_pos_56, 0.0),
+        ).astype(np.float32)
+        roll_mean_active_56[s0:s1] = act_56
+
+        zero_cnt_56 = _rolling_window_sum(zero_f64, 56)
+        zero_rate_56 = np.where(
+            val_cnt_56 > 0.0,
+            zero_cnt_56 / np.where(val_cnt_56 > 0.0, val_cnt_56, 1.0),
+            np.nan,
+        )
+        flagged = (
+            ((z28 >= float(stockout_min_run)) | (z56 >= float(stockout_min_run)))
+            & (act_56 >= float(steady_min_active_mean))
+            & (zero_rate_56 <= float(steady_max_zero_rate))
+        )
+        suspected_stockout_flag[s0:s1] = np.where(
+            val_cnt_56 <= 0.0,
+            np.nan,
+            flagged.astype(np.float32),
+        ).astype(np.float32)
+
+    return {
+        "max_zero_run_28": max_zero_run_28,
+        "max_zero_run_56": max_zero_run_56,
+        "suspected_stockout_flag": suspected_stockout_flag,
+        "roll_mean_active_28": roll_mean_active_28,
+        "roll_mean_active_56": roll_mean_active_56,
+    }
+
+
+def compute_causal_event_cat_2d(
+    sales_val_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    sales_mat: np.ndarray,
+    day_cols: Sequence[str],
+    min_lag: int = M5_FORECAST_HORIZON,
+    prior_weight: float = 0.25,
+    clip_max: float = 3.0,
+) -> dict[str, Any]:
+    """Tính tương tác `sự kiện × ngành hàng` nhân quả chặt (`<= t - min_lag`, `C.3`).
+
+    - Cờ tĩnh/lịch (`is_event_1`, `is_foods/hobbies/household`) không đọc `sales` (`L2`).
+    - Hệ số nâng lịch sử `event_cat_past_lift` `(n_cats, n_days)` tại ngày `t` chỉ tổng hợp
+      các lần xuất hiện cùng `event_name_1` ở quá khứ `s <= t - min_lag` (so với cùng thứ
+      không sự kiện trong `[s - 28, s - 1]`), làm mượt Empirical-Bayes về `1.0` (`L1.1`, `L3.1`).
+    """
+    if min_lag < 1:
+        raise ValueError(f"min_lag must be >= 1, got {min_lag}")
+    if prior_weight <= 0.0:
+        raise ValueError(f"prior_weight must be > 0.0, got {prior_weight}")
+
+    sales_f32 = np.asarray(sales_mat, dtype=np.float32)
+    n_series, n_days = sales_f32.shape
+    if n_days != len(day_cols):
+        raise ValueError(f"sales_mat days ({n_days}) != len(day_cols) ({len(day_cols)})")
+
+    cat_vals = sales_val_df["cat_id"].astype(str).to_numpy()
+    cat_cats = sorted(set(cat_vals.tolist()))
+    cat_codes = pd.Categorical(cat_vals, categories=cat_cats).codes.astype(np.int32)
+    n_cats = len(cat_cats)
+
+    cal_indexed = calendar_df.set_index(calendar_df["d"].astype(str))
+    cal_sub = cal_indexed.loc[list(day_cols)]
+    wday = cal_sub["wday"].to_numpy(dtype=np.int32)
+    if "event_name_1" in cal_sub.columns:
+        raw_ev1 = cal_sub["event_name_1"]
+        ev1 = raw_ev1.astype(object).where(raw_ev1.notna(), "NONE").astype(str).to_numpy()
+    else:
+        ev1 = np.full(n_days, "NONE", dtype=object)
+
+    is_event_1 = (ev1 != "NONE").astype(np.float32)
+
+    # Tổng doanh số theo ngành hàng mỗi ngày: shape (n_cats, n_days).
+    cat_daily = np.zeros((n_cats, n_days), dtype=np.float64)
+    for c in range(n_cats):
+        mask = cat_codes == c
+        if mask.any():
+            cat_daily[c] = np.sum(sales_f32[mask], axis=0, dtype=np.float64)
+
+    # Tính hệ số nâng của từng ngày sự kiện quá khứ `s` chỉ dựa vào ngày `< s`.
+    raw_event_lifts: dict[int, np.ndarray] = {}
+    for s in range(n_days):
+        if ev1[s] == "NONE":
+            continue
+        base_days: list[int] = []
+        for lookback in (28, 56, s):
+            lo = max(0, s - lookback)
+            base_days = [u for u in range(lo, s) if (ev1[u] == "NONE") and (wday[u] == wday[s])]
+            if base_days:
+                break
+        if not base_days:
+            continue
+        base_mean = np.mean(cat_daily[:, base_days], axis=1)
+        lifts = np.full(n_cats, np.nan, dtype=np.float64)
+        valid_b = base_mean > 0.0
+        lifts[valid_b] = np.clip(cat_daily[valid_b, s] / base_mean[valid_b], 0.0, float(clip_max))
+        raw_event_lifts[s] = lifts
+
+    # Với ngày mục tiêu `t`, chỉ gom các lần sự kiện `e` xảy ra tại `s <= t - min_lag`.
+    event_days_map: dict[str, list[int]] = {}
+    for s in sorted(raw_event_lifts.keys()):
+        event_days_map.setdefault(str(ev1[s]), []).append(s)
+
+    pw = float(prior_weight)
+    past_lift = np.ones((n_cats, n_days), dtype=np.float32)
+    for t in range(n_days):
+        e = str(ev1[t])
+        if e == "NONE":
+            continue
+        cutoff = t - min_lag
+        if cutoff < 0:
+            continue
+        occ = [s for s in event_days_map.get(e, ()) if s <= cutoff]
+        if not occ:
+            continue
+        stacked = np.stack([raw_event_lifts[s] for s in occ], axis=0)  # (n_occ, n_cats)
+        for c in range(n_cats):
+            vals_c = stacked[:, c]
+            finite_c = vals_c[np.isfinite(vals_c)]
+            if finite_c.size > 0:
+                past_lift[c, t] = np.float32(
+                    (float(np.sum(finite_c)) + pw * 1.0) / (float(finite_c.size) + pw)
+                )
+
+    return {
+        "cat_codes": cat_codes,
+        "n_cats": n_cats,
+        "is_event_1": is_event_1,
+        "is_foods": (cat_vals == "FOODS").astype(np.float32),
+        "is_hobbies": (cat_vals == "HOBBIES").astype(np.float32),
+        "is_household": (cat_vals == "HOUSEHOLD").astype(np.float32),
+        "event_cat_past_lift": past_lift,
+    }
+
+
+class Stage4FeatureStore:
+    """Kho dựng đặc trưng Giai đoạn 4 & C tiết kiệm RAM, không rò rỉ (`L1.1`–`L3.2`).
+
+    Mở rộng trực tiếp nền 17 đặc trưng tĩnh + lịch + giá của `E01FeatureBuilder` với các công tắc
+    độc lập phục vụ chuỗi thí nghiệm 1-biến `E02..E15`:
     - `filter_structural_zeros` (`E02`)
     - `use_lag_rolling` (`E03`)
     - `use_loo_te` (`E04`)
     - `use_price_snap_interactions` (`E05`)
+    - `use_trend_ratios` (`E11`)
+    - `use_stockout_features` (`E12`)
+    - `use_event_cat_interactions` (`E13`)
     """
 
     def __init__(
@@ -2431,9 +2798,21 @@ class Stage4FeatureStore:
             else:
                 self.raw_events[ev_col] = np.full(self.n_days, "NONE", dtype=object)
 
-        # Cache lười để chỉ cấp phát RAM cho E03/E05 khi thí nghiệm thực sự bật nhóm đó.
+        # Cache lười để chỉ cấp phát RAM cho từng nhóm khi thí nghiệm thực sự bật nhóm đó.
         self._lag_rolling_cache: dict[str, np.ndarray] | None = None
         self._price_snap_cache: dict[str, Any] | None = None
+        self._trend_ratio_cache: dict[str, np.ndarray] | None = None
+        self._stockout_cache: dict[str, np.ndarray] | None = None
+        self._event_cat_cache: dict[str, Any] | None = None
+
+    def release_caches(self) -> None:
+        """Giải phóng toàn bộ đệm đặc trưng 2D trung gian để giảm Peak RAM giữa thí nghiệm."""
+        self._lag_rolling_cache = None
+        self._price_snap_cache = None
+        self._trend_ratio_cache = None
+        self._stockout_cache = None
+        self._event_cat_cache = None
+        gc.collect()
 
     def feature_names_for_spec(self, spec: Stage4FeatureSpec) -> list[str]:
         """Trả về danh sách tên đặc trưng tương ứng `spec` và cấu hình `lags`/`rolling_windows`."""
@@ -2462,6 +2841,253 @@ class Stage4FeatureStore:
                 include_daily_momentum=False,
             )
         return self._price_snap_cache
+
+    def _ensure_trend_ratio_cache(self) -> dict[str, np.ndarray]:
+        """Khởi tạo lười 3 tỷ số xu hướng nhân quả (`lag >= min_lag`, `E11`)."""
+        if self._trend_ratio_cache is None:
+            self._trend_ratio_cache = compute_causal_trend_ratios_2d(
+                self.sales_mat,
+                min_lag=self.min_lag,
+                lag_rolling_cache=self._lag_rolling_cache,
+            )
+        return self._trend_ratio_cache
+
+    def _ensure_stockout_cache(self) -> dict[str, np.ndarray]:
+        """Khởi tạo lười 5 đặc trưng nghi hết hàng nhân quả (`lag >= min_lag`, `E12`)."""
+        if self._stockout_cache is None:
+            self._stockout_cache = compute_causal_stockout_features_2d(
+                self.sales_mat,
+                min_lag=self.min_lag,
+            )
+        return self._stockout_cache
+
+    def _ensure_event_cat_cache(self) -> dict[str, Any]:
+        """Khởi tạo lười tương tác `sự kiện × ngành hàng` nhân quả (`<= t - min_lag`, `E13`)."""
+        if self._event_cat_cache is None:
+            self._event_cat_cache = compute_causal_event_cat_2d(
+                sales_val_df=self.sales_val_df,
+                calendar_df=self.calendar_df,
+                sales_mat=self.sales_mat,
+                day_cols=self.day_cols,
+                min_lag=self.min_lag,
+            )
+        return self._event_cat_cache
+
+    def _encode_event_col(
+        self,
+        vocabs: dict[str, dict[str, int]],
+        ev_col: str,
+        col_idx: np.ndarray,
+        unknown_val: int = 0,
+    ) -> np.ndarray:
+        """Mã hóa mảng sự kiện theo từ điển đã fit trên Train fold."""
+        vmap = vocabs[ev_col]
+        vals = self.raw_events[ev_col][col_idx]
+        return np.array([vmap.get(str(v), unknown_val) for v in vals], dtype=np.int32)
+
+    def _build_non_te_block(
+        self,
+        day_indices: np.ndarray,
+        active_T: np.ndarray | None,
+        spec: Stage4FeatureSpec,
+        vocabs: dict[str, dict[str, int]],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Dựng ma trận `(X_block, y_block)` `float32` gọn RAM cho lát ngày (không LOO TE)."""
+        if spec.use_loo_te:
+            raise ValueError("_build_non_te_block only supports specs with use_loo_te=False")
+
+        d_idx = np.asarray(day_indices, dtype=np.int64)
+        n_d = len(d_idx)
+        n_s = self.n_series
+        feature_names = self.feature_names_for_spec(spec)
+        n_features = len(feature_names)
+
+        if active_T is not None:
+            act_d_pos, act_s_pos = np.nonzero(active_T)
+            act_d_pos = act_d_pos.astype(np.int32)
+            act_s_pos = act_s_pos.astype(np.int32)
+            n_rows = int(len(act_d_pos))
+            y_vec = self.sales_mat[:, d_idx].T[active_T].astype(np.float32, copy=False)
+        else:
+            n_rows = n_d * n_s
+            act_d_pos = np.repeat(np.arange(n_d, dtype=np.int32), n_s)
+            act_s_pos = np.tile(np.arange(n_s, dtype=np.int32), n_d)
+            y_vec = self.sales_mat[:, d_idx].T.reshape(-1).astype(np.float32, copy=False)
+
+        X_blk = np.empty((n_rows, n_features), dtype=np.float32)
+        if n_rows == 0:
+            return X_blk, y_vec
+
+        # 1. 17 đặc trưng nền E01 (cột 0..16).
+        for j, static_arr in enumerate(self.static_codes_f32):
+            X_blk[:, j] = static_arr[act_s_pos]
+
+        ev1_codes = self._encode_event_col(vocabs, "event_name_1", d_idx, unknown_val=0)
+        ev_type1_codes = self._encode_event_col(vocabs, "event_type_1", d_idx, unknown_val=0)
+        cal_list = (
+            self.wday[d_idx],
+            self.month[d_idx],
+            self.year[d_idx],
+            self.mday[d_idx],
+            ev1_codes.astype(np.float32),
+            ev_type1_codes.astype(np.float32),
+            self._encode_event_col(vocabs, "event_name_2", d_idx, unknown_val=0).astype(np.float32),
+            self._encode_event_col(vocabs, "event_type_2", d_idx, unknown_val=0).astype(np.float32),
+            self.snap_ca[d_idx],
+            self.snap_tx[d_idx],
+            self.snap_wi[d_idx],
+        )
+        for j, c_arr in enumerate(cal_list, start=5):
+            X_blk[:, j] = c_arr[act_d_pos]
+
+        def _extract_2d_blk(mat_2d: np.ndarray) -> np.ndarray:
+            sl = mat_2d[:, d_idx].T
+            return sl[active_T] if active_T is not None else sl.reshape(-1)
+
+        X_blk[:, 16] = _extract_2d_blk(self.price_mat)
+        col_ptr = 17
+
+        # 2. Nhóm E03: lag & rolling nhân quả.
+        if spec.use_lag_rolling:
+            lag_cache = self._ensure_lag_rolling_cache()
+            for fname in self.e03_feature_names:
+                X_blk[:, col_ptr] = _extract_2d_blk(lag_cache[fname])
+                col_ptr += 1
+
+        # 3. Nhóm E05: giá tương đối, SNAP × cat_id & khoảng cách sự kiện.
+        if spec.use_price_snap_interactions:
+            ps_cache = self._ensure_price_snap_cache()
+            day_1d = ps_cache["day_1d"]
+            mat_2d = ps_cache["mat_2d"]
+            for name_2d in (
+                "price_rel_to_hist",
+                "price_momentum_7d",
+                "price_rel_to_max",
+                "price_rel_to_dept",
+            ):
+                X_blk[:, col_ptr] = _extract_2d_blk(mat_2d[name_2d])
+                col_ptr += 1
+
+            snap_by_state = ps_cache["snap_by_state"]
+            st_idx = ps_cache["state_snap_idx"]
+            snap_s = snap_by_state[:, d_idx]
+            row_st = st_idx[act_s_pos]
+            snap_act = np.where(
+                row_st >= 0,
+                snap_s[np.maximum(row_st, 0), act_d_pos],
+                0.0,
+            ).astype(np.float32)
+            X_blk[:, col_ptr] = snap_act
+            col_ptr += 1
+
+            X_blk[:, col_ptr] = snap_act * ps_cache["is_foods"][act_s_pos]
+            col_ptr += 1
+
+            X_blk[:, col_ptr] = day_1d["days_to_next_event"][d_idx][act_d_pos]
+            col_ptr += 1
+
+        # 4. Nhóm E11: 3 tỷ số xu hướng nhân quả (lag >= min_lag).
+        if spec.use_trend_ratios:
+            tr_cache = self._ensure_trend_ratio_cache()
+            for fname in E11_TREND_RATIO_NAMES:
+                X_blk[:, col_ptr] = _extract_2d_blk(tr_cache[fname])
+                col_ptr += 1
+
+        # 5. Nhóm E12: 5 đặc trưng nghi hết hàng nhân quả (lag >= min_lag).
+        if spec.use_stockout_features:
+            st_cache = self._ensure_stockout_cache()
+            for fname in E12_STOCKOUT_NAMES:
+                X_blk[:, col_ptr] = _extract_2d_blk(st_cache[fname])
+                col_ptr += 1
+
+        # 6. Nhóm E13: 5 đặc trưng tương tác sự kiện × ngành hàng nhân quả (<= t - min_lag).
+        if spec.use_event_cat_interactions:
+            ec_cache = self._ensure_event_cat_cache()
+            n_cats = int(ec_cache["n_cats"])
+            cat_codes = ec_cache["cat_codes"]
+            X_blk[:, col_ptr] = (
+                ev_type1_codes[act_d_pos] * n_cats + cat_codes[act_s_pos]
+            ).astype(np.float32)
+            col_ptr += 1
+
+            is_ev_row = ec_cache["is_event_1"][d_idx][act_d_pos]
+            X_blk[:, col_ptr] = is_ev_row * ec_cache["is_foods"][act_s_pos]
+            col_ptr += 1
+            X_blk[:, col_ptr] = is_ev_row * ec_cache["is_hobbies"][act_s_pos]
+            col_ptr += 1
+            X_blk[:, col_ptr] = is_ev_row * ec_cache["is_household"][act_s_pos]
+            col_ptr += 1
+
+            lift_cat_d = ec_cache["event_cat_past_lift"][:, d_idx]  # (n_cats, n_d)
+            X_blk[:, col_ptr] = lift_cat_d[cat_codes[act_s_pos], act_d_pos]
+            col_ptr += 1
+
+        if col_ptr != n_features:
+            raise RuntimeError(f"Feature column pointer mismatch: filled {col_ptr} != {n_features}")
+        return X_blk, y_vec
+
+    def prepare_streaming_fold(
+        self,
+        train_col_indices: np.ndarray,
+        val_col_indices: np.ndarray,
+        spec: Stage4FeatureSpec,
+    ) -> dict[str, Any]:
+        """Chuẩn bị metadata, mặt nạ mở bán và ma trận Val (KHÔNG cấp phát toàn bộ `X_tr`).
+
+        Cho phép `run_xgboost_experiment()` truyền từng khối ngày trực tiếp vào `QuantileDMatrix`,
+        giảm Peak RAM từ ~13,6 GB xuống ~5,5–7,5 GB mà vẫn bảo toàn đúng thứ tự dòng của
+        `build_fold_matrices()`.
+        """
+        if spec.use_loo_te:
+            raise ValueError("prepare_streaming_fold does not support use_loo_te=True")
+        tr_idx = np.asarray(train_col_indices, dtype=np.int64)
+        va_idx = np.asarray(val_col_indices, dtype=np.int64)
+        vocabs = self._fit_event_vocabs(tr_idx)
+
+        if spec.filter_structural_zeros:
+            tr_active_2d, _ = compute_train_release_mask(
+                self.price_mat,
+                self.day_wm_yr_wk,
+                tr_idx,
+            )
+            tr_active_T: np.ndarray | None = np.ascontiguousarray(tr_active_2d.T)
+            n_tr_rows = int(np.count_nonzero(tr_active_T))
+        else:
+            tr_active_T = None
+            n_tr_rows = int(len(tr_idx) * self.n_series)
+
+        X_va, y_va = self._build_non_te_block(va_idx, None, spec, vocabs)
+        return {
+            "tr_idx": tr_idx,
+            "va_idx": va_idx,
+            "tr_active_T": tr_active_T,
+            "vocabs": vocabs,
+            "X_va": X_va,
+            "y_va": y_va,
+            "feature_names": self.feature_names_for_spec(spec),
+            "categorical_indices": spec.categorical_indices(),
+            "n_train_rows": n_tr_rows,
+            "n_val_rows": int(len(y_va)),
+        }
+
+    def iter_train_day_chunks(
+        self,
+        stream_ctx: dict[str, Any],
+        spec: Stage4FeatureSpec,
+        chunk_days: int = 96,
+    ):
+        """Sinh từng khối `(X_chunk, y_chunk)` `float32` khớp `build_fold_matrices`."""
+        tr_idx = stream_ctx["tr_idx"]
+        tr_active_T = stream_ctx["tr_active_T"]
+        vocabs = stream_ctx["vocabs"]
+        step = max(1, int(chunk_days))
+        n_tr_days = len(tr_idx)
+        for d0 in range(0, n_tr_days, step):
+            d1 = min(d0 + step, n_tr_days)
+            act_slice = tr_active_T[d0:d1] if tr_active_T is not None else None
+            X_ch, y_ch = self._build_non_te_block(tr_idx[d0:d1], act_slice, spec, vocabs)
+            if len(y_ch) > 0:
+                yield X_ch, y_ch
 
     def _fit_event_vocabs(self, train_col_indices: np.ndarray) -> dict[str, dict[str, int]]:
         """Học từ điển mã hóa sự kiện chỉ trên tập Train của fold hiện tại (`L1.2`)."""
@@ -2701,6 +3327,49 @@ class Stage4FeatureStore:
             ev_dist_arr = day_1d["days_to_next_event"]
             X_tr[:, col_ptr] = ev_dist_arr[tr_idx][act_d_pos]
             X_va[:, col_ptr] = ev_dist_arr[va_idx][va_d_pos]
+            col_ptr += 1
+
+        # 6. Nhóm E11: 3 tỷ số xu hướng nhân quả (lag >= min_lag).
+        if spec.use_trend_ratios:
+            tr_cache = self._ensure_trend_ratio_cache()
+            for fname in E11_TREND_RATIO_NAMES:
+                X_tr[:, col_ptr], X_va[:, col_ptr] = _extract_2d(tr_cache[fname])
+                col_ptr += 1
+
+        # 7. Nhóm E12: 5 đặc trưng nghi hết hàng nhân quả (lag >= min_lag).
+        if spec.use_stockout_features:
+            st_cache = self._ensure_stockout_cache()
+            for fname in E12_STOCKOUT_NAMES:
+                X_tr[:, col_ptr], X_va[:, col_ptr] = _extract_2d(st_cache[fname])
+                col_ptr += 1
+
+        # 8. Nhóm E13: 5 đặc trưng tương tác sự kiện × ngành hàng nhân quả (<= t - min_lag).
+        if spec.use_event_cat_interactions:
+            ec_cache = self._ensure_event_cat_cache()
+            n_cats = int(ec_cache["n_cats"])
+            cat_codes = ec_cache["cat_codes"]
+            ev_type1_tr = _encode_ev("event_type_1", tr_idx, 0)
+            ev_type1_va = _encode_ev("event_type_1", va_idx, 0)
+            X_tr[:, col_ptr] = (ev_type1_tr[act_d_pos] * n_cats + cat_codes[act_s_pos]).astype(
+                np.float32
+            )
+            X_va[:, col_ptr] = (ev_type1_va[va_d_pos] * n_cats + cat_codes[va_s_pos]).astype(
+                np.float32
+            )
+            col_ptr += 1
+
+            is_ev_tr = ec_cache["is_event_1"][tr_idx][act_d_pos]
+            is_ev_va = ec_cache["is_event_1"][va_idx][va_d_pos]
+            for cat_key in ("is_foods", "is_hobbies", "is_household"):
+                c_vec = ec_cache[cat_key]
+                X_tr[:, col_ptr] = is_ev_tr * c_vec[act_s_pos]
+                X_va[:, col_ptr] = is_ev_va * c_vec[va_s_pos]
+                col_ptr += 1
+
+            lift_tr = ec_cache["event_cat_past_lift"][:, tr_idx]
+            lift_va = ec_cache["event_cat_past_lift"][:, va_idx]
+            X_tr[:, col_ptr] = lift_tr[cat_codes[act_s_pos], act_d_pos]
+            X_va[:, col_ptr] = lift_va[cat_codes[va_s_pos], va_d_pos]
             col_ptr += 1
 
         if col_ptr != n_features:
@@ -3354,12 +4023,16 @@ def run_xgboost_experiment(
     reference_wrmsse: float,
     save_models: bool = True,
     log_to_csv: bool = True,
+    monotone_constraints: dict[str, int] | Sequence[int] | None = None,
+    stream_train_chunks: bool = True,
+    stream_chunk_days: int = 96,
+    save_artifacts: bool = True,
 ) -> dict[str, Any]:
-    """Chạy thí nghiệm `E08` với họ mô hình XGBoost (`QuantileDMatrix`, CUDA + CPU dự phòng)."""
+    """Chạy thí nghiệm họ XGBoost (`QuantileDMatrix`, CUDA + CPU dự phòng, tối ưu Peak RAM)."""
     import xgboost as xgb
 
     class _ChunkArrayIter(xgb.DataIter):
-        """Bộ lặp cấp dữ liệu theo khối cho `QuantileDMatrix` nhằm hạn chế đỉnh VRAM."""
+        """Bộ lặp cấp dữ liệu theo khối từ mảng `X_tr` có sẵn (dự phòng khi bật LOO TE)."""
 
         def __init__(self, X_arr: np.ndarray, y_arr: np.ndarray, chunk_size: int) -> None:
             super().__init__()
@@ -3379,6 +4052,51 @@ def run_xgboost_experiment(
         def reset(self) -> None:
             self._pos = 0
 
+    class _StoreDayChunkIter(xgb.DataIter):
+        """Bộ lặp dựng từng lát ngày trực tiếp vào `QuantileDMatrix` (tránh `X_tr` ~6,7 GB)."""
+
+        def __init__(
+            self,
+            fstore: Stage4FeatureStore,
+            s_ctx: dict[str, Any],
+            fspec: Stage4FeatureSpec,
+            chunk_days: int,
+            tracker: PeakRamTracker,
+        ) -> None:
+            super().__init__()
+            self._store = fstore
+            self._tr_idx = s_ctx["tr_idx"]
+            self._active_T = s_ctx["tr_active_T"]
+            self._vocabs = s_ctx["vocabs"]
+            self._spec = fspec
+            self._chunk_days = max(1, int(chunk_days))
+            self._tracker = tracker
+            self._pos = 0
+            self._last_buf: tuple[np.ndarray, np.ndarray] | None = None
+
+        def next(self, input_data: Any) -> int:
+            self._last_buf = None
+            n_days = len(self._tr_idx)
+            while self._pos < n_days:
+                d0 = self._pos
+                d1 = min(d0 + self._chunk_days, n_days)
+                self._pos = d1
+                act_sl = self._active_T[d0:d1] if self._active_T is not None else None
+                X_ch, y_ch = self._store._build_non_te_block(
+                    self._tr_idx[d0:d1], act_sl, self._spec, self._vocabs
+                )
+                if len(y_ch) == 0:
+                    continue
+                self._last_buf = (X_ch, y_ch)
+                self._tracker.sample()
+                input_data(data=X_ch, label=y_ch)
+                return 1
+            return 0
+
+        def reset(self) -> None:
+            self._last_buf = None
+            self._pos = 0
+
     seed = int(cfg.get("project", {}).get("seed", DEFAULT_SEED))
     seed_everything(seed)
     weight_window_days = int(cfg.get("cv", {}).get("weight_window_days", M5_FORECAST_HORIZON))
@@ -3391,6 +4109,30 @@ def run_xgboost_experiment(
     chunk_rows = int(xgb_cfg.get("chunk_rows", 5_000_000))
     prefer_gpu = bool(xgb_cfg.get("prefer_gpu", True))
     device = "cuda" if prefer_gpu else "cpu"
+
+    spec_fnames = store.feature_names_for_spec(spec)
+    mono_tuple: tuple[int, ...] | None = None
+    mono_meta: dict[str, int] | None = None
+    if monotone_constraints is not None:
+        if isinstance(monotone_constraints, dict):
+            unknown = [k for k in monotone_constraints if k not in spec_fnames]
+            if unknown:
+                raise ValueError(f"Unknown feature(s) in monotone_constraints: {unknown}")
+            for k, v in monotone_constraints.items():
+                if int(v) not in (-1, 0, 1):
+                    raise ValueError(f"monotone_constraints[{k!r}] must be in (-1, 0, 1), got {v}")
+            mono_tuple = tuple(int(monotone_constraints.get(col, 0)) for col in spec_fnames)
+            mono_meta = {k: int(v) for k, v in monotone_constraints.items() if int(v) != 0}
+        else:
+            seq = [int(v) for v in monotone_constraints]
+            if len(seq) != len(spec_fnames):
+                raise ValueError(
+                    f"monotone_constraints length ({len(seq)}) != n_features ({len(spec_fnames)})"
+                )
+            if any(v not in (-1, 0, 1) for v in seq):
+                raise ValueError("All monotone_constraints values must be in (-1, 0, 1)")
+            mono_tuple = tuple(seq)
+            mono_meta = {col: v for col, v in zip(spec_fnames, seq, strict=True) if v != 0}
 
     xgb_obj = "count:poisson" if objective_name == "poisson" else "reg:tweedie"
     params: dict[str, Any] = {
@@ -3412,7 +4154,10 @@ def run_xgboost_experiment(
         params["tweedie_variance_power"] = float(
             tweedie_power if tweedie_power is not None else 1.1
         )
+    if mono_tuple is not None:
+        params["monotone_constraints"] = mono_tuple
 
+    use_streaming = bool(stream_train_chunks and not spec.use_loo_te)
     n_folds = len(fold_splits)
     n_series = store.n_series
     horizon = len(fold_splits[0]["val_days"])
@@ -3427,7 +4172,8 @@ def run_xgboost_experiment(
     fold_times: list[float] = []
     model_files: list[str] = []
 
-    paths.models_dir.mkdir(parents=True, exist_ok=True)
+    if save_models or save_artifacts:
+        paths.models_dir.mkdir(parents=True, exist_ok=True)
     slug = exp_id.lower()
     ckpt_dir = _fold_checkpoint_dir(paths, exp_id, "xgboost")
     resumed_any = False
@@ -3439,7 +4185,9 @@ def run_xgboost_experiment(
         va_idx = split["val_idx"]
         n_va = len(va_idx)
 
-        loaded = _load_fold_checkpoint(ckpt_dir, fold_id, (n_series, n_va))
+        loaded = (
+            _load_fold_checkpoint(ckpt_dir, fold_id, (n_series, n_va)) if save_artifacts else None
+        )
         if loaded is not None:
             ck_meta, ck_pred = loaded
             resumed_any = True
@@ -3464,21 +4212,46 @@ def run_xgboost_experiment(
             )
             continue
 
-        mats = store.build_fold_matrices(tr_idx, va_idx, spec)
-        X_tr = mats["X_tr"]
-        y_tr = mats["y_tr"]
-        X_va = mats["X_va"]
-        y_va = mats["y_va"]
-        ram_tracker.sample()
+        if use_streaming:
+            stream_ctx = store.prepare_streaming_fold(tr_idx, va_idx, spec)
+            X_va = stream_ctx["X_va"]
+            y_va = stream_ctx["y_va"]
+            ram_tracker.sample()
+            it = _StoreDayChunkIter(store, stream_ctx, spec, stream_chunk_days, ram_tracker)
+            dtrain = xgb.QuantileDMatrix(it, max_bin=max_bin)
+            it._last_buf = None
+            del it
+            stream_ctx["tr_active_T"] = None
+            gc.collect()
+            ram_tracker.sample()
+            dval = xgb.QuantileDMatrix(X_va, label=y_va, ref=dtrain, max_bin=max_bin)
+            stream_ctx["X_va"] = None
+            stream_ctx["y_va"] = None
+            del X_va, y_va, stream_ctx
+            gc.collect()
+            ram_tracker.sample()
+        else:
+            mats = store.build_fold_matrices(tr_idx, va_idx, spec)
+            X_tr = mats["X_tr"]
+            y_tr = mats["y_tr"]
+            X_va = mats["X_va"]
+            y_va = mats["y_va"]
+            ram_tracker.sample()
 
-        dtrain = xgb.QuantileDMatrix(_ChunkArrayIter(X_tr, y_tr, chunk_rows), max_bin=max_bin)
-        del X_tr, y_tr
-        mats["X_tr"] = None
-        mats["y_tr"] = None
-        gc.collect()
-        ram_tracker.sample()
+            dtrain = xgb.QuantileDMatrix(_ChunkArrayIter(X_tr, y_tr, chunk_rows), max_bin=max_bin)
+            del X_tr, y_tr
+            mats["X_tr"] = None
+            mats["y_tr"] = None
+            gc.collect()
+            ram_tracker.sample()
 
-        dval = xgb.QuantileDMatrix(X_va, label=y_va, ref=dtrain, max_bin=max_bin)
+            dval = xgb.QuantileDMatrix(X_va, label=y_va, ref=dtrain, max_bin=max_bin)
+            mats["X_va"] = None
+            mats["y_va"] = None
+            del X_va, y_va, mats
+            gc.collect()
+            ram_tracker.sample()
+
         try:
             bst = xgb.train(
                 params=params,
@@ -3533,26 +4306,27 @@ def run_xgboost_experiment(
 
         fold_dt = float(time.perf_counter() - t_fold)
         fold_times.append(fold_dt)
-        _save_fold_checkpoint(
-            ckpt_dir,
-            fold_id,
-            {
-                "wrmsse": float(ev["wrmsse"]),
-                "level_wrmsse": {int(k): float(v) for k, v in ev["level_wrmsse"].items()},
-                "best_iter": best_iter,
-                "fold_dt": fold_dt,
-                "device": params["device"],
-                "peak_ram_mb": float(ram_tracker.peak_mb),
-                "model_file": mf_str,
-            },
-            pred_2d,
-        )
+        if save_artifacts:
+            _save_fold_checkpoint(
+                ckpt_dir,
+                fold_id,
+                {
+                    "wrmsse": float(ev["wrmsse"]),
+                    "level_wrmsse": {int(k): float(v) for k, v in ev["level_wrmsse"].items()},
+                    "best_iter": best_iter,
+                    "fold_dt": fold_dt,
+                    "device": params["device"],
+                    "peak_ram_mb": float(ram_tracker.peak_mb),
+                    "model_file": mf_str,
+                },
+                pred_2d,
+            )
         print(
             f"[{exp_id}] Fold {fold_id} ({params['device']}): WRMSSE={ev['wrmsse']:.4f}, "
-            f"best_iter={best_iter}, dt={fold_dt:.1f}s",
+            f"best_iter={best_iter}, peak_ram={ram_tracker.peak_mb:.1f}MB, dt={fold_dt:.1f}s",
             flush=True,
         )
-        del dtrain, dval, X_va, y_va, bst, mats
+        del dtrain, dval, bst
         gc.collect()
         ram_tracker.sample()
 
@@ -3561,14 +4335,47 @@ def run_xgboost_experiment(
     decision: Literal["keep", "discard"] = "keep" if val_mean < reference_wrmsse else "discard"
     delta = val_mean - reference_wrmsse
 
-    spec_fnames = store.feature_names_for_spec(spec)
+    mono_note = f", mono={sorted(mono_meta.keys())}" if mono_meta else ""
     notes = (
         f"XGBoost {params['device']} ({xgb_obj}, p={params.get('tweedie_variance_power', 'N/A')}, "
         f"depth={params['max_depth']}, lr={params['learning_rate']}, n_est={n_estimators}, "
-        f"best_iters={fold_best_iters}, n_feats={len(spec_fnames)}, "
-        f"delta_vs_ref={delta:+.4f}, OOF retained for E10 diversity, "
+        f"best_iters={fold_best_iters}, n_feats={len(spec_fnames)}{mono_note}, "
+        f"stream={use_streaming}, delta_vs_ref={delta:+.4f}, "
         f"folds={[round(v, 4) for v in fold_wrmsse]})"
     )
+    extra_meta: dict[str, Any] = {
+        "feature_spec": asdict(spec),
+        "feature_names": spec_fnames,
+        "xgboost_params": {
+            k: (list(v) if isinstance(v, tuple) else v) for k, v in params.items()
+        },
+        "monotone_constraints_map": mono_meta or {},
+        "stream_train_chunks": use_streaming,
+        "stream_chunk_days": int(stream_chunk_days) if use_streaming else None,
+        "n_estimators_budget": n_estimators,
+        "fold_best_iterations": fold_best_iters,
+        "fold_times_sec": fold_times,
+        "reference_wrmsse": float(reference_wrmsse),
+        "model_files": model_files,
+        "reproducibility": get_reproducibility_metadata(seed),
+    }
+    if not save_artifacts:
+        return {
+            "exp_id": exp_id,
+            "hypothesis": hypothesis,
+            "model_name": "xgboost",
+            "val_wrmsse_mean": val_mean,
+            "val_wrmsse_std": float(np.std(fold_wrmsse)),
+            "fold_wrmsse": [float(v) for v in fold_wrmsse],
+            "fold_level_wrmsse": fold_level_wrmsse,
+            "train_time_sec": train_time_sec,
+            "peak_ram_mb": float(ram_tracker.peak_mb),
+            "oof_preds": oof_preds,
+            "decision": decision,
+            "notes": notes,
+            **extra_meta,
+        }
+
     res = _save_experiment_artifacts(
         exp_id=exp_id,
         model_name="xgboost",
@@ -3580,17 +4387,7 @@ def run_xgboost_experiment(
         peak_ram_mb=float(ram_tracker.peak_mb),
         decision=decision,
         notes=notes,
-        extra_meta={
-            "feature_spec": asdict(spec),
-            "feature_names": spec_fnames,
-            "xgboost_params": params,
-            "n_estimators_budget": n_estimators,
-            "fold_best_iterations": fold_best_iters,
-            "fold_times_sec": fold_times,
-            "reference_wrmsse": float(reference_wrmsse),
-            "model_files": model_files,
-            "reproducibility": get_reproducibility_metadata(seed),
-        },
+        extra_meta=extra_meta,
         paths=paths,
         thresholds=thresholds,
         log_to_csv=log_to_csv,
