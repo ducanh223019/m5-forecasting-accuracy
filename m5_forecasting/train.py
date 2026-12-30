@@ -922,10 +922,30 @@ def _reconcile_experiments_csv(
     verified_records: Sequence[ExperimentRecord],
     *,
     full_suite: bool,
+    expected_exp_ids: Sequence[str] | None = None,
 ) -> bool:
     """Đối chiếu an toàn `experiments.csv` với tập bản ghi thẩm quyền; trả về `True` nếu có ghi."""
-    if not verified_records:
-        raise ValueError("verified_records must not be empty when reconciling experiments.csv")
+    if not full_suite and expected_exp_ids is not None:
+        raise ValueError("expected_exp_ids is only valid when full_suite=True")
+
+    expected_id_list: list[str] | None = None
+    expected_id_set: set[str] | None = None
+    if full_suite and expected_exp_ids is not None:
+        expected_id_list = []
+        expected_id_set = set()
+        for raw_eid in expected_exp_ids:
+            eid = _validate_exp_id(raw_eid)
+            if eid in expected_id_set:
+                raise ValueError(
+                    f"Duplicate exp_id {eid!r} in expected_exp_ids for CSV reconciliation"
+                )
+            expected_id_set.add(eid)
+            expected_id_list.append(eid)
+        if not expected_id_list:
+            raise ValueError(
+                "expected_exp_ids must not be empty when reconciling full-suite experiments.csv"
+            )
+
     seen_verified: set[str] = set()
     for rec in verified_records:
         _validate_experiment_record(rec)
@@ -948,18 +968,52 @@ def _reconcile_experiments_csv(
         or has_corrupt_rows
     )
     if full_suite:
-        is_multi_record = status == "ok" and len(valid_records) >= 2
-        if is_corrupt and len(verified_records) < 2:
-            raise CsvCorruptionError(
-                f"Refusing to overwrite corrupt experiments CSV at {target_csv} ({reason}) "
-                f"with only {len(verified_records)} verified record(s)."
-            )
-        if is_multi_record and len(verified_records) < 2:
-            raise ValueError(
-                f"Refusing to overwrite multi-record experiments CSV at {target_csv} "
-                f"({len(valid_records)} records) with only {len(verified_records)} "
-                "verified record(s)."
-            )
+        if expected_id_set is not None and expected_id_list is not None:
+            if not verified_records or seen_verified != expected_id_set:
+                missing_ids = [eid for eid in expected_id_list if eid not in seen_verified]
+                extra_ids = sorted(seen_verified - expected_id_set)
+                empty_note = "verified_records is empty; " if not verified_records else ""
+                msg = (
+                    f"Refusing to overwrite {'corrupt ' if is_corrupt else ''}"
+                    f"full-suite experiments CSV at {target_csv} ({reason}): "
+                    f"{empty_note}verified_records IDs do not match expected_exp_ids "
+                    f"(missing={missing_ids}, extra={extra_ids})."
+                )
+                if is_corrupt:
+                    raise CsvCorruptionError(msg)
+                raise ValueError(msg)
+        else:
+            if not verified_records:
+                if is_corrupt:
+                    raise CsvCorruptionError(
+                        f"Refusing to overwrite corrupt experiments CSV at {target_csv} ({reason}) "
+                        "with empty verified_records."
+                    )
+                raise ValueError(
+                    "verified_records must not be empty when reconciling experiments.csv"
+                )
+            is_multi_record = status == "ok" and len(valid_records) >= 2
+            if is_corrupt and len(verified_records) < 2:
+                raise CsvCorruptionError(
+                    f"Refusing to overwrite corrupt experiments CSV at {target_csv} ({reason}) "
+                    f"with only {len(verified_records)} verified record(s)."
+                )
+            if is_multi_record and len(verified_records) < 2:
+                raise ValueError(
+                    f"Refusing to overwrite multi-record experiments CSV at {target_csv} "
+                    f"({len(valid_records)} records) with only {len(verified_records)} "
+                    "verified record(s)."
+                )
+            if is_corrupt and "E00" not in seen_verified:
+                raise CsvCorruptionError(
+                    f"Refusing to overwrite corrupt experiments CSV at {target_csv} ({reason}) "
+                    "without verified baseline 'E00' record."
+                )
+            if is_multi_record and "E00" not in seen_verified:
+                raise ValueError(
+                    f"Refusing to overwrite multi-record experiments CSV at {target_csv} "
+                    f"({len(valid_records)} records) without verified baseline 'E00' record."
+                )
         if is_corrupt:
             warnings.warn(
                 f"Reconciling corrupt experiments CSV at {target_csv} "
@@ -974,6 +1028,10 @@ def _reconcile_experiments_csv(
             raise CsvCorruptionError(
                 f"Refusing partial-suite overwrite of corrupt experiments CSV at {target_csv} "
                 f"(status={status}, has_corrupt_rows={has_corrupt_rows}, reason={reason})."
+            )
+        if not verified_records:
+            raise ValueError(
+                "verified_records must not be empty when reconciling experiments.csv"
             )
         if status in {"missing", "empty"}:
             target_records = list(verified_records)
@@ -16584,6 +16642,24 @@ def _run_stage4_suite_impl(
         update_e00_artifacts=True,
         require_csv_sync=True,
     )
+    if experiments is None:
+        e00_status = verified_e00_session.get("status")
+        e00_reason = str(verified_e00_session.get("reason") or "unknown")
+        if e00_status == "missing":
+            raise FileNotFoundError(
+                f"Full-suite execution requires verified E00 baseline metadata inside "
+                f"{resolved_paths.models_dir} (reason={e00_reason})."
+            )
+        if e00_status != "ok":
+            raise ValueError(
+                f"Full-suite execution requires valid verified E00 baseline artifact "
+                f"(status={e00_status!r}, reason={e00_reason})."
+            )
+        if not verified_e00_session.get("inside_models_dir"):
+            raise ValueError(
+                f"Full-suite execution requires verified E00 metadata inside models_dir "
+                f"({resolved_paths.models_dir}); containment check failed."
+            )
     e01_meta = _resolve_baseline_e01_meta(
         e01_meta_path,
         evaluator=evaluator,
@@ -18267,11 +18343,64 @@ def _run_stage4_suite_impl(
             continue
         verified_csv_records.append(_build_experiment_record_from_meta(eid, exp_res))
 
-    if verified_csv_records:
+    if experiments is None:
+        expected_csv_ids: list[str] = []
+        models_dir_resolved = resolved_paths.models_dir.resolve()
+
+        e00_valid_excl = (
+            verified_e00_session.get("status") == "ok"
+            and bool(verified_e00_session.get("inside_models_dir"))
+            and isinstance(verified_e00_session.get("meta"), Mapping)
+            and verified_e00_session["meta"].get("log_to_csv") is False
+        )
+        if not e00_valid_excl:
+            expected_csv_ids.append("E00")
+
+        e01_valid_excl = e01_inside_models and e01_meta.get("log_to_csv") is False
+        if not e01_valid_excl:
+            expected_csv_ids.append("E01")
+
+        stage4_catalog_ids = (
+            "E02",
+            "E03",
+            "E04",
+            "E05",
+            *e06_variant_ids,
+            "E07",
+            "E08",
+            "E09",
+            "E10",
+            "E11",
+            "E11-DIR",
+            "E12",
+            "E13",
+        )
+        for eid in stage4_catalog_ids:
+            exp_res = results.get(eid)
+            is_valid_excl = False
+            if isinstance(exp_res, Mapping) and exp_res.get("log_to_csv") is False:
+                meta_p_str = exp_res.get("meta_path")
+                if meta_p_str:
+                    try:
+                        Path(meta_p_str).resolve().relative_to(models_dir_resolved)
+                        is_valid_excl = True
+                    except ValueError:
+                        is_valid_excl = False
+            if not is_valid_excl:
+                expected_csv_ids.append(eid)
+
+        if expected_csv_ids:
+            _reconcile_experiments_csv(
+                resolved_paths.reports_dir / "experiments.csv",
+                verified_csv_records,
+                full_suite=True,
+                expected_exp_ids=expected_csv_ids,
+            )
+    elif verified_csv_records:
         _reconcile_experiments_csv(
             resolved_paths.reports_dir / "experiments.csv",
             verified_csv_records,
-            full_suite=(experiments is None),
+            full_suite=False,
         )
 
     return {

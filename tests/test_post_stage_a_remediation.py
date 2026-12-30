@@ -7,7 +7,9 @@ import csv
 import errno
 import json
 import os
+import shutil
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -1404,3 +1406,568 @@ def test_experiments_csv_recovery_all_15_c1_scenarios(
 
     else:
         raise AssertionError(f"Unhandled scenario: {scenario}")
+
+
+# ---------------------------------------------------------------------------
+# Group C — STA-R1-02 / STA-R1-03: E00 Full-Suite Authority & CSV Preservation
+# ---------------------------------------------------------------------------
+
+_E00_FAULT_CASES: tuple[str, ...] = ("M1", "M2", "M3", "M4", "M5")
+_CSV_STATE_CASES: tuple[str, ...] = ("F1", "F2", "F3")
+
+_R2_FIT_FN_NAMES: tuple[str, ...] = (
+    "run_e00_seasonal_naive",
+    "run_e01_lightgbm_baseline",
+    "run_lgbm_experiment",
+    "run_catboost_experiment",
+    "run_xgboost_experiment",
+    "run_optuna_lgbm_experiment",
+    "run_e10_oof_blend_and_reconciliation",
+    "run_e12_l9_reconciliation",
+    "run_e13_mlp_l9_reconciliation",
+)
+
+
+def _snapshot_models_dir_hashes(models_dir: Path) -> dict[str, str]:
+    snaps: dict[str, str] = {}
+    for p in sorted(models_dir.iterdir()):
+        if not p.is_file():
+            continue
+        if (
+            p.name.endswith("_meta.json")
+            or (p.name.startswith("oof_") and p.suffix == ".npy")
+            or p.suffix in {".txt", ".cbm", ".ubj", ".pt"}
+        ):
+            snaps[p.name] = compute_file_sha256(p)
+    return snaps
+
+
+def _clone_r2_stage4_env(
+    seed_root: Path,
+    seed_cfg: dict[str, Any],
+    configs_dir: Path,
+    dst_root: Path,
+) -> dict[str, Any]:
+    if dst_root.exists():
+        shutil.rmtree(dst_root)
+    shutil.copytree(seed_root, dst_root)
+    dst_paths = replace(M5Paths.from_root(dst_root), configs_dir=configs_dir)
+    dst_cfg = copy.deepcopy(seed_cfg)
+    dst_cfg["paths"] = {
+        "models_dir": str(dst_paths.models_dir),
+        "reports_dir": str(dst_paths.reports_dir),
+        "figures_dir": str(dst_paths.figures_dir),
+    }
+    return {"paths": dst_paths, "cfg": dst_cfg}
+
+
+def _inject_e00_fault(models_dir: Path, fault: str) -> tuple[type[Exception], str]:
+    e00_meta_p = models_dir / "e00_seasonal_naive_meta.json"
+    if fault == "M1":
+        e00_meta_p.unlink()
+        return FileNotFoundError, "e00_meta_missing"
+    if fault == "M2":
+        e00_meta_p.write_text("{corrupt_json", encoding="utf-8")
+        return ValueError, "e00_meta_unreadable"
+    d = json.loads(e00_meta_p.read_text(encoding="utf-8"))
+    if fault == "M3":
+        d["fit_context_sha256"] = "0" * 64
+        e00_meta_p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        return ValueError, "e00_fit_context_mismatch"
+    if fault == "M4":
+        d["oof_sha256"] = "0" * 64
+        e00_meta_p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        return ValueError, "e00_oof_sha_mismatch"
+    if fault == "M5":
+        d.pop("fallback_oof_sha256", None)
+        e00_meta_p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        return ValueError, "e00_fallback_oof_path_or_sha_invalid"
+    raise ValueError(f"Unknown E00 fault code: {fault}")
+
+
+def _inject_csv_state(csv_p: Path, state: str) -> bytes:
+    if state == "F1":
+        assert csv_p.is_file()
+    elif state == "F2":
+        csv_p.write_bytes(b"bad_col1,bad_col2\nfoo,bar\n")
+    elif state == "F3":
+        csv_p.write_bytes(b'\xff\xfe\x00corrupt_unparseable_csv\n"unclosed')
+    else:
+        raise ValueError(f"Unknown CSV state code: {state}")
+    return csv_p.read_bytes()
+
+
+def _install_csv_io_spies(
+    monkeypatch: pytest.MonkeyPatch,
+    csv_p: Path,
+) -> dict[str, int]:
+    csv_norm = os.path.normcase(str(csv_p.resolve(strict=False)))
+    counts: dict[str, int] = {
+        "reconcile_csv": 0,
+        "atomic_write_csv": 0,
+        "os_replace_csv": 0,
+        "os_remove_csv": 0,
+        "os_unlink_csv": 0,
+        "path_unlink_csv": 0,
+        "refits": 0,
+    }
+
+    def _targets_csv(raw: Any) -> bool:
+        try:
+            p_res = Path(os.fspath(raw)).resolve(strict=False)
+        except Exception:
+            return False
+        p_norm = os.path.normcase(str(p_res))
+        return p_norm == csv_norm or (
+            p_res.parent == csv_p.parent and p_res.name.startswith(f"{csv_p.name}.tmp.")
+        )
+
+    orig_reconcile = train_mod._reconcile_experiments_csv
+    orig_atomic_csv = train_mod._atomic_write_csv
+    orig_os_replace = os.replace
+    orig_os_remove = os.remove
+    orig_os_unlink = os.unlink
+    orig_path_unlink = Path.unlink
+
+    def _spy_reconcile(csv_path: Path, *args: Any, **kwargs: Any) -> Any:
+        if os.path.normcase(str(Path(csv_path).resolve(strict=False))) == csv_norm:
+            counts["reconcile_csv"] += 1
+        return orig_reconcile(csv_path, *args, **kwargs)
+
+    def _spy_atomic_csv(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if os.path.normcase(str(Path(path).resolve(strict=False))) == csv_norm:
+            counts["atomic_write_csv"] += 1
+        return orig_atomic_csv(path, *args, **kwargs)
+
+    def _spy_replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        if _targets_csv(src) or _targets_csv(dst):
+            counts["os_replace_csv"] += 1
+        return orig_os_replace(src, dst, *args, **kwargs)
+
+    def _spy_remove(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if _targets_csv(path):
+            counts["os_remove_csv"] += 1
+        return orig_os_remove(path, *args, **kwargs)
+
+    def _spy_unlink(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if _targets_csv(path):
+            counts["os_unlink_csv"] += 1
+        return orig_os_unlink(path, *args, **kwargs)
+
+    def _spy_path_unlink(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if _targets_csv(self):
+            counts["path_unlink_csv"] += 1
+        return orig_path_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(train_mod, "_reconcile_experiments_csv", _spy_reconcile)
+    monkeypatch.setattr(train_mod, "_atomic_write_csv", _spy_atomic_csv)
+    monkeypatch.setattr(os, "replace", _spy_replace)
+    monkeypatch.setattr(os, "remove", _spy_remove)
+    monkeypatch.setattr(os, "unlink", _spy_unlink)
+    monkeypatch.setattr(Path, "unlink", _spy_path_unlink)
+
+    for fn_name in _R2_FIT_FN_NAMES:
+        orig_fn = getattr(train_mod, fn_name, None)
+        if orig_fn is None:
+            continue
+
+        def _make_fit_spy(real_fn: Any) -> Any:
+            def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                counts["refits"] += 1
+                return real_fn(*args, **kwargs)
+
+            return _wrapped
+
+        monkeypatch.setattr(train_mod, fn_name, _make_fit_spy(orig_fn))
+
+    return counts
+
+
+@pytest.fixture(scope="module")
+def _e00_r2_seed_env(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    seed_dir = tmp_path_factory.mktemp("r2_e00_full_seed")
+    env = _build_full_valid_stage4_cache(seed_dir)
+    env["cfg"]["stage4"]["e06_variants"] = [
+        {
+            "exp_id": "E06a",
+            "objective": "tweedie",
+            "tweedie_variance_power": 1.2,
+            "label": "Tweedie p=1.2",
+        },
+        {
+            "exp_id": "E06b",
+            "objective": "poisson",
+            "tweedie_variance_power": None,
+            "label": "Poisson",
+        },
+    ]
+    run_stage4_suite(config=env["cfg"], paths=env["paths"], experiments=None, force=False)
+    assert (env["paths"].models_dir / "e00_seasonal_naive_meta.json").is_file()
+    csv_p = env["paths"].reports_dir / "experiments.csv"
+    assert csv_p.is_file()
+    assert len(_read_raw_csv_rows(csv_p)) == 17
+    return {
+        "root": env["paths"].root,
+        "cfg": copy.deepcopy(env["cfg"]),
+        "configs_dir": env["paths"].configs_dir,
+    }
+
+
+@pytest.mark.parametrize("e00_fault", _E00_FAULT_CASES)
+@pytest.mark.parametrize("csv_state", _CSV_STATE_CASES)
+def test_full_suite_e00_fault_matrix_preserves_csv_and_artifacts(
+    e00_fault: str,
+    csv_state: str,
+    _e00_r2_seed_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """5x3 (M1..M5 x F1..F3) full-suite E00 faults fail naming E00 and preserve every byte."""
+    ws = _clone_r2_stage4_env(
+        _e00_r2_seed_env["root"],
+        _e00_r2_seed_env["cfg"],
+        _e00_r2_seed_env["configs_dir"],
+        tmp_path / f"ws_{e00_fault}_{csv_state}",
+    )
+    paths: M5Paths = ws["paths"]
+    csv_p = paths.reports_dir / "experiments.csv"
+
+    expected_exc, expected_reason = _inject_e00_fault(paths.models_dir, e00_fault)
+    before_bytes = _inject_csv_state(csv_p, csv_state)
+    before_sha = compute_file_sha256(csv_p)
+    before_model_hashes = _snapshot_models_dir_hashes(paths.models_dir)
+
+    with monkeypatch.context() as mp:
+        counts = _install_csv_io_spies(mp, csv_p)
+        with pytest.raises(expected_exc) as exc_info:
+            run_stage4_suite(config=ws["cfg"], paths=paths, experiments=None, force=False)
+
+    err_msg = str(exc_info.value)
+    assert "E00" in err_msg
+    assert expected_reason in err_msg or e00_fault == "M1"
+    assert csv_p.is_file()
+    after_bytes = csv_p.read_bytes()
+    assert after_bytes == before_bytes
+    assert len(after_bytes) == len(before_bytes)
+    assert compute_file_sha256(csv_p) == before_sha
+    assert counts["reconcile_csv"] == 0
+    assert counts["atomic_write_csv"] == 0
+    assert counts["os_replace_csv"] == 0
+    assert counts["os_remove_csv"] == 0
+    assert counts["os_unlink_csv"] == 0
+    assert counts["path_unlink_csv"] == 0
+    assert counts["refits"] == 0
+    assert _snapshot_models_dir_hashes(paths.models_dir) == before_model_hashes
+    assert not list(csv_p.parent.glob("*.tmp.*"))
+
+
+@pytest.mark.parametrize("e00_fault", ("M1", "M2", "M3"))
+def test_cold_start_full_suite_e00_fault_fails_before_e01_mutation_or_e02_fit(
+    e00_fault: str,
+    _e00_r2_seed_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uncached E02..E13 full-suite run fails early on E00 fault without mutating E01 or fitting."""
+    ws = _clone_r2_stage4_env(
+        _e00_r2_seed_env["root"],
+        _e00_r2_seed_env["cfg"],
+        _e00_r2_seed_env["configs_dir"],
+        tmp_path / f"ws_cold_{e00_fault}",
+    )
+    paths: M5Paths = ws["paths"]
+    for p in list(paths.models_dir.iterdir()):
+        if not p.is_file():
+            continue
+        if p.name.startswith(("e00_", "e01_", "oof_e00_", "oof_e01_")):
+            continue
+        p.unlink()
+
+    csv_p = paths.reports_dir / "experiments.csv"
+    before_bytes = csv_p.read_bytes()
+    before_model_hashes = _snapshot_models_dir_hashes(paths.models_dir)
+    expected_exc, _ = _inject_e00_fault(paths.models_dir, e00_fault)
+    if e00_fault == "M1":
+        before_model_hashes.pop("e00_seasonal_naive_meta.json", None)
+    else:
+        before_model_hashes["e00_seasonal_naive_meta.json"] = compute_file_sha256(
+            paths.models_dir / "e00_seasonal_naive_meta.json"
+        )
+
+    with monkeypatch.context() as mp:
+        counts = _install_csv_io_spies(mp, csv_p)
+        with pytest.raises(expected_exc) as exc_info:
+            run_stage4_suite(config=ws["cfg"], paths=paths, experiments=None, force=False)
+
+    assert "E00" in str(exc_info.value)
+    assert counts["refits"] == 0
+    assert counts["reconcile_csv"] == 0
+    assert counts["atomic_write_csv"] == 0
+    assert csv_p.read_bytes() == before_bytes
+    assert _snapshot_models_dir_hashes(paths.models_dir) == before_model_hashes
+
+
+def test_full_suite_valid_e00_positive_controls_and_idempotence(
+    _e00_r2_seed_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Valid E00 restores missing/F2/F3 CSVs, respects exclusions/variants, and blocks outside."""
+    expected_16 = {
+        "E00",
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E06a",
+        "E06b",
+        "E07",
+        "E08",
+        "E09",
+        "E10",
+        "E11",
+        "E11-DIR",
+        "E12",
+        "E13",
+    }
+
+    # 1. Restore missing, F2 invalid-schema, F3 binary-corrupt CSV + idempotent 2nd run
+    for mode in ("missing", "F2", "F3"):
+        ws = _clone_r2_stage4_env(
+            _e00_r2_seed_env["root"],
+            _e00_r2_seed_env["cfg"],
+            _e00_r2_seed_env["configs_dir"],
+            tmp_path / f"ws_pos_{mode}",
+        )
+        paths: M5Paths = ws["paths"]
+        csv_p = paths.reports_dir / "experiments.csv"
+        if mode == "missing":
+            csv_p.unlink()
+        else:
+            _inject_csv_state(csv_p, mode)
+
+        if mode == "missing":
+            run_stage4_suite(config=ws["cfg"], paths=paths, experiments=None, force=False)
+        else:
+            with pytest.warns(UserWarning):
+                run_stage4_suite(config=ws["cfg"], paths=paths, experiments=None, force=False)
+
+        rows = _read_raw_csv_rows(csv_p)
+        assert tuple(rows[0]) == EXPERIMENT_RECORD_COLUMNS
+        assert len(rows[0]) == 12
+        row_ids = [r[0] for r in rows[1:]]
+        assert len(row_ids) == 16
+        assert len(set(row_ids)) == 16
+        assert set(row_ids) == expected_16
+        e00_row = next(r for r in rows[1:] if r[0] == "E00")
+        assert e00_row[7] == "baseline"
+        assert "Tier-1 Non-ML Proxy" in e00_row[8]
+        e06b_row = next(r for r in rows[1:] if r[0] == "E06b")
+        assert "p=N/A" in e06b_row[8]
+
+        sha_after_restore = compute_file_sha256(csv_p)
+        mtime_after_restore = csv_p.stat().st_mtime_ns
+        with monkeypatch.context() as mp:
+            counts = _install_csv_io_spies(mp, csv_p)
+            run_stage4_suite(config=ws["cfg"], paths=paths, experiments=None, force=False)
+        assert counts["atomic_write_csv"] == 0
+        assert counts["refits"] == 0
+        assert compute_file_sha256(csv_p) == sha_after_restore
+        assert csv_p.stat().st_mtime_ns == mtime_after_restore
+
+    # 2. E06 variant count (3) != E10 candidate list count (2) -> 17 rows
+    ws_var = _clone_r2_stage4_env(
+        _e00_r2_seed_env["root"],
+        _e00_r2_seed_env["cfg"],
+        _e00_r2_seed_env["configs_dir"],
+        tmp_path / "ws_var_diff",
+    )
+    ws_var["cfg"]["stage4"]["e06_variants"] = [
+        {
+            "exp_id": "E06a",
+            "objective": "tweedie",
+            "tweedie_variance_power": 1.2,
+            "label": "Tweedie p=1.2",
+        },
+        {
+            "exp_id": "E06b",
+            "objective": "poisson",
+            "tweedie_variance_power": None,
+            "label": "Poisson",
+        },
+        {
+            "exp_id": "E06c",
+            "objective": "tweedie",
+            "tweedie_variance_power": 1.3,
+            "label": "Tweedie p=1.3",
+        },
+    ]
+    ws_var["cfg"]["stage4"].setdefault("ensemble", {})["candidate_exp_ids"] = ["E05", "E08"]
+    var_csv = ws_var["paths"].reports_dir / "experiments.csv"
+    var_csv.unlink()
+    run_stage4_suite(config=ws_var["cfg"], paths=ws_var["paths"], experiments=None, force=False)
+    var_rows = _read_raw_csv_rows(var_csv)
+    var_ids = [r[0] for r in var_rows[1:]]
+    assert len(var_ids) == 17
+    assert set(var_ids) == (expected_16 | {"E06c"})
+
+    # 3. Valid log_to_csv=False exclusion on E03 -> 15 rows restored cleanly from F2
+    ws_excl = _clone_r2_stage4_env(
+        _e00_r2_seed_env["root"],
+        _e00_r2_seed_env["cfg"],
+        _e00_r2_seed_env["configs_dir"],
+        tmp_path / "ws_excl",
+    )
+    e03_mp = ws_excl["paths"].models_dir / "e03_lightgbm_tweedie_meta.json"
+    e03_d = json.loads(e03_mp.read_text(encoding="utf-8"))
+    e03_d["log_to_csv"] = False
+    e03_mp.write_text(json.dumps(e03_d, indent=2), encoding="utf-8")
+    excl_csv = ws_excl["paths"].reports_dir / "experiments.csv"
+    _inject_csv_state(excl_csv, "F2")
+    with pytest.warns(UserWarning):
+        run_stage4_suite(
+            config=ws_excl["cfg"], paths=ws_excl["paths"], experiments=None, force=False
+        )
+    excl_ids = [r[0] for r in _read_raw_csv_rows(excl_csv)[1:]]
+    assert len(excl_ids) == 15
+    assert set(excl_ids) == (expected_16 - {"E03"})
+
+    # 4. meta_path outside models_dir blocks full-CSV replacement on corrupt CSV
+    ws_out = _clone_r2_stage4_env(
+        _e00_r2_seed_env["root"],
+        _e00_r2_seed_env["cfg"],
+        _e00_r2_seed_env["configs_dir"],
+        tmp_path / "ws_meta_outside",
+    )
+    out_paths: M5Paths = ws_out["paths"]
+    for p in list(out_paths.models_dir.glob("e03_*")) + list(
+        out_paths.models_dir.glob("oof_e03_*")
+    ):
+        p.unlink()
+    outside_meta_p = tmp_path / "outside_models_dir" / "e03_lightgbm_tweedie_meta.json"
+    outside_meta_p.parent.mkdir(parents=True, exist_ok=True)
+    orig_lgb_fn = train_mod.run_lgbm_experiment
+
+    def _redirect_e03_outside(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        res = orig_lgb_fn(*args, **kwargs)
+        if str(kwargs.get("exp_id") or (args[0] if args else "")) == "E03":
+            res_copy = dict(res)
+            res_copy["meta_path"] = str(outside_meta_p)
+            res_copy["log_to_csv"] = False
+            return res_copy
+        return res
+
+    out_csv = out_paths.reports_dir / "experiments.csv"
+    before_out_bytes = _inject_csv_state(out_csv, "F2")
+    with monkeypatch.context() as mp:
+        mp.setattr(train_mod, "run_lgbm_experiment", _redirect_e03_outside)
+        with pytest.raises(CsvCorruptionError) as exc_out:
+            run_stage4_suite(config=ws_out["cfg"], paths=out_paths, experiments=None, force=False)
+    assert "E03" in str(exc_out.value)
+    assert out_csv.read_bytes() == before_out_bytes
+
+
+def test_partial_suite_preserves_contract_when_e00_missing_or_invalid(
+    _e00_r2_seed_env: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    """Partial-suite (E02 / E08) continues on missing/invalid E00 and protects corrupt CSV."""
+    for fault, exp_sel, expected_cs in (
+        ("M1", ["E08"], CheckStatus.NOT_MEASURED.value),
+        ("M3", ["E08"], CheckStatus.INVALID.value),
+    ):
+        ws = _clone_r2_stage4_env(
+            _e00_r2_seed_env["root"],
+            _e00_r2_seed_env["cfg"],
+            _e00_r2_seed_env["configs_dir"],
+            tmp_path / f"ws_part_{fault}",
+        )
+        paths: M5Paths = ws["paths"]
+        csv_p = paths.reports_dir / "experiments.csv"
+        rows = _read_raw_csv_rows(csv_p)
+        custom_row = [
+            "E99_CUSTOM",
+            "custom_hyp",
+            "custom_model",
+            "1.5",
+            "0.05",
+            "3.0",
+            "200.0",
+            "discard",
+            "preserved_unrelated",
+            "E01",
+            "1.1",
+            "0.4",
+        ]
+        with csv_p.open("w", encoding="utf-8", newline="") as fh:
+            csv.writer(fh, lineterminator="\n").writerows(rows + [custom_row])
+
+        _inject_e00_fault(paths.models_dir, fault)
+        out = run_stage4_suite(
+            config=ws["cfg"], paths=paths, experiments=exp_sel, force=False
+        )
+        assert out["eligibility_summary"][exp_sel[0]]["statuses"]["cold_start"] == expected_cs
+        e01_meta = json.loads(
+            (paths.models_dir / "e01_lightgbm_tweedie_meta.json").read_text(encoding="utf-8")
+        )
+        assert e01_meta["reference_exp_id"] is None
+        assert e01_meta["decision"] == "baseline"
+        ids_after = [r[0] for r in _read_raw_csv_rows(csv_p)[1:]]
+        assert "E99_CUSTOM" in ids_after
+
+        # Corrupt CSV under partial-suite must fail byte-for-byte with CsvCorruptionError
+        before_bad = _inject_csv_state(csv_p, "F2")
+        with pytest.raises(CsvCorruptionError):
+            run_stage4_suite(
+                config=ws["cfg"], paths=paths, experiments=["E02"], force=False
+            )
+        assert csv_p.read_bytes() == before_bad
+
+
+def test_reconcile_experiments_csv_expected_exp_ids_contract(tmp_path: Path) -> None:
+    """_reconcile_experiments_csv enforces E00 + exact expected_exp_ids without fallback."""
+    rec_e00 = _make_record(
+        "E00",
+        model_name="seasonal_naive",
+        val_wrmsse_mean=1.0,
+        decision="baseline",
+        reference_exp_id=None,
+        reference_wrmsse=None,
+        delta_wrmsse=None,
+    )
+    rec_e01 = _make_record("E01", val_wrmsse_mean=0.90, decision="baseline")
+    rec_e02 = _make_record("E02", val_wrmsse_mean=0.85, decision="keep")
+    rec_e03 = _make_record("E03", val_wrmsse_mean=0.84, decision="keep")
+
+    csv_multi = tmp_path / "multi.csv"
+    _reconcile_experiments_csv(csv_multi, [rec_e00, rec_e01, rec_e02], full_suite=True)
+    sha_multi = compute_file_sha256(csv_multi)
+    with pytest.raises(ValueError, match="E00"):
+        _reconcile_experiments_csv(csv_multi, [rec_e01, rec_e02], full_suite=True)
+    assert compute_file_sha256(csv_multi) == sha_multi
+
+    csv_corrupt = tmp_path / "corrupt.csv"
+    csv_corrupt.write_bytes(b"bad_col1,bad_col2\nfoo,bar\n")
+    sha_corrupt = compute_file_sha256(csv_corrupt)
+    with pytest.raises(CsvCorruptionError):
+        _reconcile_experiments_csv(csv_corrupt, [rec_e01, rec_e02], full_suite=True)
+    assert compute_file_sha256(csv_corrupt) == sha_corrupt
+
+    with pytest.raises(ValueError, match="E02"):
+        _reconcile_experiments_csv(
+            csv_multi,
+            [rec_e00, rec_e01],
+            full_suite=True,
+            expected_exp_ids=["E00", "E01", "E02"],
+        )
+    assert compute_file_sha256(csv_multi) == sha_multi
+
+    with pytest.raises(ValueError, match="E03"):
+        _reconcile_experiments_csv(
+            csv_multi,
+            [rec_e00, rec_e01, rec_e02, rec_e03],
+            full_suite=True,
+            expected_exp_ids=["E00", "E01", "E02"],
+        )
+    assert compute_file_sha256(csv_multi) == sha_multi
