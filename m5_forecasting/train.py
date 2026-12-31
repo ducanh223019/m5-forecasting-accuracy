@@ -3212,6 +3212,7 @@ def _normalize_stage4_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
     s4_cfg = _validate_optional_mapping(norm_cfg.get("stage4"), "stage4")
     for sec_key in (
         "features",
+        "downstream_features",
         "downstream_loss",
         "lgbm_ablation",
         "catboost",
@@ -3222,6 +3223,21 @@ def _normalize_stage4_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
             s4_cfg[sec_key] = _validate_optional_mapping(
                 s4_cfg.get(sec_key), f"stage4.{sec_key}"
             )
+    if "downstream_features" in s4_cfg:
+        df_cfg = s4_cfg["downstream_features"]
+        unknown_df_keys = sorted(set(df_cfg.keys()) - {"use_loo_te"})
+        if unknown_df_keys:
+            raise ValueError(
+                "Unknown key(s) in stage4.downstream_features: "
+                f"{unknown_df_keys}; allowed keys: ['use_loo_te']"
+            )
+        if "use_loo_te" in df_cfg:
+            raw_use_loo_te = df_cfg["use_loo_te"]
+            if type(raw_use_loo_te) is not bool:
+                raise ValueError(
+                    "stage4.downstream_features.use_loo_te must be a real bool, "
+                    f"got {type(raw_use_loo_te).__name__} {raw_use_loo_te!r}"
+                )
     if "e11_e13" in s4_cfg:
         e11_e13_cfg = _validate_optional_mapping(s4_cfg.get("e11_e13"), "stage4.e11_e13")
         for sub_key in ("l9_dataset", "l9_lgbm", "e13_mlp"):
@@ -16474,6 +16490,372 @@ def _normalize_selected_experiments(
     return selected
 
 
+def build_stage4_experiment_specs(
+    cfg: Mapping[str, Any],
+    seed: int,
+) -> dict[str, Any]:
+    """Chuẩn hóa spec đặc trưng, siêu tham số cơ sở và cấu hình store dùng chung cho Stage 4."""
+    norm_cfg = _normalize_stage4_config(cfg)
+    s4_cfg = norm_cfg.get("stage4") or {}
+    feat_cfg = s4_cfg.get("features") or {}
+    lgb_ab = dict(s4_cfg.get("lgbm_ablation", {}))
+    ab_subsample, ab_subsample_freq = _resolve_lgb_bagging_params(lgb_ab)
+    base_lgb_params: dict[str, Any] = {
+        "objective": "tweedie",
+        "tweedie_variance_power": 1.1,
+        "metric": "rmse",
+        "learning_rate": float(lgb_ab.get("learning_rate", 0.05)),
+        "num_leaves": int(lgb_ab.get("num_leaves", 63)),
+        "min_child_samples": int(lgb_ab.get("min_child_samples", 50)),
+        "subsample": ab_subsample,
+        "subsample_freq": ab_subsample_freq,
+        "colsample_bytree": float(lgb_ab.get("colsample_bytree", 0.8)),
+        "random_state": seed,
+        "data_random_seed": seed,
+        "feature_fraction_seed": seed,
+        "bagging_seed": seed,
+        "deterministic": bool(lgb_ab.get("deterministic", True)),
+        "force_col_wise": bool(lgb_ab.get("force_col_wise", True)),
+        "n_jobs": int(lgb_ab.get("n_jobs", -1)),
+    }
+    ab_n_est = int(lgb_ab.get("n_estimators", 200))
+    ab_es = int(lgb_ab.get("early_stopping_rounds", 50))
+
+    e06_variants = s4_cfg.get(
+        "e06_variants",
+        [
+            {
+                "exp_id": "E06a",
+                "objective": "tweedie",
+                "tweedie_variance_power": 1.2,
+                "label": "Tweedie p=1.2",
+            },
+            {
+                "exp_id": "E06b",
+                "objective": "poisson",
+                "tweedie_variance_power": None,
+                "label": "Poisson",
+            },
+        ],
+    )
+    df_cfg = s4_cfg.get("downstream_features") or {}
+    downstream_use_loo_te = (
+        df_cfg["use_loo_te"] if "use_loo_te" in df_cfg else True
+    )
+    e02_spec = Stage4FeatureSpec(filter_structural_zeros=True)
+    e03_spec = Stage4FeatureSpec(filter_structural_zeros=True, use_lag_rolling=True)
+    e04_spec = Stage4FeatureSpec(
+        filter_structural_zeros=True, use_lag_rolling=True, use_loo_te=True
+    )
+    e05_spec = Stage4FeatureSpec(
+        filter_structural_zeros=True,
+        use_lag_rolling=True,
+        use_loo_te=downstream_use_loo_te,
+        use_price_snap_interactions=True,
+    )
+    downstream_spec = e05_spec
+
+    dl_cfg = s4_cfg.get("downstream_loss") or {}
+    downstream_objective = str(dl_cfg.get("objective", "tweedie"))
+    if downstream_objective == "tweedie":
+        raw_dl_p = dl_cfg.get("tweedie_variance_power", 1.1)
+        downstream_tweedie_power: float | None = float(raw_dl_p) if raw_dl_p is not None else 1.1
+    else:
+        downstream_tweedie_power = None
+
+    downstream_lgb_base_params = dict(base_lgb_params)
+    downstream_lgb_base_params["objective"] = downstream_objective
+    if downstream_tweedie_power is not None:
+        downstream_lgb_base_params["tweedie_variance_power"] = downstream_tweedie_power
+    else:
+        downstream_lgb_base_params.pop("tweedie_variance_power", None)
+
+    store_feat_cfg = {
+        "lags": [int(x) for x in feat_cfg.get("lags", DEFAULT_LAGS)],
+        "min_lag": int(feat_cfg.get("min_lag", M5_FORECAST_HORIZON)),
+        "rolling_windows": [
+            int(w) for w in feat_cfg.get("rolling_windows", DEFAULT_ROLLING_WINDOWS)
+        ],
+        "te_smoothing": float(feat_cfg.get("te_smoothing", 10.0)),
+        "event_dist_cap": float(feat_cfg.get("event_dist_cap", 30.0)),
+    }
+    return {
+        "base_lgb_params": base_lgb_params,
+        "ab_n_est": ab_n_est,
+        "ab_es": ab_es,
+        "e06_variants": e06_variants,
+        "e02_spec": e02_spec,
+        "e03_spec": e03_spec,
+        "e04_spec": e04_spec,
+        "e05_spec": e05_spec,
+        "downstream_spec": downstream_spec,
+        "downstream_use_loo_te": downstream_use_loo_te,
+        "downstream_objective": downstream_objective,
+        "downstream_tweedie_power": downstream_tweedie_power,
+        "downstream_lgb_base_params": downstream_lgb_base_params,
+        "store_feat_cfg": store_feat_cfg,
+    }
+
+
+def build_experiment_context_fingerprints(
+    exp_id: str,
+    *,
+    fp_cache: DatasetFingerprintCache,
+    cfg: Mapping[str, Any],
+    seed: int,
+    weight_window_days: int,
+    embargo_days: int,
+    store_feat_cfg: Mapping[str, Any],
+    specs_bundle: Mapping[str, Any] | None = None,
+    e11_feature_names: Sequence[str] | None = None,
+    dependency_fingerprints: Mapping[str, str] | None = None,
+    candidate_names: Sequence[str] | None = None,
+    candidate_exp_ids: Sequence[str] | None = None,
+) -> dict[str, str]:
+    """Sinh context fingerprint production dùng chung cho `E01` và toàn bộ `E02..E13`."""
+    norm_cfg = _normalize_stage4_config(cfg)
+    s4_cfg = norm_cfg.get("stage4") or {}
+    if exp_id == "E01":
+        e01_lgb_cfg = norm_cfg.get("baseline", {}).get("tier2_lightgbm_tweedie", {})
+        e01_params, e01_n_est, e01_es = _build_lgb_train_params(e01_lgb_cfg)
+        e01_model_name = str(e01_lgb_cfg.get("model_name", "lightgbm_tweedie"))
+        e01_seed = int(e01_params.get("random_state", seed))
+        return fp_cache.experiment_context_fingerprints(
+            exp_id="E01",
+            model_name=e01_model_name,
+            protocol_versions={
+                "metric_version": WRMSSE_METRIC_VERSION,
+                "cv_protocol_version": TEMPORAL_CV_PROTOCOL_VERSION,
+                "structural_zero_version": "disabled",
+            },
+            feature_config={"feature_names": list(E01_FEATURE_NAMES)},
+            model_config={
+                "lgb_params": e01_params,
+                "n_estimators": e01_n_est,
+                "early_stopping_rounds": e01_es,
+            },
+            seed=e01_seed,
+            weight_window_days=weight_window_days,
+            embargo_days=embargo_days,
+            uses_past_fold_selection=False,
+            include_weight_window_in_fit=False,
+        )
+
+    bundle = (
+        specs_bundle
+        if specs_bundle is not None
+        else build_stage4_experiment_specs(norm_cfg, seed)
+    )
+    base_lgb_params = bundle["base_lgb_params"]
+    ab_n_est = bundle["ab_n_est"]
+    ab_es = bundle["ab_es"]
+    downstream_spec = bundle["downstream_spec"]
+    downstream_objective = bundle["downstream_objective"]
+    downstream_tweedie_power = bundle["downstream_tweedie_power"]
+    downstream_lgb_base_params = bundle["downstream_lgb_base_params"]
+    e06_variants = bundle["e06_variants"]
+    feat_cfg = s4_cfg.get("features") or {}
+    e11_e13_section = s4_cfg.get("e11_e13", {})
+    ens_section = s4_cfg.get("ensemble", {})
+
+    def _emit(
+        mname: str,
+        *,
+        feature_spec: Stage4FeatureSpec | None = None,
+        model_config: Mapping[str, Any] | None = None,
+        deps: Mapping[str, str] | None = None,
+        cands: Sequence[str] | None = None,
+        uses_past_fold_selection: bool = False,
+        require_rec: bool = False,
+        require_ens_ver: bool = False,
+        require_l9_w_ver: bool = False,
+    ) -> dict[str, str]:
+        p_vers: dict[str, Any] = {
+            "metric_version": WRMSSE_METRIC_VERSION,
+            "cv_protocol_version": TEMPORAL_CV_PROTOCOL_VERSION,
+            "structural_zero_version": STRUCTURAL_ZERO_RULE_VERSION,
+            "stage4_selection_protocol_version": STAGE4_SELECTION_PROTOCOL_VERSION,
+            **_feature_impl_versions_for_spec(feature_spec),
+        }
+        if require_rec:
+            p_vers["reconciliation_version"] = RECONCILIATION_VERSION
+        if require_ens_ver:
+            p_vers["ensemble_selection_version"] = ENSEMBLE_SELECTION_VERSION
+        if require_l9_w_ver:
+            p_vers["l9_weight_window_version"] = L9_WEIGHT_WINDOW_VERSION
+        return fp_cache.experiment_context_fingerprints(
+            exp_id=exp_id,
+            model_name=mname,
+            protocol_versions=p_vers,
+            feature_spec=feature_spec,
+            feature_config=dict(store_feat_cfg) if feature_spec is not None else None,
+            model_config=dict(model_config) if model_config is not None else None,
+            seed=seed,
+            weight_window_days=weight_window_days,
+            embargo_days=embargo_days,
+            dependency_fingerprints=dict(deps) if deps is not None else None,
+            candidate_names=cands,
+            uses_past_fold_selection=uses_past_fold_selection,
+        )
+
+    ab_mcfg = {
+        "lgb_params": base_lgb_params,
+        "n_estimators": ab_n_est,
+        "early_stopping_rounds": ab_es,
+    }
+    if exp_id == "E02":
+        return _emit("lightgbm_tweedie", feature_spec=bundle["e02_spec"], model_config=ab_mcfg)
+    if exp_id == "E03":
+        return _emit("lightgbm_tweedie", feature_spec=bundle["e03_spec"], model_config=ab_mcfg)
+    if exp_id == "E04":
+        return _emit("lightgbm_tweedie", feature_spec=bundle["e04_spec"], model_config=ab_mcfg)
+    if exp_id == "E05":
+        return _emit("lightgbm_tweedie", feature_spec=bundle["e05_spec"], model_config=ab_mcfg)
+
+    for var in e06_variants:
+        if str(var["exp_id"]) == exp_id:
+            vobj = str(var["objective"])
+            vpwr = var.get("tweedie_variance_power", None)
+            m_name = (
+                f"lightgbm_{vobj}"
+                if vpwr is None
+                else f"lightgbm_tweedie_{str(vpwr).replace('.', '')}"
+            )
+            v_params = dict(base_lgb_params)
+            v_params["objective"] = vobj
+            if vpwr is not None:
+                v_params["tweedie_variance_power"] = float(vpwr)
+            else:
+                v_params.pop("tweedie_variance_power", None)
+            return _emit(
+                m_name,
+                feature_spec=downstream_spec,
+                model_config={
+                    "lgb_params": v_params,
+                    "n_estimators": ab_n_est,
+                    "early_stopping_rounds": ab_es,
+                },
+            )
+
+    if exp_id == "E07":
+        return _emit(
+            "catboost",
+            feature_spec=downstream_spec,
+            model_config={
+                "catboost_cfg": dict(s4_cfg.get("catboost", {})),
+                "objective_name": downstream_objective,
+                "tweedie_power": downstream_tweedie_power,
+            },
+        )
+    if exp_id == "E08":
+        return _emit(
+            "xgboost",
+            feature_spec=downstream_spec,
+            model_config={
+                "xgboost_cfg": dict(s4_cfg.get("xgboost", {})),
+                "objective_name": downstream_objective,
+                "tweedie_power": downstream_tweedie_power,
+            },
+        )
+    if exp_id == "E09":
+        return _emit(
+            "lightgbm_tuned",
+            feature_spec=downstream_spec,
+            model_config={
+                "base_lgb_params": downstream_lgb_base_params,
+                "optuna_cfg": dict(s4_cfg.get("optuna", {})),
+            },
+        )
+    if exp_id == "E10":
+        c_ids = (
+            list(candidate_exp_ids)
+            if candidate_exp_ids is not None
+            else list(ens_section.get("candidate_exp_ids", DEFAULT_E10_CANDIDATE_EXP_IDS))
+        )
+        return _emit(
+            "oof_ensemble",
+            model_config={
+                "ensemble_cfg": {
+                    "n_random_starts": int(ens_section.get("n_random_starts", 40)),
+                    "max_opt_iter": int(ens_section.get("max_opt_iter", 200)),
+                    "check_reconciliation": bool(ens_section.get("check_reconciliation", True)),
+                    "calibration_bounds": list(
+                        ens_section.get("calibration_bounds", [0.90, 1.10])
+                    ),
+                },
+                "candidate_exp_ids": c_ids,
+            },
+            deps=dependency_fingerprints,
+            cands=candidate_names,
+            uses_past_fold_selection=True,
+            require_rec=True,
+            require_ens_ver=True,
+        )
+    if exp_id == "E11":
+        return _emit(
+            "xgboost_trend",
+            feature_spec=E11_SPEC,
+            model_config={
+                "xgboost_cfg": dict(s4_cfg.get("xgboost", {})),
+                "objective_name": downstream_objective,
+                "tweedie_power": downstream_tweedie_power,
+            },
+        )
+    if exp_id == "E11-DIR":
+        sel_mono_cols = tuple(
+            str(c) for c in e11_e13_section.get("selective_monotone_cols", SELECTIVE_MONO_COLS)
+        )
+        fnames = (
+            list(e11_feature_names)
+            if e11_feature_names is not None
+            else E11_SPEC.feature_names(
+                lags=store_feat_cfg["lags"],
+                rolling_windows=store_feat_cfg["rolling_windows"],
+            )
+        )
+        mono_vec = tuple(-1 if name in sel_mono_cols else 0 for name in fnames)
+        dir_xgb_cfg = {**dict(s4_cfg.get("xgboost", {})), "monotone_constraints": mono_vec}
+        return _emit(
+            "xgboost_mono",
+            feature_spec=E11_SPEC,
+            model_config={
+                "xgboost_cfg": dir_xgb_cfg,
+                "objective_name": downstream_objective,
+                "tweedie_power": downstream_tweedie_power,
+            },
+        )
+    if exp_id == "E12":
+        e12_l9_lgbm_canon = _canonicalize_lgb_bagging_cfg(e11_e13_section.get("l9_lgbm"))
+        return _emit(
+            "l9_lightgbm_reconciled",
+            model_config={
+                "l9_dataset": dict(e11_e13_section.get("l9_dataset", {})),
+                "l9_lgbm": e12_l9_lgbm_canon,
+                "event_dist_cap": float(feat_cfg.get("event_dist_cap", 30.0)),
+            },
+            deps=dependency_fingerprints,
+            uses_past_fold_selection=True,
+            require_rec=True,
+            require_ens_ver=True,
+            require_l9_w_ver=True,
+        )
+    if exp_id == "E13":
+        return _emit(
+            "mlp_l9_entity_embeddings",
+            model_config={
+                "l9_dataset": dict(e11_e13_section.get("l9_dataset", {})),
+                "e13_mlp": dict(e11_e13_section.get("e13_mlp", {})),
+                "event_dist_cap": float(feat_cfg.get("event_dist_cap", 30.0)),
+            },
+            deps=dependency_fingerprints,
+            uses_past_fold_selection=True,
+            require_rec=True,
+            require_ens_ver=True,
+            require_l9_w_ver=True,
+        )
+    raise ValueError(f"Unsupported exp_id for context fingerprint builder: {exp_id!r}")
+
+
 def run_stage4_suite(
     config: dict[str, Any] | None = None,
     paths: M5Paths | None = None,
@@ -16608,26 +16990,23 @@ def _run_stage4_suite_impl(
     e01_lgb_cfg = cfg.get("baseline", {}).get("tier2_lightgbm_tweedie", {})
     e01_params, e01_n_est, e01_es = _build_lgb_train_params(e01_lgb_cfg)
     e01_model_name = str(e01_lgb_cfg.get("model_name", "lightgbm_tweedie"))
-    e01_seed = int(e01_params.get("random_state", seed))
-    e01_ctx_fps = fp_cache.experiment_context_fingerprints(
-        exp_id="E01",
-        model_name=e01_model_name,
-        protocol_versions={
-            "metric_version": WRMSSE_METRIC_VERSION,
-            "cv_protocol_version": TEMPORAL_CV_PROTOCOL_VERSION,
-            "structural_zero_version": "disabled",
-        },
-        feature_config={"feature_names": list(E01_FEATURE_NAMES)},
-        model_config={
-            "lgb_params": e01_params,
-            "n_estimators": e01_n_est,
-            "early_stopping_rounds": e01_es,
-        },
-        seed=e01_seed,
+    specs_bundle = build_stage4_experiment_specs(cfg, seed)
+    store_feat_cfg = {
+        "lags": list(store.lags),
+        "min_lag": int(store.min_lag),
+        "rolling_windows": list(store.rolling_windows),
+        "te_smoothing": float(store.te_smoothing),
+        "event_dist_cap": float(store.event_dist_cap),
+    }
+    e01_ctx_fps = build_experiment_context_fingerprints(
+        "E01",
+        fp_cache=fp_cache,
+        cfg=cfg,
+        seed=seed,
         weight_window_days=weight_window_days,
         embargo_days=embargo_days,
-        uses_past_fold_selection=False,
-        include_weight_window_in_fit=False,
+        store_feat_cfg=store_feat_cfg,
+        specs_bundle=specs_bundle,
     )
     e01_meta_path = resolved_paths.models_dir / "e01_lightgbm_tweedie_meta.json"
     verified_e00_session = _resolve_verified_e00_artifact(
@@ -16689,46 +17068,10 @@ def _run_stage4_suite_impl(
         else None
     )
 
-    lgb_ab = dict(s4_cfg.get("lgbm_ablation", {}))
-    ab_subsample, ab_subsample_freq = _resolve_lgb_bagging_params(lgb_ab)
-    base_lgb_params: dict[str, Any] = {
-        "objective": "tweedie",
-        "tweedie_variance_power": 1.1,
-        "metric": "rmse",
-        "learning_rate": float(lgb_ab.get("learning_rate", 0.05)),
-        "num_leaves": int(lgb_ab.get("num_leaves", 63)),
-        "min_child_samples": int(lgb_ab.get("min_child_samples", 50)),
-        "subsample": ab_subsample,
-        "subsample_freq": ab_subsample_freq,
-        "colsample_bytree": float(lgb_ab.get("colsample_bytree", 0.8)),
-        "random_state": seed,
-        "data_random_seed": seed,
-        "feature_fraction_seed": seed,
-        "bagging_seed": seed,
-        "deterministic": bool(lgb_ab.get("deterministic", True)),
-        "force_col_wise": bool(lgb_ab.get("force_col_wise", True)),
-        "n_jobs": int(lgb_ab.get("n_jobs", -1)),
-    }
-    ab_n_est = int(lgb_ab.get("n_estimators", 200))
-    ab_es = int(lgb_ab.get("early_stopping_rounds", 50))
-
-    e06_variants = s4_cfg.get(
-        "e06_variants",
-        [
-            {
-                "exp_id": "E06a",
-                "objective": "tweedie",
-                "tweedie_variance_power": 1.2,
-                "label": "Tweedie p=1.2",
-            },
-            {
-                "exp_id": "E06b",
-                "objective": "poisson",
-                "tweedie_variance_power": None,
-                "label": "Poisson",
-            },
-        ],
-    )
+    base_lgb_params: dict[str, Any] = specs_bundle["base_lgb_params"]
+    ab_n_est = int(specs_bundle["ab_n_est"])
+    ab_es = int(specs_bundle["ab_es"])
+    e06_variants = specs_bundle["e06_variants"]
     e06_variant_ids = [str(v["exp_id"]) for v in e06_variants]
     selected = _normalize_selected_experiments(experiments, e06_variant_ids)
 
@@ -16737,44 +17080,17 @@ def _run_stage4_suite_impl(
     # Điểm outer CV (`best_lgbm_wrmsse`, `best_single_wrmsse`, `keep/discard`) chỉ phục vụ
     # Lớp 3 (đối chứng, xếp hạng và lựa chọn triển khai sau CV), không bao giờ tác động ngược
     # vào cấu hình huấn luyện của bất kỳ fold nào.
-    e02_spec = Stage4FeatureSpec(filter_structural_zeros=True)
-    e03_spec = Stage4FeatureSpec(filter_structural_zeros=True, use_lag_rolling=True)
-    e04_spec = Stage4FeatureSpec(
-        filter_structural_zeros=True, use_lag_rolling=True, use_loo_te=True
-    )
-    e05_spec = Stage4FeatureSpec(
-        filter_structural_zeros=True,
-        use_lag_rolling=True,
-        use_loo_te=True,
-        use_price_snap_interactions=True,
-    )
-    downstream_spec = e05_spec
-
-    dl_cfg = s4_cfg.get("downstream_loss") or {}
-    downstream_objective = str(dl_cfg.get("objective", "tweedie"))
-    if downstream_objective == "tweedie":
-        raw_dl_p = dl_cfg.get("tweedie_variance_power", 1.1)
-        downstream_tweedie_power: float | None = float(raw_dl_p) if raw_dl_p is not None else 1.1
-    else:
-        downstream_tweedie_power = None
-
-    downstream_lgb_base_params = dict(base_lgb_params)
-    downstream_lgb_base_params["objective"] = downstream_objective
-    if downstream_tweedie_power is not None:
-        downstream_lgb_base_params["tweedie_variance_power"] = downstream_tweedie_power
-    else:
-        downstream_lgb_base_params.pop("tweedie_variance_power", None)
+    e02_spec = specs_bundle["e02_spec"]
+    e03_spec = specs_bundle["e03_spec"]
+    e04_spec = specs_bundle["e04_spec"]
+    e05_spec = specs_bundle["e05_spec"]
+    downstream_spec = specs_bundle["downstream_spec"]
+    downstream_objective = specs_bundle["downstream_objective"]
+    downstream_tweedie_power: float | None = specs_bundle["downstream_tweedie_power"]
+    downstream_lgb_base_params = specs_bundle["downstream_lgb_base_params"]
 
     if "optuna" in s4_cfg or "E09" in selected:
         _validate_optuna_bagging_space(s4_cfg.get("optuna"), downstream_lgb_base_params)
-
-    store_feat_cfg = {
-        "lags": list(store.lags),
-        "min_lag": int(store.min_lag),
-        "rolling_windows": list(store.rolling_windows),
-        "te_smoothing": float(store.te_smoothing),
-        "event_dist_cap": float(store.event_dist_cap),
-    }
 
     results: dict[str, Any] = {}
     cached_exp_ids: set[str] = set()
@@ -16927,32 +17243,28 @@ def _run_stage4_suite_impl(
         require_ens_ver: bool = False,
         require_l9_w_ver: bool = False,
     ) -> dict[str, str]:
-        p_vers: dict[str, Any] = {
-            "metric_version": WRMSSE_METRIC_VERSION,
-            "cv_protocol_version": TEMPORAL_CV_PROTOCOL_VERSION,
-            "structural_zero_version": STRUCTURAL_ZERO_RULE_VERSION,
-            "stage4_selection_protocol_version": STAGE4_SELECTION_PROTOCOL_VERSION,
-            **_feature_impl_versions_for_spec(feature_spec),
-        }
-        if require_rec:
-            p_vers["reconciliation_version"] = RECONCILIATION_VERSION
-        if require_ens_ver:
-            p_vers["ensemble_selection_version"] = ENSEMBLE_SELECTION_VERSION
-        if require_l9_w_ver:
-            p_vers["l9_weight_window_version"] = L9_WEIGHT_WINDOW_VERSION
-        return fp_cache.experiment_context_fingerprints(
-            exp_id=exp_id,
-            model_name=model_name,
-            protocol_versions=p_vers,
-            feature_spec=feature_spec,
-            feature_config=store_feat_cfg if feature_spec is not None else None,
-            model_config=model_config,
+        del model_name, feature_spec, uses_past_fold_selection
+        del require_rec, require_ens_ver, require_l9_w_ver
+        c_ids = (
+            (model_config or {}).get("candidate_exp_ids")
+            if exp_id == "E10" and isinstance(model_config, Mapping)
+            else None
+        )
+        return build_experiment_context_fingerprints(
+            exp_id,
+            fp_cache=fp_cache,
+            cfg=cfg,
             seed=seed,
             weight_window_days=weight_window_days,
             embargo_days=embargo_days,
+            store_feat_cfg=store_feat_cfg,
+            specs_bundle=specs_bundle,
+            e11_feature_names=(
+                store.feature_names_for_spec(E11_SPEC) if exp_id == "E11-DIR" else None
+            ),
             dependency_fingerprints=dependency_fingerprints,
             candidate_names=candidate_names,
-            uses_past_fold_selection=uses_past_fold_selection,
+            candidate_exp_ids=c_ids,
         )
 
     def _run_or_load(

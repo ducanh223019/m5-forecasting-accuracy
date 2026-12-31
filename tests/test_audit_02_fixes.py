@@ -822,10 +822,12 @@ def _stamp_v4_mock_context_fingerprints(
     e04_spec = train_mod.Stage4FeatureSpec(
         filter_structural_zeros=True, use_lag_rolling=True, use_loo_te=True
     )
+    df_cfg = s4_cfg.get("downstream_features") or {}
+    downstream_use_loo_te = df_cfg["use_loo_te"] if "use_loo_te" in df_cfg else True
     e05_spec = train_mod.Stage4FeatureSpec(
         filter_structural_zeros=True,
         use_lag_rolling=True,
-        use_loo_te=True,
+        use_loo_te=downstream_use_loo_te,
         use_price_snap_interactions=True,
     )
     downstream_spec = e05_spec
